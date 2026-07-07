@@ -108,6 +108,7 @@ RUN set -eux; \
       lbzip2 \
       less \
       openssh-client \
+      openssh-server \
       pipx \
       procps \
       python3-venv \
@@ -128,6 +129,7 @@ RUN set -eux; \
       tar -C /usr/local --strip-components=1 -xJf "${node_tmp}/${node_archive}"; \
       rm -rf "${node_tmp}"; \
     fi; \
+    rm -f /etc/ssh/ssh_host_*; \
     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then \
       ln -s /usr/bin/fdfind /usr/local/bin/fd; \
     fi; \
@@ -205,7 +207,7 @@ RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
 
 WORKDIR /workspace
 
-EXPOSE 6767
+EXPOSE 6767 2222
 VOLUME ["/home/paseo"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
