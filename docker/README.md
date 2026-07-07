@@ -21,7 +21,7 @@ The base image does not bundle agent CLIs. Extend it with the agents you use:
 FROM ghcr.io/getpaseo/paseo:latest
 
 USER root
-RUN npm install -g @openai/codex @anthropic-ai/claude-code
+RUN pnpm add -g --allow-build=@anthropic-ai/claude-code @openai/codex @anthropic-ai/claude-code
 ```
 
 See the [Docker documentation](https://paseo.sh/docs/server/docker) for Compose, reverse proxy, security, agent authentication, and troubleshooting notes.
