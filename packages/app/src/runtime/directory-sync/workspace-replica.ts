@@ -143,6 +143,7 @@ export class WorkspaceDirectoryReplica {
           projectCustomIconRevision: project.projectCustomIconRevision,
           projectRootPath: project.projectRootPath,
           projectKind: project.projectKind,
+          projectGroupName: project.projectGroupName,
         },
         batch,
       );
