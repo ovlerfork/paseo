@@ -174,6 +174,11 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Pencil from "lucide-react-native/icons/pencil";
+import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
+import { useSidebarDisplayModel } from "@/components/sidebar/sidebar-model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
 
@@ -187,6 +192,9 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedPencil = withUnistyles(Pencil);
 
 const foregroundColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
@@ -260,6 +268,63 @@ interface SidebarWorkspaceListProps {
   /** Scrolls ahead of the Pinned section. */
   leading?: ReactNode;
 }
+
+interface ProjectGroupHeaderProps {
+  groupName: string;
+  projectCount: number;
+  collapsed: boolean;
+  onToggle: (groupName: string) => void;
+  onEdit: (groupName: string) => void;
+}
+
+const ProjectGroupHeader = memo(function ProjectGroupHeader({
+  groupName,
+  projectCount,
+  collapsed,
+  onToggle,
+  onEdit,
+}: ProjectGroupHeaderProps) {
+  const handleToggle = useCallback(() => onToggle(groupName), [groupName, onToggle]);
+  const handleEdit = useCallback(() => onEdit(groupName), [groupName, onEdit]);
+
+  return (
+    <View style={styles.projectGroupHeader}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${collapsed ? "Expand" : "Collapse"} ${groupName}`}
+        onPress={handleToggle}
+        style={styles.projectGroupToggle}
+      >
+        {collapsed ? (
+          <ThemedChevronRight size={14} uniProps={foregroundMutedColorMapping} />
+        ) : (
+          <ThemedChevronDown size={14} uniProps={foregroundMutedColorMapping} />
+        )}
+        <Text numberOfLines={1} ellipsizeMode="tail" style={styles.projectGroupTitle}>
+          {groupName}
+        </Text>
+        <Text style={styles.projectGroupCount}>{projectCount}</Text>
+      </Pressable>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${groupName}`}
+            hitSlop={6}
+            onPress={handleEdit}
+            style={styles.projectGroupEditButton}
+            testID={`sidebar-edit-project-group-${groupName}`}
+          >
+            <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="center" offset={8}>
+          <Text>Edit group</Text>
+        </TooltipContent>
+      </Tooltip>
+    </View>
+  );
+});
 
 interface ProjectHeaderRowProps {
   project: SidebarProjectEntry;
@@ -2218,6 +2283,16 @@ function ProjectModeList({
 }) {
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
+  const { allProjects } = useSidebarDisplayModel();
+  const [editingGroupName, setEditingGroupName] = useState<string | null | undefined>(undefined);
+  const groupHostIds = useMemo(
+    () =>
+      Array.from(
+        new Set(allProjects.flatMap((project) => project.hosts.map((host) => host.serverId))),
+      ),
+    [allProjects],
+  );
+  const supportsProjectGroupsByServerId = useHostFeatureMap(groupHostIds, "projectGroups");
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
@@ -2521,6 +2596,35 @@ function ProjectModeList({
     ],
   );
 
+  const groupedProjects = useMemo(() => {
+    const groups = new Map<string, SidebarProjectEntry[]>();
+    const ungrouped: SidebarProjectEntry[] = [];
+    for (const project of unpinnedProjects) {
+      if (!project.groupName) ungrouped.push(project);
+      else {
+        const entries = groups.get(project.groupName) ?? [];
+        entries.push(project);
+        groups.set(project.groupName, entries);
+      }
+    }
+    return { groups, ungrouped };
+  }, [unpinnedProjects]);
+  const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
+  const toggleGroup = useCallback((groupName: string) => {
+    setCollapsedGroupNames((current) => {
+      const next = new Set(current);
+      if (next.has(groupName)) next.delete(groupName);
+      else next.add(groupName);
+      return next;
+    });
+  }, []);
+  const openNewProjectGroup = useCallback(() => setEditingGroupName(null), []);
+  const closeProjectGroupsSheet = useCallback(() => setEditingGroupName(undefined), []);
+  const canCreateProjectGroup = groupHostIds.some(
+    (serverId) => supportsProjectGroupsByServerId.get(serverId) === true,
+  );
+  const editProjectGroup = useCallback((groupName: string) => setEditingGroupName(groupName), []);
+
   const renderProject = useCallback(
     ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarProjectEntry>) =>
       renderProjectBlock(item, { drag, isDragging: isActive, dragHandleProps }),
@@ -2595,20 +2699,38 @@ function ProjectModeList({
     projects.length === 0 ? (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
     ) : (
-      <DraggableList
-        testID="sidebar-project-list"
-        data={unpinnedProjects}
-        keyExtractor={projectViewKeyExtractor}
-        renderItem={renderProject}
-        onDragEnd={handleProjectDragEnd}
-        extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-        scrollEnabled={false}
-        useDragHandle
-        nestable={platformIsNative}
-        simultaneousGestureRef={parentGestureRef}
-        gestureHostPresented={dragGestureHostActive}
-        containerStyle={styles.projectListContainer}
-      />
+      <>
+        {Array.from(groupedProjects.groups.entries()).map(([groupName, groupProjects]) => (
+          <View key={groupName} style={styles.projectGroupBlock}>
+            <ProjectGroupHeader
+              groupName={groupName}
+              projectCount={groupProjects.length}
+              collapsed={collapsedGroupNames.has(groupName)}
+              onToggle={toggleGroup}
+              onEdit={editProjectGroup}
+            />
+            {!collapsedGroupNames.has(groupName)
+              ? groupProjects.map((project) =>
+                  renderProjectBlock(project, { drag: () => {}, isDragging: false }),
+                )
+              : null}
+          </View>
+        ))}
+        <DraggableList
+          testID="sidebar-project-list"
+          data={groupedProjects.ungrouped}
+          keyExtractor={projectViewKeyExtractor}
+          renderItem={renderProject}
+          onDragEnd={handleProjectDragEnd}
+          extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+          scrollEnabled={false}
+          useDragHandle
+          nestable={platformIsNative}
+          simultaneousGestureRef={parentGestureRef}
+          gestureHostPresented={dragGestureHostActive}
+          containerStyle={styles.projectListContainer}
+        />
+      </>
     );
 
   // The header carries the display menu, which is the only way back out of a filter, and it
@@ -2680,18 +2802,31 @@ function ProjectModeList({
         </View>
       ) : null}
       {showWorkspacesHeader ? (
-        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} peek={workspacesPeek !== null} />
+        <WorkspacesSectionHeader
+          ruled={pinnedChats.length > 0}
+          peek={workspacesPeek !== null}
+          onCreateProjectGroup={canCreateProjectGroup ? openNewProjectGroup : undefined}
+        />
       ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>
   );
 
   return (
-    <View style={styles.container}>
-      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
-        {content}
-      </SidebarListScroll>
-    </View>
+    <>
+      <ProjectGroupsSheet
+        visible={editingGroupName !== undefined}
+        initialGroupName={editingGroupName ?? null}
+        projects={allProjects}
+        capableHosts={supportsProjectGroupsByServerId}
+        onClose={closeProjectGroupsSheet}
+      />
+      <View style={styles.container}>
+        <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
+          {content}
+        </SidebarListScroll>
+      </View>
+    </>
   );
 }
 
@@ -2711,6 +2846,36 @@ const styles = StyleSheet.create((theme) => ({
   },
   projectListContainer: {
     width: "100%",
+  },
+  projectGroupBlock: { marginBottom: theme.spacing[2] },
+  projectGroupHeader: {
+    minHeight: 32,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: theme.spacing[2],
+  },
+  projectGroupToggle: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  projectGroupTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: "500",
+    flex: 1,
+    minWidth: 0,
+  },
+  projectGroupCount: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  projectGroupEditButton: {
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.lg,
+    marginLeft: theme.spacing[1],
   },
   workspaceListContainer: {},
   // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
