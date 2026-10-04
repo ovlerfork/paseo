@@ -1405,6 +1405,7 @@ export const ptBR: TranslationResources = {
         all: "Todos os projetos",
       },
     },
+    expansion: en.sidebar.expansion,
     filterEmpty: {
       title: "Nenhum espaço de trabalho corresponde",
       clear: "Limpar filtros",
