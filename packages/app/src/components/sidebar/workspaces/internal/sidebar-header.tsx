@@ -23,6 +23,7 @@ import {
   SidebarInlineChevron,
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
+import { SidebarExpansionMenu } from "@/components/sidebar/sidebar-expansion-menu";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
@@ -200,7 +201,7 @@ function SectionLevelHeader({
     onToggleFold(header.fold);
   }, [header.fold, onToggleFold]);
 
-  return (
+  const row = (
     <SidebarSectionHeader
       title={header.title}
       collapsed={header.collapsed}
@@ -212,6 +213,11 @@ function SectionLevelHeader({
       actions={header.displayMenu && !isCompact ? displayMenuAction : undefined}
       testID={header.testID}
     />
+  );
+  return header.fold.kind === "workspaces" ? (
+    <SidebarExpansionMenu>{row}</SidebarExpansionMenu>
+  ) : (
+    row
   );
 }
 
