@@ -1391,6 +1391,7 @@ export const ko: TranslationResources = {
         all: "모든 프로젝트",
       },
     },
+    expansion: en.sidebar.expansion,
     filterEmpty: {
       title: "일치하는 워크스페이스가 없습니다",
       clear: "필터 지우기",
