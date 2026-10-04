@@ -11,6 +11,8 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import type { HostProfile } from "@/types/host-connection";
@@ -86,6 +88,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
     useSidebarCollapsedSectionsStore.setState({
       collapsedProjectKeys: new Set(),
     });
+    useSidebarExpansionStore
+      .getState()
+      .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
     useSidebarOrderStore.setState({
       projectOrder: [],
     });
