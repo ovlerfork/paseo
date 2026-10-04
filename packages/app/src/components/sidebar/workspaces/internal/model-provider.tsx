@@ -63,6 +63,7 @@ import {
   resolveEffectiveSidebarSelection,
 } from "./projection";
 import { useProjectGroupNames } from "./project-group-names";
+import { SidebarExpansionSync } from "./sidebar-expansion-sync";
 import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
@@ -1002,6 +1003,7 @@ export function SidebarModelProvider({
         />
       ) : null}
       {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
+      <SidebarExpansionSync active={visualActive} stores={stores} />
       {children}
     </SidebarModelStoresContext.Provider>
   );
