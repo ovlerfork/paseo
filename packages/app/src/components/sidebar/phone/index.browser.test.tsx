@@ -40,6 +40,8 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { useUsageSummaryLines } from "@/usage/summary-lines";
@@ -93,6 +95,10 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   pointerControl = createControllablePointerSource();
+  // Folds that follow task activity are a structural change; these tests hold the folds still.
+  useSidebarExpansionStore
+    .getState()
+    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
 });
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
