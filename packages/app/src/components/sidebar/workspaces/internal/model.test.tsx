@@ -5,13 +5,15 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
@@ -94,6 +96,13 @@ function seedTwoProjects() {
 }
 
 describe("sidebar model provider (Phase 2 demand and isolation)", () => {
+  // Folds that follow task activity are a structural change; these tests hold the folds still.
+  beforeEach(() => {
+    useSidebarExpansionStore
+      .getState()
+      .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
+  });
+
   afterEach(() => {
     cleanup();
     act(() => {
