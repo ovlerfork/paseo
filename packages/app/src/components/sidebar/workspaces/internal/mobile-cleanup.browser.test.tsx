@@ -19,6 +19,8 @@ import { CompactViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
@@ -36,6 +38,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // Folds that follow task activity are a structural change; these tests hold the folds still.
+  useSidebarExpansionStore
+    .getState()
+    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
 });
 
 const SERVER_ID = "srv-mobile-cleanup";
