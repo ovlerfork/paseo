@@ -54,6 +54,7 @@ export interface SidebarProjectionInput {
   /** The Workspaces section is folded to its header, so none of its rows are reachable. */
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
+  collapsedProjectGroupNames?: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
 }
@@ -98,7 +99,11 @@ function workspaceSections(
   if (input.groupMode === "project") {
     return pinnedGroups.unpinnedProjects.map((project) => ({
       workspaces: project.workspaces,
-      collapsed: input.collapsedProjectKeys.has(project.viewKey),
+      collapsed:
+        input.collapsedProjectKeys.has(project.viewKey) ||
+        (project.groupName
+          ? input.collapsedProjectGroupNames?.has(project.groupName) === true
+          : false),
     }));
   }
   return workspaceGroups.map((group) => ({

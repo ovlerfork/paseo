@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import {
@@ -7,7 +8,10 @@ import {
   SidebarDisplayPreferencesMenu,
 } from "@/components/sidebar/display-preferences/menu";
 import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
+import { SidebarExpansionMenuContent } from "@/components/sidebar/sidebar-expansion-menu";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import { isNative as platformIsNative } from "@/constants/platform";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import type { Theme } from "@/styles/theme";
@@ -27,13 +31,14 @@ export function WorkspacesSectionHeader({
   ruled: boolean;
   onCreateProjectGroup?: () => void;
 }) {
+  const { t } = useTranslation();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   const actions = useMemo(
     () =>
       onCreateProjectGroup ? (
         <>
-          <NewProjectGroupAction onPress={onCreateProjectGroup} />
+          <CreateProjectGroupButton onPress={onCreateProjectGroup} />
           {displayMenuAction}
         </>
       ) : (
@@ -42,36 +47,49 @@ export function WorkspacesSectionHeader({
     [onCreateProjectGroup],
   );
   return (
-    <SidebarSectionHeader
-      title="Workspaces"
-      collapsed={collapsed}
-      onToggle={toggle}
-      ruled={ruled}
-      testID="sidebar-workspaces-section-header"
-      actions={actions}
-    />
+    <ContextMenu>
+      <ContextMenuTrigger
+        contextOnly={!platformIsNative}
+        accessibilityLabel={t("sidebar.expansion.title")}
+        testID="sidebar-workspaces-expansion-settings"
+      >
+        <SidebarSectionHeader
+          title="Workspaces"
+          collapsed={collapsed}
+          onToggle={toggle}
+          ruled={ruled}
+          testID="sidebar-workspaces-section-header"
+          actions={actions}
+        />
+      </ContextMenuTrigger>
+      <SidebarExpansionMenuContent />
+    </ContextMenu>
   );
 }
 
-function NewProjectGroupAction({ onPress }: { onPress: () => void }) {
+function CreateProjectGroupButton({ onPress }: { onPress: () => void }) {
+  const { t } = useTranslation();
   return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New project group"
-          hitSlop={6}
-          onPress={onPress}
-          style={styles.actionButton}
-          testID="sidebar-create-project-group"
-        >
-          <ThemedFolderPlus size={14} uniProps={workspaceHeaderIconColor} />
-        </Pressable>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="center" offset={8}>
-        <Text style={styles.tooltipText}>New project group</Text>
-      </TooltipContent>
-    </Tooltip>
+    <ContextMenu>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <ContextMenuTrigger
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.expansion.trigger")}
+            hitSlop={6}
+            onPress={onPress}
+            style={styles.actionButton}
+            testID="sidebar-create-project-group"
+          >
+            <ThemedFolderPlus size={14} uniProps={workspaceHeaderIconColor} />
+          </ContextMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.tooltipText}>{t("sidebar.expansion.trigger")}</Text>
+        </TooltipContent>
+      </Tooltip>
+      <SidebarExpansionMenuContent />
+    </ContextMenu>
   );
 }
 
