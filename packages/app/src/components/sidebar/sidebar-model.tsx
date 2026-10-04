@@ -30,6 +30,10 @@ import {
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
 } from "./sidebar-projection";
+import {
+  sidebarActivity,
+  type SidebarExpansionBranch,
+} from "@/stores/sidebar-collapsed-sections-store/state";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
@@ -181,6 +185,10 @@ export function SidebarModelProvider({
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
+  const collapsedProjectGroupNames = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedProjectGroupNames,
+  );
+  const synchronizeExpansion = useSidebarCollapsedSectionsStore((state) => state.synchronize);
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaces,
@@ -312,10 +320,12 @@ export function SidebarModelProvider({
         pinnedCollapsed,
         workspacesCollapsed,
         collapsedProjectKeys,
+        collapsedProjectGroupNames,
         collapsedWorkspaceGroupKeys,
       }),
     [
       collapsedProjectKeys,
+      collapsedProjectGroupNames,
       collapsedWorkspaceGroupKeys,
       groupMode,
       pinnedCollapsed,
@@ -324,6 +334,44 @@ export function SidebarModelProvider({
       workspacesCollapsed,
     ],
   );
+  const expansionBranches = useMemo(() => {
+    if (active === false) return [];
+    const activityFor = (keys: Iterable<string>) =>
+      sidebarActivity([...keys].map((key) => filteredWorkspaceEntriesByKey.get(key)?.statusBucket));
+    const branches: SidebarExpansionBranch[] =
+      structuralProjection.pinnedGroups.unpinnedProjects.map((project) => ({
+        kind: "project",
+        key: project.viewKey,
+        activity: activityFor(project.workspaces.map((workspace) => workspace.workspaceKey)),
+      }));
+    const groups = new Map<string, string[]>();
+    for (const project of structuralProjection.pinnedGroups.unpinnedProjects) {
+      if (!project.groupName) continue;
+      const keys = groups.get(project.groupName) ?? [];
+      keys.push(...project.workspaces.map((workspace) => workspace.workspaceKey));
+      groups.set(project.groupName, keys);
+    }
+    for (const [key, keys] of groups)
+      branches.push({ kind: "projectGroup", key, activity: activityFor(keys) });
+    for (const group of workspaceGroups)
+      branches.push({
+        kind: "workspaceGroup",
+        key: group.key,
+        activity: sidebarActivity(group.rows.map((workspace) => workspace.statusBucket)),
+      });
+    branches.push({
+      kind: "pinned",
+      key: "pinned",
+      activity: activityFor(
+        structuralProjection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
+      ),
+    });
+    return branches;
+  }, [active, structuralProjection.pinnedGroups, workspaceGroups, filteredWorkspaceEntriesByKey]);
+  useLayoutEffect(() => {
+    if (active === false) return;
+    synchronizeExpansion(expansionBranches);
+  }, [active, expansionBranches, synchronizeExpansion]);
   const entriesStoreRef = useRef<SidebarEntriesStoreController | null>(null);
   if (!entriesStoreRef.current) {
     entriesStoreRef.current = new SidebarEntriesStoreController(filteredWorkspaceEntriesByKey);

@@ -1414,6 +1414,7 @@ export const es: TranslationResources = {
         all: "Todos los proyectos",
       },
     },
+    expansion: en.sidebar.expansion,
     filterEmpty: {
       title: "Ningún espacio de trabajo coincide",
       clear: "Borrar filtros",
