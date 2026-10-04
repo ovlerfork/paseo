@@ -50,6 +50,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
@@ -67,6 +69,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // Folds that follow task activity are a structural change; these tests hold the folds still.
+  useSidebarExpansionStore
+    .getState()
+    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
 });
 
 const SERVER_A = "srv-switch-a";
@@ -1125,13 +1131,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     await page.viewport(390, 844);
     const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
     seedHosts(input.hosts, { groupMode: input.groupMode });
-    if (input.collapsedProjectKeys) {
-      act(() => {
-        useSidebarCollapsedSectionsStore.setState({
-          collapsedProjectKeys: input.collapsedProjectKeys,
-        });
-      });
-    }
 
     let setActive!: (active: boolean) => void;
     let visualRenders = 0;
@@ -1196,6 +1195,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     await expect
       .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
       .not.toBeNull();
+    // Folds set before the sidebar shows are decided again by task activity; fold them once shown.
+    if (input.collapsedProjectKeys) {
+      act(() => {
+        useSidebarCollapsedSectionsStore.setState({
+          collapsedProjectKeys: input.collapsedProjectKeys,
+        });
+      });
+    }
 
     return {
       container,
