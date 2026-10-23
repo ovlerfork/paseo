@@ -268,6 +268,9 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
     event.preventDefault();
     event.stopPropagation();
   });
+  const handleAuxClick = useStableEvent((event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button === 1) anchorProps.onClick?.(event);
+  });
   if (resolvedHref === undefined) {
     return <InertWebLink anchorProps={anchorProps}>{children}</InertWebLink>;
   }
@@ -276,6 +279,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
       {...copyAnchorProps}
       {...pressableProps}
       href={resolvedHref}
+      onAuxClick={handleAuxClick}
       onContextMenu={handleContextMenu}
     >
       {children}
