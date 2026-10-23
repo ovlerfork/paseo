@@ -3003,6 +3003,11 @@ export const zhCN: TranslationResources = {
           side: "侧边面板",
           explorer: "资源管理器侧边栏",
         },
+        messageLinks: {
+          label: "点击 AI 消息中的链接",
+          external: "系统默认浏览器",
+          inApp: "Paseo 浏览器",
+        },
         sources: {
           explorerFiles: {
             label: "点击资源管理器侧边栏中的文件",
