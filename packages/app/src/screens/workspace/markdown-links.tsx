@@ -119,6 +119,7 @@ export function WorkspaceLinkEnvironment({
       onOpenWorkspaceFile={onOpenWorkspaceFile}
       onOpenBrowserUrl={onOpenBrowserUrl}
       toast={toast}
+      onOpenUrlInBrowserTab={commands.create.browserUrl}
     >
       <ForgeShorthandProvider
         forge={descriptor?.forge}
