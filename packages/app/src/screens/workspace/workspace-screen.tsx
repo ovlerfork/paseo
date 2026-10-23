@@ -3890,6 +3890,7 @@ function WorkspaceScreenContent({
         workspaceRoot={workspaceDirectory ?? undefined}
         onOpenWorkspaceFile={openMarkdownPath}
         toast={toast}
+        onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
       >
         {renderedWorkspaceScreen}
       </WorkspaceMarkdownLinks>
