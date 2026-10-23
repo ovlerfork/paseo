@@ -133,6 +133,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
       {...copyAnchorProps}
       href={resolvedHref}
       style={anchorStyle}
+      onAuxClick={(event) => {
+        if (event.button === 1) anchorProps.onClick?.(event);
+      }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}
