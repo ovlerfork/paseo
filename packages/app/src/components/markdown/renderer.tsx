@@ -63,6 +63,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   muted?: boolean;
   selectable?: boolean;
   streaming?: boolean;
+  /** Opens a pressed link that does not point at a workspace file, in place of the default. */
+  onLinkPress?: (url: string) => unknown;
   agentCommands?: boolean;
   /**
    * Which link and image destinations are allowed.
@@ -176,6 +178,7 @@ const MarkdownPart = memo(function MarkdownPart({
   selectable = true,
   streaming = false,
   preStabilized = false,
+  onLinkPress,
   agentCommands: _agentCommands,
   destinations = "host",
   forgeShorthand = true,
@@ -226,7 +229,8 @@ const MarkdownPart = memo(function MarkdownPart({
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
-      actions.open(link.source, "preferred");
+      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
+      else actions.open(link.source, "preferred");
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
