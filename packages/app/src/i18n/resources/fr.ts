@@ -3010,6 +3010,11 @@ export const fr: TranslationResources = {
           side: "Sur le côté",
           explorer: "Barre latérale de l’explorateur",
         },
+        messageLinks: {
+          label: "Clic sur un lien dans un message de l’IA",
+          external: "Navigateur système par défaut",
+          inApp: "Navigateur Paseo",
+        },
         sources: {
           explorerFiles: {
             label: "Clic sur un fichier dans la barre latérale de l’explorateur",
