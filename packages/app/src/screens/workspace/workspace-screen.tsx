@@ -1167,6 +1167,7 @@ function WorkspaceScreenContent({
       onOpenWorkspaceFile={openMarkdownPath}
       onOpenBrowserUrl={commands.create.browserUrl}
       toast={toast}
+      onOpenUrlInBrowserTab={commands.create.browserUrl}
     >
       {renderedWorkspaceScreen}
     </WorkspaceMarkdownLinks>
