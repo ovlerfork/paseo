@@ -2772,6 +2772,7 @@ export const ko: TranslationResources = {
           side: "사이드 패널",
           explorer: "탐색기 사이드바",
         },
+        messageLinks: en.settings.layout.openInSidePane.messageLinks,
         sources: {
           explorerFiles: {
             label: "탐색기 사이드바에서 파일을 클릭할 때",
