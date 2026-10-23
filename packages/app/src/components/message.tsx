@@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
+import { useAppSettings } from "@/hooks/use-settings";
+import { isHttpUrl } from "@/utils/http-url";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
@@ -24,7 +28,7 @@ import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -1102,6 +1106,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   phase,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
+  const { settings } = useAppSettings();
+  const { onOpenUrlInBrowserTab } = useAssistantFileLinkEnvironment();
+  const openMessageLink = useStableEvent((url: string) => {
+    if (
+      isHttpUrl(url) &&
+      settings.messageLinkOpenLocation === "in-app" &&
+      getIsElectron() &&
+      onOpenUrlInBrowserTab
+    ) {
+      onOpenUrlInBrowserTab(url);
+      return;
+    }
+    void openExternalUrl(url);
+  });
   const renderedMessage = useMemo(
     () =>
       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
@@ -1152,6 +1170,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
         client={client}
         workspaceRoot={workspaceRoot}
+        onLinkPress={openMessageLink}
         serverId={serverId}
       />
       {fullMessageByteLength !== null ? (
