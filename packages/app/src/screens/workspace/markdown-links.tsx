@@ -87,6 +87,7 @@ export function WorkspaceMarkdownLinks({
       onOpenWorkspaceFile={onOpenWorkspaceFile}
       onOpenBrowserUrl={commands.create.browserUrl}
       toast={toast}
+      onOpenUrlInBrowserTab={commands.create.browserUrl}
     >
       <ForgeShorthandProvider
         forge={descriptor?.forge}
