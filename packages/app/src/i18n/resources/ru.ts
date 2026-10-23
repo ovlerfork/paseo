@@ -3056,6 +3056,11 @@ export const ru: TranslationResources = {
           side: "В боковой панели",
           explorer: "В панели проводника",
         },
+        messageLinks: {
+          label: "Нажатие на ссылку в сообщении ИИ",
+          external: "Системный браузер по умолчанию",
+          inApp: "Браузер Paseo",
+        },
         sources: {
           explorerFiles: {
             label: "Нажатие на файл в панели проводника",
