@@ -194,6 +194,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   selectable?: boolean;
   /** Whether `text` may still grow, because more arrives or paced text is not all shown. */
   streaming?: boolean;
+  /** Opens a pressed link that does not point at a workspace file, in place of the default. */
+  onLinkPress?: (url: string) => unknown;
   agentCommands?: boolean;
   /**
    * Which link and image destinations are allowed.
@@ -397,6 +399,7 @@ interface MarkdownPartBodyProps {
   activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
   activeMatchers: MarkdownMatchers | undefined;
   environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
+  onLinkPress?: (url: string) => unknown;
   onImagePress?: (event: { url: string }) => void;
 }
 
@@ -415,6 +418,7 @@ function MarkdownPartBody({
   activeForgeShorthand,
   activeMatchers,
   environment,
+  onLinkPress,
   onImagePress,
 }: MarkdownPartBodyProps) {
   const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = source;
@@ -589,6 +593,7 @@ const MarkdownPart = memo(function MarkdownPart({
   streaming = false,
   messagePhase,
   preStabilized = false,
+  onLinkPress,
   agentCommands: _agentCommands,
   destinations = "host",
   forgeShorthand = true,
@@ -649,6 +654,7 @@ const MarkdownPart = memo(function MarkdownPart({
         activeForgeShorthand={activeForgeShorthand}
         activeMatchers={activeMatchers}
         environment={environment}
+        onLinkPress={onLinkPress}
       />
     );
   }
@@ -672,6 +678,7 @@ const MarkdownPart = memo(function MarkdownPart({
       activeForgeShorthand={activeForgeShorthand}
       activeMatchers={activeMatchers}
       environment={environment}
+      onLinkPress={onLinkPress}
     />
   );
 });
