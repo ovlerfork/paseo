@@ -47,6 +47,10 @@ import {
   WorkspaceTabIcon,
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
+import {
+  createTabWheelState,
+  resolveWheelTabTarget,
+} from "@/screens/workspace/workspace-tab-wheel";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -778,6 +782,32 @@ export function TabStrip({
     [allowShrink],
   );
 
+  const tabWheelStateRef = useRef(createTabWheelState());
+  const handleTabsWheel = useCallback(
+    (event: { deltaX: number; deltaY: number }) => {
+      if (
+        layout.requiresHorizontalScrollFallback &&
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ) {
+        return;
+      }
+      const target = resolveWheelTabTarget({
+        state: tabWheelStateRef.current,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        now: Date.now(),
+        tabIds: tabs.map((item) => item.tab.tabId),
+        activeTabId: tabs.find((item) => item.isActive)?.tab.tabId ?? null,
+      });
+      if (target) onSelect(target);
+    },
+    [layout.requiresHorizontalScrollFallback, onSelect, tabs],
+  );
+  const tabsWheelProps = useMemo(
+    () => (isWeb ? ({ onWheel: handleTabsWheel } as object) : undefined),
+    [handleTabsWheel],
+  );
+
   const onSidebar = rail === "sidebar";
 
   const renderTab = useCallback(
@@ -867,7 +897,7 @@ export function TabStrip({
       onPointerLeave={clearPointer}
     >
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
-      <View style={styles.tabsScrollContainer}>
+      <View style={styles.tabsScrollContainer} {...tabsWheelProps}>
         {layout.requiresHorizontalScrollFallback ? (
           <OverflowTabScrollView scroll={tabsScroll} rail={rail}>
             {tabItems}
