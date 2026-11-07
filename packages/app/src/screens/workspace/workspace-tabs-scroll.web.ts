@@ -1,13 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { ScrollView } from "react-native";
 import { getRevealScrollDelta } from "@/components/ui/scroll-reveal";
 import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
-import {
-  resolveWorkspaceTabsScrollElement,
-  resolveWorkspaceTabsWheelScroll,
-} from "./workspace-tabs-wheel-scroll-core";
+import { resolveWorkspaceTabsScrollElement } from "./workspace-tabs-wheel-scroll-core";
 
-/** Scroll the overflowing strip on tab selection or a vertical mouse wheel. */
+/** Scroll the overflowing strip on tab selection. */
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
@@ -42,37 +39,6 @@ export function useWorkspaceTabsScroll(
       strip.scrollLeft += delta;
     }
   }, [enabled, activeTabKey]);
-
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
-    const node = resolveWorkspaceTabsScrollElement(scrollRef.current);
-    if (!node) {
-      return;
-    }
-    const handleWheel = (event: unknown) => {
-      const wheelEvent = event as WheelEvent;
-      const result = resolveWorkspaceTabsWheelScroll({
-        scrollLeft: node.scrollLeft,
-        scrollWidth: node.scrollWidth,
-        clientWidth: node.clientWidth,
-        deltaX: wheelEvent.deltaX,
-        deltaY: wheelEvent.deltaY,
-        deltaMode: wheelEvent.deltaMode,
-        shiftKey: wheelEvent.shiftKey,
-        ctrlKey: wheelEvent.ctrlKey,
-      });
-      if (!result.handled) {
-        return;
-      }
-      node.scrollLeft = result.scrollLeft;
-      wheelEvent.preventDefault();
-    };
-
-    node.addEventListener("wheel", handleWheel, { passive: false });
-    return () => node.removeEventListener("wheel", handleWheel);
-  }, [enabled]);
 
   return useMemo(() => ({ ref: scrollRef }), []);
 }
