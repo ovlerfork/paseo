@@ -48,6 +48,10 @@ import {
   WorkspaceTabIcon,
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
+import {
+  createTabWheelState,
+  resolveWheelTabTarget,
+} from "@/screens/workspace/workspace-tab-wheel";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -987,6 +991,32 @@ export function TabStrip({
     }
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
 
+  const tabWheelStateRef = useRef(createTabWheelState());
+  const handleTabsWheel = useCallback(
+    (event: { deltaX: number; deltaY: number }) => {
+      if (
+        layout.requiresHorizontalScrollFallback &&
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ) {
+        return;
+      }
+      const target = resolveWheelTabTarget({
+        state: tabWheelStateRef.current,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        now: Date.now(),
+        tabIds: displayedTabs.map((item) => item.tab.tabId),
+        activeTabId: displayedTabs.find((item) => item.isActive)?.tab.tabId ?? null,
+      });
+      if (target) onNavigateTab(target);
+    },
+    [displayedTabs, layout.requiresHorizontalScrollFallback, onNavigateTab],
+  );
+  const tabsWheelProps = useMemo(
+    () => (isWeb ? ({ onWheel: handleTabsWheel } as object) : undefined),
+    [handleTabsWheel],
+  );
+
   const handleDragEnd = useCallback(
     (nextTabs: TabStripItem[]) => {
       onReorder(nextTabs.map((item) => item.tab.tabId));
@@ -1112,7 +1142,7 @@ export function TabStrip({
         ))}
       </View>
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
-      <View style={styles.tabsScrollContainer}>
+      <View style={styles.tabsScrollContainer} {...tabsWheelProps}>
         <Animated.ScrollView
           ref={tabsScrollRef}
           horizontal
