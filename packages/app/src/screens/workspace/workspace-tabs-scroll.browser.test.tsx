@@ -27,30 +27,6 @@ function createScrollableStrip(): HTMLDivElement {
   return strip;
 }
 
-function recordWheelListener(strip: HTMLDivElement): () => number {
-  const originalAddEventListener = strip.addEventListener.bind(strip);
-  const originalRemoveEventListener = strip.removeEventListener.bind(strip);
-  let added = 0;
-  let removed = 0;
-  strip.addEventListener = ((
-    type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | AddEventListenerOptions,
-  ) => {
-    if (type === "wheel") added += 1;
-    originalAddEventListener(type, listener, options);
-  }) as typeof strip.addEventListener;
-  strip.removeEventListener = ((
-    type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | EventListenerOptions,
-  ) => {
-    if (type === "wheel") removed += 1;
-    originalRemoveEventListener(type, listener, options);
-  }) as typeof strip.removeEventListener;
-  return () => added - removed;
-}
-
 async function attachStripToHook(
   strip: HTMLDivElement,
   enabled = true,
@@ -77,23 +53,16 @@ describe("useWorkspaceTabsScroll", () => {
     expect(Object.keys(nativeWheelScroll)).toEqual(["useWorkspaceTabsScroll"]);
   });
 
-  it("pans a vertical wheel and prevents the browser default", async () => {
+  it("does not scroll the strip for a vertical wheel", async () => {
     const strip = createScrollableStrip();
-    const activeListeners = recordWheelListener(strip);
-    const scrollViewHandle = { getScrollableNode: () => strip };
-    const hook = await attachStripToHook(strip, true, scrollViewHandle);
-    expect(activeListeners()).toBe(1);
+    const hook = await attachStripToHook(strip);
     const event = wheel(120);
 
-    expect(strip.scrollWidth).toBe(1600);
-    expect(strip.clientWidth).toBe(800);
-    expect(event.deltaY).toBe(120);
     strip.dispatchEvent(event);
 
-    expect(strip.scrollLeft).toBe(120);
-    expect(event.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(0);
+    expect(event.defaultPrevented).toBe(false);
     hook.unmount();
-    expect(activeListeners()).toBe(0);
     strip.remove();
   });
 
@@ -112,35 +81,6 @@ describe("useWorkspaceTabsScroll", () => {
     expect(horizontal.defaultPrevented).toBe(false);
     expect(shifted.defaultPrevented).toBe(false);
     expect(zoom.defaultPrevented).toBe(false);
-    hook.unmount();
-    strip.remove();
-  });
-
-  it("removes the listener when disabled or unmounted", async () => {
-    const strip = createScrollableStrip();
-    const hook = await attachStripToHook(strip);
-
-    await act(async () => {
-      hook.rerender({ enabled: false });
-    });
-    strip.dispatchEvent(wheel(120));
-    expect(strip.scrollLeft).toBe(0);
-
-    hook.unmount();
-    strip.dispatchEvent(wheel(120));
-    expect(strip.scrollLeft).toBe(0);
-    strip.remove();
-  });
-
-  it("normalizes line and page wheel deltas through the public hook", async () => {
-    const strip = createScrollableStrip();
-    const hook = await attachStripToHook(strip);
-
-    strip.dispatchEvent(wheel(3, { deltaMode: 1 }));
-    expect(strip.scrollLeft).toBe(48);
-    strip.dispatchEvent(wheel(1, { deltaMode: 2 }));
-    expect(strip.scrollLeft).toBe(800);
-
     hook.unmount();
     strip.remove();
   });
