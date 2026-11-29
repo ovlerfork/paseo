@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+manifest=/etc/paseo-mods/agy/manifest.json
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL "$(jq -r .url "$manifest")" -o "$tmp/cli.tar.gz"
+printf '%s  %s\n' "$(jq -r .sha512 "$manifest")" "$tmp/cli.tar.gz" | sha512sum -c -
+tar -xzf "$tmp/cli.tar.gz" -C "$tmp" antigravity
+install -m 755 "$tmp/antigravity" /usr/local/bin/agy

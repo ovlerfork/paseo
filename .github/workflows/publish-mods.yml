@@ -57,6 +57,7 @@ jobs:
             npm_package: "@kilocode/cli"
           - agent: kimi
             npm_package: "@moonshot-ai/kimi-code"
+          - agent: agy
           - agent: agy-acp
             npm_package: "paseo-agy-acp"
           - agent: devspace
@@ -91,9 +92,29 @@ jobs:
           NPM_PACKAGE: ${{ matrix.npm_package }}
         run: |
           set -euo pipefail
-          package_version="$(npm view "${NPM_PACKAGE}" version --silent)"
+          mod_package="${NPM_PACKAGE:-${AGENT}}"
+          if [[ "${AGENT}" == "agy" ]]; then
+            manifest_base="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+            for arch in amd64 arm64; do
+              manifest="docker/mods/agy/manifest-${arch}.json"
+              curl -fsSL "${manifest_base}/linux_${arch}.json" -o "${manifest}"
+              jq -e --arg arch "${arch}" '
+                (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+                (.sha512 | type == "string" and test("^[a-fA-F0-9]{128}$")) and
+                (.url | type == "string" and test("^https://storage[.]googleapis[.]com/antigravity-public/antigravity-cli/[A-Za-z0-9._-]+/linux-(x64|arm)/cli_linux_(x64|arm64)[.]tar[.]gz$")) and
+                (if $arch == "amd64" then .url | contains("/linux-x64/cli_linux_x64.tar.gz") else .url | contains("/linux-arm/cli_linux_arm64.tar.gz") end)
+              ' "${manifest}" >/dev/null
+            done
+            package_version="$(jq -r .version docker/mods/agy/manifest-amd64.json)"
+            if [[ "${package_version}" != "$(jq -r .version docker/mods/agy/manifest-arm64.json)" ]]; then
+              echo "Google agy did not publish the same version for Linux amd64 and arm64." >&2
+              exit 1
+            fi
+          else
+            package_version="$(npm view "${NPM_PACKAGE}" version --silent)"
+          fi
           if [[ -z "${package_version}" ]]; then
-            echo "Failed to resolve ${NPM_PACKAGE} version." >&2
+            echo "Failed to resolve ${mod_package} version." >&2
             exit 1
           fi
 
@@ -108,7 +129,7 @@ jobs:
           tags="${IMAGE_BASE}:${AGENT}"
           tags="${tags}"$'\n'"${package_ref}"
 
-          echo "package=${NPM_PACKAGE}" >> "$GITHUB_OUTPUT"
+          echo "package=${mod_package}" >> "$GITHUB_OUTPUT"
           echo "package_version=${package_version}" >> "$GITHUB_OUTPUT"
           echo "package_version_tag=${package_version_tag}" >> "$GITHUB_OUTPUT"
           echo "package_ref=${package_ref}" >> "$GITHUB_OUTPUT"
@@ -120,7 +141,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           if [[ "${should_build}" == "true" ]]; then
-            echo "Will publish ${AGENT} for ${NPM_PACKAGE}@${package_version}."
+            echo "Will publish ${AGENT} for ${mod_package}@${package_version}."
           else
             echo "Skipping ${AGENT}; ${package_ref} already exists."
           fi
@@ -134,12 +155,12 @@ jobs:
           platforms: ${{ env.PLATFORMS }}
           build-args: |
             PASEO_MOD_NAME=${{ matrix.agent }}
-            PASEO_MOD_PACKAGE=${{ matrix.npm_package }}
+            PASEO_MOD_PACKAGE=${{ steps.mod.outputs.package }}
             PASEO_MOD_PACKAGE_VERSION=${{ steps.mod.outputs.package_version }}
           labels: |
             org.opencontainers.image.version=${{ steps.mod.outputs.package_version }}
             org.ovlerfork.paseo.mod.name=${{ matrix.agent }}
-            org.ovlerfork.paseo.mod.package=${{ matrix.npm_package }}
+            org.ovlerfork.paseo.mod.package=${{ steps.mod.outputs.package }}
             org.ovlerfork.paseo.mod.package.version=${{ steps.mod.outputs.package_version }}
           tags: ${{ steps.mod.outputs.tags }}
           push: ${{ github.event_name == 'schedule' || inputs.publish }}
