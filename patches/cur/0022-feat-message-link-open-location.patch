@@ -5,16 +5,20 @@ Subject: [PATCH] Choose where AI message links open
 
 
 diff --git a/packages/app/src/assistant-file-links/provider.tsx b/packages/app/src/assistant-file-links/provider.tsx
-index 3713c289e..8acf57230 100644
+index 53eb86798..1cbc2a036 100644
 --- a/packages/app/src/assistant-file-links/provider.tsx
 +++ b/packages/app/src/assistant-file-links/provider.tsx
-@@ -27,4 +27,5 @@ export interface AssistantFileLinkResolverConfig {
+@@ -30,6 +30,7 @@ export interface AssistantFileLinkResolverConfig {
+   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
+   onOpenBrowserUrl?: (url: string) => void;
    toast?: ToastApi | null;
 +  onOpenUrlInBrowserTab?: (url: string) => void;
  }
  
  export interface AssistantFileLinkResolverProviderProps extends AssistantFileLinkResolverConfig {
-@@ -62,6 +63,8 @@ export function AssistantFileLinkResolverProvider({
+@@ -65,8 +66,10 @@ export function AssistantFileLinkResolverProvider({
+   onOpenWorkspaceFile,
+   onOpenBrowserUrl,
    toast,
 +  onOpenUrlInBrowserTab,
    children,
@@ -23,7 +27,7 @@ index 3713c289e..8acf57230 100644
    const configRef = useRef<AssistantFileLinkResolverConfig>({
      client,
      serverId,
-@@ -91,6 +94,8 @@ export function AssistantFileLinkResolverProvider({
+@@ -98,6 +101,8 @@ export function AssistantFileLinkResolverProvider({
      return { entries: result.entries, error: result.error };
    }, []);
  
@@ -33,22 +37,24 @@ index 3713c289e..8acf57230 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index f61fcf6ab..f95e7645f 100644
+index ab1b35f69..afff6115b 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
-@@ -65,4 +65,7 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
-       href={forgeUrl ?? anchorProps.href}
+@@ -133,6 +133,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
+       {...copyAnchorProps}
+       href={resolvedHref}
        style={anchorStyle}
 +      onAuxClick={(event) => {
 +        if (event.button === 1) anchorProps.onClick?.(event);
 +      }}
        onMouseEnter={handleMouseEnter}
        onMouseLeave={handleMouseLeave}
+       onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index 99639fff4..93d90a984 100644
+index a92246454..bca56960c 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
-@@ -1,4 +1,8 @@
+@@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
  import { useDisclosureHold } from "@/agent-stream/disclosure";
  import { MessagePreview, MessageSender } from "@/components/user-message";
  import { useStableEvent } from "@/hooks/use-stable-event";
@@ -57,16 +63,18 @@ index 99639fff4..93d90a984 100644
 +import { isHttpUrl } from "@/utils/http-url";
 +import { openExternalUrl } from "@/utils/open-external-url";
  import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
-@@ -21,7 +25,7 @@ import {
- import { TaskListRow } from "@/components/task-list-row";
+ import type { AttachmentMetadata } from "@/attachments/types";
+ import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
+@@ -24,7 +28,7 @@ import { TaskListRow } from "@/components/task-list-row";
+ import { Button } from "@/components/ui/button";
  import { LoadingSpinner } from "@/components/ui/loading-spinner";
  import { useIsCompactFormFactor } from "@/constants/layout";
 -import { isNative, isWeb } from "@/constants/platform";
 +import { getIsElectron, isNative, isWeb } from "@/constants/platform";
- import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
- import { ICON_SIZE, type Theme } from "@/styles/theme";
- import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-@@ -1209,6 +1213,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+@@ -1101,6 +1105,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -87,7 +95,7 @@ index 99639fff4..93d90a984 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1259,6 +1277,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1151,6 +1169,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -125,10 +133,10 @@ index e5d97e27b..232441819 100644
      const stored = {
        theme: "dark",
 diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
-index 4a177909d..1182ac3af 100644
+index 4197ef42e..eac087464 100644
 --- a/packages/app/src/hooks/use-settings/storage.ts
 +++ b/packages/app/src/hooks/use-settings/storage.ts
-@@ -91,6 +91,7 @@ export interface AppSettings {
+@@ -98,6 +98,7 @@ export interface AppSettings {
    language: AppLanguage;
    sendBehavior: SendBehavior;
    serviceUrlBehavior: ServiceUrlBehavior;
@@ -136,7 +144,7 @@ index 4a177909d..1182ac3af 100644
    terminalScrollbackLines: number;
    uiFontFamily: string; // "" = platform default UI stack
    monoFontFamily: string; // "" = platform default mono stack
-@@ -155,6 +156,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
+@@ -162,6 +163,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
    language: "system",
    sendBehavior: "steer",
    serviceUrlBehavior: "ask",
@@ -144,7 +152,7 @@ index 4a177909d..1182ac3af 100644
    terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
    uiFontFamily: "",
    monoFontFamily: "",
-@@ -237,6 +239,7 @@ const StoredAppSettingsSchema = z
+@@ -244,6 +246,7 @@ const StoredAppSettingsSchema = z
        .catch("system"),
      sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
      serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
@@ -153,10 +161,10 @@ index 4a177909d..1182ac3af 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index 4e564eb69..c32b0a6df 100644
+index 1b1dd467b..beb075adf 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -2492,6 +2492,11 @@ export const en = {
+@@ -2781,6 +2781,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -169,10 +177,13 @@ index 4e564eb69..c32b0a6df 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 458ff50a2..f3241eed4 100644
+index 78c6313e0..447a07b5a 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2433,4 +2433,14 @@ export const zhCN: TranslationResources = {
+@@ -2713,7 +2713,17 @@ export const zhCN: TranslationResources = {
+       addRoute: "添加路径",
+       activeRoute: "当前使用",
+     },
 -    layout: en.settings.layout,
 +    layout: {
 +      ...en.settings.layout,
@@ -246,11 +257,14 @@ index fddc3e1f4..2b75cfbea 100644
      </SettingsSection>
    );
 diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
-index 79ebaf2f5..0ef5befe3 100644
+index c76bb8a4d..fe7ed5557 100644
 --- a/packages/app/src/screens/workspace/workspace-screen.tsx
 +++ b/packages/app/src/screens/workspace/workspace-screen.tsx
-@@ -3869,3 +3869,4 @@ function WorkspaceScreenContent({
+@@ -3494,6 +3494,7 @@ function WorkspaceScreenContent({
+         onOpenWorkspaceFile={openMarkdownPath}
+         onOpenBrowserUrl={handleOpenUrlInBrowserTab}
          toast={toast}
 +        onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
        >
          {renderedWorkspaceScreen}
+       </WorkspaceMarkdownLinks>
