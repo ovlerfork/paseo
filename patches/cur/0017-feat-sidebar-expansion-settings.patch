@@ -130,10 +130,10 @@ index b9c214e34..6333af69f 100644
    const canCreateProjectGroup = groupHostIds.some(
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
 new file mode 100644
-index 000000000..357c0f329
+index 000000000..ca738738c
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,55 @@
 +/** @vitest-environment jsdom */
 +import React from "react";
 +import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -151,6 +151,10 @@ index 000000000..357c0f329
 +  },
 +}));
 +vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
++vi.mock("@/actions", () => ({
++  useActionScope: () => null,
++  ActionScope: ({ children }: { children: React.ReactNode }) => children,
++}));
 +
 +beforeEach(() => {
 +  vi.stubGlobal("React", React);

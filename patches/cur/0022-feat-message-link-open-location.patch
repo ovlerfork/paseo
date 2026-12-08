@@ -36,13 +36,42 @@ index 53eb86798..1cbc2a036 100644
    const value = useMemo<AssistantFileLinkResolverContextValue>(
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
+diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
+index f0e8567d7..7fdb22c03 100644
+--- a/packages/app/src/components/markdown/renderer.tsx
++++ b/packages/app/src/components/markdown/renderer.tsx
+@@ -65,6 +65,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
+   muted?: boolean;
+   selectable?: boolean;
+   streaming?: boolean;
++  /** Opens a pressed link that does not point at a workspace file, in place of the default. */
++  onLinkPress?: (url: string) => unknown;
+   agentCommands?: boolean;
+   /**
+    * Which link and image destinations are allowed.
+@@ -178,6 +180,7 @@ const MarkdownPart = memo(function MarkdownPart({
+   selectable = true,
+   streaming = false,
+   preStabilized = false,
++  onLinkPress,
+   agentCommands: _agentCommands,
+   destinations = "host",
+   forgeShorthand = true,
+@@ -233,7 +236,8 @@ const MarkdownPart = memo(function MarkdownPart({
+     } else if (link.kind === "command") {
+       commandHints?.insert(link.command);
+     } else if (link.kind === "source") {
+-      actions.open(link.source, "preferred");
++      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
++      else actions.open(link.source, "preferred");
+     }
+   });
+   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
 index ab1b35f69..afff6115b 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
-@@ -133,6 +133,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
-       {...copyAnchorProps}
-       href={resolvedHref}
+@@ -135,4 +135,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
        style={anchorStyle}
 +      onAuxClick={(event) => {
 +        if (event.button === 1) anchorProps.onClick?.(event);
@@ -65,15 +94,13 @@ index a92246454..bca56960c 100644
  import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
  import type { AttachmentMetadata } from "@/attachments/types";
  import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
-@@ -24,7 +28,7 @@ import { TaskListRow } from "@/components/task-list-row";
+@@ -24,5 +28,5 @@ import { TaskListRow } from "@/components/task-list-row";
  import { Button } from "@/components/ui/button";
  import { LoadingSpinner } from "@/components/ui/loading-spinner";
  import { useIsCompactFormFactor } from "@/constants/layout";
 -import { isNative, isWeb } from "@/constants/platform";
 +import { getIsElectron, isNative, isWeb } from "@/constants/platform";
  import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
- import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
- import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 @@ -1101,6 +1105,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {

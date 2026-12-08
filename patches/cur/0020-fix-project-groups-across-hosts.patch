@@ -6,7 +6,7 @@ Subject: [PATCH] Fix project group edits across host placements
 Keep group changes scoped to selected projects and matching host memberships. Retain failed writes in the editor so retries survive partial updates and reconnects without repeating acknowledged writes.
 
 diff --git a/packages/app/src/components/project-groups-sheet.test.tsx b/packages/app/src/components/project-groups-sheet.test.tsx
-index 8fa3576f1..c611359f0 100644
+index 99f83d1b7..761620a07 100644
 --- a/packages/app/src/components/project-groups-sheet.test.tsx
 +++ b/packages/app/src/components/project-groups-sheet.test.tsx
 @@ -14,11 +14,14 @@ interface AdaptiveModalSheetMockProps {
@@ -69,12 +69,15 @@ index 8fa3576f1..c611359f0 100644
  }
  
  function ButtonMock({ children, onPress, disabled }: ButtonMockProps) {
-@@ -114,19 +141,37 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
-   AdaptiveTextInput: AdaptiveTextInputMock,
+@@ -113,22 +140,40 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
+   AdaptiveModalSheet: AdaptiveModalSheetMock,
  }));
  vi.mock("@/components/ui/button", () => ({ Button: ButtonMock }));
 +vi.mock("@/components/ui/press-highlight", () => ({ PressHighlight: PressableMock }));
- vi.mock("@/components/ui/form-field", () => ({ Field: FieldMock }));
+ vi.mock("@/components/ui/form-field", () => ({
+   Field: FieldMock,
+   FormTextInput: AdaptiveTextInputMock,
+ }));
  vi.mock("@/components/ui/search-field", () => ({ SearchField: SearchFieldMock }));
  vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 -const { setProjectGroup } = vi.hoisted(() => ({ setProjectGroup: vi.fn() }));
@@ -362,22 +365,20 @@ index 8fa3576f1..c611359f0 100644
 +  expect(onClose).toHaveBeenCalledOnce();
 +});
 diff --git a/packages/app/src/components/project-groups-sheet.tsx b/packages/app/src/components/project-groups-sheet.tsx
-index 3d54e7c6c..64ca51527 100644
+index 3bd36c1d8..aa98a84aa 100644
 --- a/packages/app/src/components/project-groups-sheet.tsx
 +++ b/packages/app/src/components/project-groups-sheet.tsx
-@@ -1,5 +1,5 @@
+@@ -1,10 +1,11 @@
  import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 -import { ScrollView, Text, View, Pressable } from "react-native";
 +import { ScrollView, Text, View } from "react-native";
  import { Check } from "lucide-react-native";
  import { StyleSheet, withUnistyles } from "react-native-unistyles";
  import type { Theme } from "@/styles/theme";
-@@ -9,6 +9,7 @@ import {
-   type SheetHeader,
- } from "@/components/adaptive-modal-sheet";
+ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
  import { Button } from "@/components/ui/button";
 +import { PressHighlight } from "@/components/ui/press-highlight";
- import { Field } from "@/components/ui/form-field";
+ import { Field, FormTextInput } from "@/components/ui/form-field";
  import { SearchField } from "@/components/ui/search-field";
  import { confirmDialog } from "@/utils/confirm-dialog";
 @@ -26,6 +27,18 @@ export interface ProjectGroupsSheetProps {
