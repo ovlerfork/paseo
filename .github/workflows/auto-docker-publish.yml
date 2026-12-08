@@ -175,8 +175,8 @@ jobs:
         working-directory: source
         run: |
           set -euo pipefail
-          git config user.name "patch-ci"
-          git config user.email "ci@localhost"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config rerere.enabled true
 
           shopt -s nullglob
