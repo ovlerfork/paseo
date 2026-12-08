@@ -242,7 +242,7 @@ if ! grep -Fqx '          NODE_OPTIONS: --max-old-space-size=4096' <<<"${macos_j
   printf 'macOS desktop build must raise the observed V8 old-space ceiling\n' >&2
   exit 1
 fi
-if ! grep -Fqx "    runs-on: \${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-14' || 'macos-15' }}" <<<"${ios_job}" \
+if ! grep -Fqx "    runs-on: \${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}" <<<"${ios_job}" \
   || ! grep -Fqx '      - name: Select supported Xcode' <<<"${ios_job}" \
   || ! grep -Fqx '          SOURCE_VERSION: ${{ needs.prepare.outputs.version }}' <<<"${ios_job}"; then
   printf 'iOS build must select a runner and Xcode by source version\n' >&2

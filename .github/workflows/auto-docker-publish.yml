@@ -651,7 +651,7 @@ jobs:
   build-macos:
     needs: prepare
     if: needs.prepare.outputs.publish_clients == 'true' && (needs.prepare.outputs.macos_needed == 'true' || needs.prepare.outputs.publish == 'false')
-    runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-14' || 'macos-15' }}
+    runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}
     permissions:
       contents: write
     defaults:
@@ -886,7 +886,7 @@ jobs:
   build-ios:
     needs: prepare
     if: needs.prepare.outputs.publish_clients == 'true' && (needs.prepare.outputs.ios_needed == 'true' || needs.prepare.outputs.publish == 'false')
-    runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-14' || 'macos-15' }}
+    runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}
     permissions:
       contents: write
     defaults:
@@ -938,6 +938,8 @@ jobs:
 
       - name: Build unsigned iOS IPA
         shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           set -euo pipefail
           npm run build:app-deps
