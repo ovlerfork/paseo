@@ -42,7 +42,6 @@ REQUIRED_ASSETS = {
         f"Paseo-{version}-arm64.zip.blockmap",
         f"{channel}-mac.yml",
     ],
-    "ios": lambda version, channel: [f"Paseo-{version}-ios-unsigned.ipa"],
 }
 METADATA_SUFFIX = {"windows": "", "linux": "-linux", "macos": "-mac"}
 

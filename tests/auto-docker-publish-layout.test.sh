@@ -189,14 +189,13 @@ assert_prepare_contains '          RELEASE_TAG: ${{ steps.meta.outputs.release_t
 assert_prepare_contains '      linux_needed: ${{ steps.release_status.outputs.linux_needed }}'
 assert_prepare_contains '      windows_needed: ${{ steps.release_status.outputs.windows_needed }}'
 assert_prepare_contains '      macos_needed: ${{ steps.release_status.outputs.macos_needed }}'
-assert_prepare_contains '      ios_needed: ${{ steps.release_status.outputs.ios_needed }}'
 assert_prepare_contains '      draft_ready: ${{ steps.release_status.outputs.draft_ready }}'
 assert_prepare_contains '          python3 patchset/scripts/prepare-release-assets.py status \'
 if [[ -f "$(dirname "${workflow_file}")/auto-desktop-build.yml" ]]; then
   printf 'desktop builds must run from the release workflow, not a separate source preparation workflow\n' >&2
   exit 1
 fi
-for job in build-linux build-windows build-macos build-ios; do
+for job in build-linux build-windows build-macos; do
   job_body="$(sed -n "/^  ${job}:/,/^  [a-z].*:/p" "${workflow_file}")"
   if ! grep -Fqx '          ref: ${{ needs.prepare.outputs.patched_sha }}' <<<"${job_body}"; then
     printf '%s must build the same sanitized patched source as GHCR\n' "${job}" >&2
@@ -225,7 +224,7 @@ job_condition() {
   ' "${workflow_file}"
 }
 
-for platform in linux windows macos ios; do
+for platform in linux windows macos; do
   condition="$(job_condition "build-${platform}")"
   for requirement in \
     "needs.prepare.outputs.${platform}_needed == 'true'" \
@@ -236,29 +235,13 @@ for platform in linux windows macos ios; do
     fi
   done
 done
-macos_job="$(sed -n '/^  build-macos:/,/^  build-ios:/p' "${workflow_file}")"
-ios_job="$(sed -n '/^  build-ios:/,$p' "${workflow_file}")"
+macos_job="$(sed -n '/^  build-macos:/,$p' "${workflow_file}")"
 if ! grep -Fqx '          NODE_OPTIONS: --max-old-space-size=4096' <<<"${macos_job}"; then
   printf 'macOS desktop build must raise the observed V8 old-space ceiling\n' >&2
   exit 1
 fi
-if ! grep -Fqx "    runs-on: \${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}" <<<"${ios_job}" \
-  || ! grep -Fqx '      - name: Select supported Xcode' <<<"${ios_job}" \
-  || ! grep -Fqx '          SOURCE_VERSION: ${{ needs.prepare.outputs.version }}' <<<"${ios_job}"; then
-  printf 'iOS build must select a runner and Xcode by source version\n' >&2
-  exit 1
-fi
-xcode_selection_script="$(sed -n '/^      - name: Select supported Xcode$/,/^      - name: Build unsigned iOS IPA$/p' <<<"${ios_job}" | sed -n '/^        run: |$/,/^$/ { /^          / { s/^          //; p; } }')"
-sudo() { printf '%s\n' "$*"; }
-export -f sudo
-assert_equals 'xcode-select --switch /Applications/Xcode_16.2.app/Contents/Developer' \
-  "$(SOURCE_VERSION=0.12.0 bash -c "${xcode_selection_script}")" '0.12 iOS Xcode selection'
-assert_equals 'xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer' \
-  "$(SOURCE_VERSION=0.13.2 bash -c "${xcode_selection_script}")" '0.13 stable iOS Xcode selection'
-assert_equals 'xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer' \
-  "$(SOURCE_VERSION=0.13.2-beta.1 bash -c "${xcode_selection_script}")" '0.13 prerelease iOS Xcode selection'
 
-for platform in linux windows macos ios; do
+for platform in linux windows macos; do
   job_body="$(sed -n "/^  build-${platform}:/,/^  build-[a-z]*:/p" "${workflow_file}")"
   if ! grep -Fqx '      contents: write' <<<"${job_body}" \
     || ! grep -Fqx "      - name: Publish ${platform} client assets" <<<"${job_body}" \
@@ -370,7 +353,7 @@ done
 printf 'client release channel scheduling and build metadata tests passed\n'
 
 # Docker polling must not occupy the hourly client lanes or publish their assets.
-for job in build-linux build-windows build-macos build-ios; do
+for job in build-linux build-windows build-macos; do
   condition="$(job_condition "${job}")"
   if [[ "${condition}" != *"needs.prepare.outputs.publish_clients == 'true'"* ]]; then
     printf '%s must only run when client publishing is enabled\n' "${job}" >&2
