@@ -23,7 +23,40 @@ env:
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
+  # The claude-code image ships only a patcher. Before publishing, the Claude Code build of the
+  # version is patched and run on both architectures: arm64 here, x64 in the claude-code publish job.
+  check-claude-code-arm64:
+    runs-on: ubuntu-24.04-arm
+    name: Check claude-code patcher on arm64
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout mod sources
+        uses: actions/checkout@v4
+        with:
+          ref: patchset
+
+      - name: Patch and smoke test Claude Code
+        id: check
+        run: &patch_and_test |
+          set -euo pipefail
+          VERSION="${VERSION:-$(npm view @anthropic-ai/claude-code version --silent)}"
+          mod="docker/mods/claude-code"
+          work="$(mktemp -d "${RUNNER_TEMP}/claude-code.XXXXXX")"
+          npm pack "@anthropic-ai/claude-code-linux-$(node -p process.arch)@${VERSION}" \
+            --pack-destination "${work}" --silent
+          tar -xzf "${work}"/*.tgz -C "${work}"
+          python3 "${mod}/root-layer/etc/paseo-mods/claude-code/patcher/patch.py" \
+            "${work}/package/claude" "${work}/claude"
+          python3 "${mod}/smoke_test.py" "${work}/claude"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
   publish-mod-images:
+    needs: check-claude-code-arm64
+    # a failed arm64 check stops only the claude-code image, not the other mods
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Publish mod ${{ matrix.agent }}
     permissions:
@@ -87,6 +120,7 @@ jobs:
         id: mod
         env:
           AGENT: ${{ matrix.agent }}
+          CHECKED_VERSION: ${{ needs.check-claude-code-arm64.outputs.version }}
           EVENT_NAME: ${{ github.event_name }}
           IMAGE_BASE: ghcr.io/${{ steps.owner.outputs.value }}/mods
           NPM_PACKAGE: ${{ matrix.npm_package }}
@@ -110,6 +144,8 @@ jobs:
               echo "Google agy did not publish the same version for Linux amd64 and arm64." >&2
               exit 1
             fi
+          elif [[ "${AGENT}" == "claude-code" ]]; then
+            package_version="${CHECKED_VERSION:?the arm64 check did not pass}"
           else
             package_version="$(npm view "${NPM_PACKAGE}" version --silent)"
           fi
@@ -121,13 +157,23 @@ jobs:
           package_version_tag="$(printf '%s' "${package_version}" | sed -E 's/[^A-Za-z0-9_.-]+/-/g')"
           package_ref="${IMAGE_BASE}:${AGENT}-pkg-${package_version_tag}"
 
+          # claude-code also carries its patcher, so its skip check includes the mod sources:
+          # a changed patcher is republished for an already published package version.
+          skip_ref="${package_ref}"
+          if [[ "${AGENT}" == "claude-code" ]]; then
+            skip_ref="${package_ref}-src-$(git rev-parse --short=12 HEAD:docker/mods/claude-code)"
+          fi
+
           should_build=true
-          if [[ "${EVENT_NAME}" == "schedule" ]] && docker buildx imagetools inspect "${package_ref}" >/dev/null 2>&1; then
+          if [[ "${EVENT_NAME}" == "schedule" ]] && docker buildx imagetools inspect "${skip_ref}" >/dev/null 2>&1; then
             should_build=false
           fi
 
           tags="${IMAGE_BASE}:${AGENT}"
           tags="${tags}"$'\n'"${package_ref}"
+          if [[ "${skip_ref}" != "${package_ref}" ]]; then
+            tags="${tags}"$'\n'"${skip_ref}"
+          fi
 
           echo "package=${mod_package}" >> "$GITHUB_OUTPUT"
           echo "package_version=${package_version}" >> "$GITHUB_OUTPUT"
@@ -143,8 +189,14 @@ jobs:
           if [[ "${should_build}" == "true" ]]; then
             echo "Will publish ${AGENT} for ${mod_package}@${package_version}."
           else
-            echo "Skipping ${AGENT}; ${package_ref} already exists."
+            echo "Skipping ${AGENT}; ${skip_ref} already exists."
           fi
+
+      - name: Patch and smoke test Claude Code
+        if: matrix.agent == 'claude-code' && steps.mod.outputs.should_build == 'true'
+        env:
+          VERSION: ${{ steps.mod.outputs.package_version }}
+        run: *patch_and_test
 
       - name: Build and push mod image
         if: steps.mod.outputs.should_build == 'true'

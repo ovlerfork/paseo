@@ -17,4 +17,26 @@ fi
 
 echo "[mod:claude-code] installing ${package} with pnpm"
 paseo-mod-install node --allow-build=@anthropic-ai/claude-code "$package"
+
+# Mark the text Claude Code adds to the user turn on its own. The patched copy is written next to the
+# installed program and renamed over it, so the file hardlinked into the pnpm store is never written.
+# Any failure keeps the stock program: a failing hook would stop the container from starting.
+mark_automatic_text() {
+  local program
+  program="$(sed -n 's/^# cmd-shim-target=//p' "$(command -v claude)")"
+  rm -f "${program}.marked"
+  timeout 300 python3 /etc/paseo-mods/claude-code/patcher/patch.py "$program" "${program}.marked" &&
+    { timeout 60 "${program}.marked" --help >/dev/null 2>&1 ||
+      { echo "the patched copy does not run"; false; }; } &&
+    mv -f "${program}.marked" "$program" &&
+    return
+  rm -f "${program}.marked"
+  return 1
+}
+
+if output="$(mark_automatic_text 2>&1)"; then
+  echo "[mod:claude-code] automatic text is marked (${output% -> *})"
+else
+  echo "[mod:claude-code] WARNING: automatic text is not marked; keeping the stock claude (${output##*$'\n'})" >&2
+fi
 echo "[mod:claude-code] done ($(command -v claude))"
