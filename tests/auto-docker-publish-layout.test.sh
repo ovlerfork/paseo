@@ -326,15 +326,15 @@ cat >"${metadata_source}/bin/gh" <<'GH'
 printf '%s\n' '[{"tag_name":"v0.10.3","prerelease":false,"draft":false,"published_at":"2026-10-01"},{"tag_name":"v0.11.0-beta.1","prerelease":true,"draft":false,"published_at":"2026-10-02"},{"tag_name":"v0.11.0-rc.1","prerelease":true,"draft":false,"published_at":"2026-10-03"},{"tag_name":"v0.11.0-beta.2","prerelease":true,"draft":true,"published_at":"2026-10-04"}]'
 GH
 chmod +x "${metadata_source}/bin/gh"
-for schedule in '17 * * * *' '47 * * * *' '*/5 * * * *'; do
+for schedule in '17 1 * * *' '47 1 * * *' '47 */6 * * *'; do
   : >"${metadata_output}"
   PATH="${metadata_source}/bin:${PATH}" GITHUB_OUTPUT="${metadata_output}" \
     EVENT_NAME=schedule SCHEDULE="${schedule}" INPUT_PUBLISH_MODE='' INPUT_UPSTREAM_REF='' \
     bash -c "${resolver_script}"
   case "${schedule}" in
-    '17 * * * *') expected_ref=v0.10.3; expected_mode=release; clients_only=true; publish_clients=true ;;
-    '47 * * * *') expected_ref=v0.11.0-beta.1; expected_mode=prerelease; clients_only=true; publish_clients=true ;;
-    '*/5 * * * *') expected_ref=v0.11.0-rc.1; expected_mode=prerelease; clients_only=false; publish_clients=false ;;
+    '17 1 * * *') expected_ref=v0.10.3; expected_mode=release; clients_only=true; publish_clients=true ;;
+    '47 1 * * *') expected_ref=v0.11.0-beta.1; expected_mode=prerelease; clients_only=true; publish_clients=true ;;
+    '47 */6 * * *') expected_ref=v0.11.0-rc.1; expected_mode=prerelease; clients_only=false; publish_clients=false ;;
   esac
   assert_equals "ref=${expected_ref}" "$(grep '^ref=' "${metadata_output}")" "${schedule} upstream ref"
   assert_equals "publish_mode=${expected_mode}" "$(grep '^publish_mode=' "${metadata_output}")" "${schedule} publish mode"

@@ -2,9 +2,9 @@ name: Fork Release Build
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
-    - cron: "17 * * * *"
-    - cron: "47 * * * *"
+    - cron: "47 */6 * * *"
+    - cron: "17 1 * * *"
+    - cron: "47 1 * * *"
   workflow_run:
     workflows: ["Patch Check"]
     types: [completed]
@@ -121,10 +121,10 @@ jobs:
           set -euo pipefail
           clients_only=false
           publish_clients=true
-          if [[ "${EVENT_NAME}" == "schedule" && "${SCHEDULE}" == "17 * * * *" ]]; then
+          if [[ "${EVENT_NAME}" == "schedule" && "${SCHEDULE}" == "17 1 * * *" ]]; then
             clients_only=true
             publish_mode=release
-          elif [[ "${EVENT_NAME}" == "schedule" && "${SCHEDULE}" == "47 * * * *" ]]; then
+          elif [[ "${EVENT_NAME}" == "schedule" && "${SCHEDULE}" == "47 1 * * *" ]]; then
             clients_only=true
             publish_mode=prerelease
           elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
