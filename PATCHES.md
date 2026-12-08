@@ -2,7 +2,7 @@
 
 This repository is maintained as a patch-based fork of `getpaseo/paseo`.
 
-Upstream is treated as read-only. Local changes are stored as replayable patch files in `patches/cur` and applied with `git am --3way`.
+Upstream is treated as read-only. Local changes are stored as replayable patch files in `patches/cur` and `patches/main` and applied with `git am --3way`.
 
 ## Branches
 
@@ -11,6 +11,15 @@ Upstream is treated as read-only. Local changes are stored as replayable patch f
 | `patchset` | Patch files, scripts, workflows, and docs. This is the default branch. | Humans |
 | `main` | Tracks upstream `main`. | CI / maintainers |
 | `patched` | Optional generated branch: upstream plus patches applied. | CI / maintainers |
+
+## Release and main series
+
+- `patches/cur` is the release series, for upstream releases and prereleases without the Pinned / Workspaces / Archived sidebar sections.
+- `patches/main` is the series for upstream `main`. It has the same patch names. Patches that need no change are relative symlinks to `../cur/`; the others are separate files, so a fix to one of those may be needed in both series.
+
+`Patch Check` and `Fork Release Build` choose by the upstream tree they checked out, not by ref or publish mode: if it contains `packages/app/src/components/sidebar/workspaces-section-header.tsx` they apply `patches/main`, otherwise `patches/cur`. The apply step log prints the chosen directory. A release that ships the new sidebar therefore moves to `patches/main` without a workflow change; because releases are cut from release branches, that series may need re-anchoring for it.
+
+Once both the newest stable release and the newest Beta contain that file, make the main series the release series: replace `patches/cur` with a copy of `patches/main` that has its symlinks resolved (`cp -rL patches/main patches/next && rm -r patches/cur patches/main && mv patches/next patches/cur`), and remove the selection from both workflows, along with the `patches/main` sanitizer run and the selection test.
 
 ## Current patch series
 
@@ -34,18 +43,20 @@ The current series carries fork-owned source patches again:
 - `0018-fix-about-label-release-and-dev-channels.patch` labels About update channels as Release and Dev across all locales using the existing stable/beta update settings. Release follows upstream stable releases; Dev follows upstream Beta prereleases.
 - `0024-feat-switch-workspace-tabs-with-the-mouse-wheel.patch` lets the mouse wheel over the desktop tab row switch to the previous or next tab in the same pane. Trackpad deltas accumulate behind a threshold and cooldown, the ends do not wrap, and horizontal gestures keep panning a row that overflows.
 
-Customized Dockerized Paseo is no longer workflow-only. The `Fork Release Build` workflow applies `patches/cur`, updates the generated `patched` branch, and source-builds the fork image with `docker/base/Dockerfile` before publishing to the fork GHCR namespace.
+Customized Dockerized Paseo is no longer workflow-only. The `Fork Release Build` workflow applies the matching series, updates the generated `patched` branch, and source-builds the fork image with `docker/base/Dockerfile` before publishing to the fork GHCR namespace.
 
 Docker Mods are restored on the current `tini` plus `paseo-docker-entrypoint` runtime. The old s6 overlay runtime remains intentionally absent.
 
 ## Apply locally
+
+For upstream `main`; for a release tag, check out the tag and use `patches/cur`.
 
 ```bash
 git clone https://github.com/getpaseo/paseo.git paseo-source
 cd paseo-source
 git remote add upstream https://github.com/getpaseo/paseo.git
 git fetch upstream main
-PATCH_DIR=/path/to/patchset/patches/cur /path/to/patchset/scripts/apply-patches.sh
+PATCH_DIR=/path/to/patchset/patches/main /path/to/patchset/scripts/apply-patches.sh
 ```
 
 ## Refresh patches
@@ -56,13 +67,15 @@ From a branch containing upstream plus local patch commits:
 UPSTREAM_REF=upstream/main /path/to/patchset/scripts/refresh-patches.sh
 ```
 
+The script writes to `patches/cur` unless `PATCH_DIR` is set. With `PATCH_DIR` pointing at `patches/main` it writes regular files, so restore the symlinks for patches that still match `patches/cur`.
+
 To add patches again later, create a branch from the upstream ref, make the local commits there, and run `scripts/refresh-patches.sh` with `UPSTREAM_REF` pointing at the same upstream base. Keep each patch focused on a current fork-only delta.
 
 ## Automation
 
 - `Upstream Sync` keeps `main` aligned to upstream `getpaseo/paseo:main`.
-- `Patch Check` verifies that the patch series applies cleanly to current upstream, runs the patchset metadata sanitizer, validates the patchset shell scripts, and runs the development publish-policy tests.
-- `Fork Release Build` runs after a successful `Patch Check` on `patchset`, by manual dispatch, or on scheduled runs. The five-minute Docker schedule checks for source-image updates and does not build or publish clients. Separate hourly client-only schedules track upstream stable releases and Beta prereleases, skip Docker jobs, and retain the generated `patched` branch. Each schedule has its own concurrency lane. Manual dispatch can use `clients_only` with release or prerelease mode for the same client-only build path. It applies `patches/cur`, records the abbreviated post-patch source SHA, then sanitizes upstream-generated source by dropping upstream workflow files before updating `patched` for Docker runs. For release publishing, it builds server images and Windows, Apple Silicon macOS, and Linux client artifacts from that same patched source and publishes them in a fork GitHub Release. Desktop builds explicitly generate updater metadata for the resolved latest, beta, or dev channel. Main development builds publish dev metadata under `v<base-version>-dev.source-<source-sha>` tags, separate from upstream Beta client releases. Development and prerelease releases are marked prerelease; formal releases are published as regular GitHub Releases. Scheduled runs publish source images only when the fork GHCR namespace is missing the current patched upstream version tag.
+- `Patch Check` verifies that the matching patch series applies cleanly to current upstream, runs the patchset metadata sanitizer on both series, validates the patchset shell scripts, and runs the development publish-policy tests.
+- `Fork Release Build` runs after a successful `Patch Check` on `patchset`, by manual dispatch, or on scheduled runs. The five-minute Docker schedule checks for source-image updates and does not build or publish clients. Separate hourly client-only schedules track upstream stable releases and Beta prereleases, skip Docker jobs, and retain the generated `patched` branch. Each schedule has its own concurrency lane. Manual dispatch can use `clients_only` with release or prerelease mode for the same client-only build path. It applies the matching series, records the abbreviated post-patch source SHA, then sanitizes upstream-generated source by dropping upstream workflow files before updating `patched` for Docker runs. For release publishing, it builds server images and Windows, Apple Silicon macOS, and Linux client artifacts from that same patched source and publishes them in a fork GitHub Release. Desktop builds explicitly generate updater metadata for the resolved latest, beta, or dev channel. Main development builds publish dev metadata under `v<base-version>-dev.source-<source-sha>` tags, separate from upstream Beta client releases. Development and prerelease releases are marked prerelease; formal releases are published as regular GitHub Releases. Scheduled runs publish source images only when the fork GHCR namespace is missing the current patched upstream version tag.
 - The same workflow also publishes the root-runtime Ubuntu sandbox variant as `:<version>-ubuntu-sandbox`, `:<version>-<source-sha>-ubuntu-sandbox`, and `:ubuntu-sandbox`.
 - When `Upstream Sync` detects a new upstream commit, it passes that full SHA and an explicit development-publish input to `Patch Check`. Patch Check records its checked-out patchset SHA. After patch application, metadata sanitization, shell validation, and publish-policy tests succeed, it dispatches development publishing directly with both pinned SHAs. Fork Release Build sanitizes generated source later, before building. Development source image tags are `:dev`, `:dev-<full-upstream-sha>`, and the immutable `:dev-<full-upstream-sha>-source-<source-sha>` alias for the default variant, plus `:dev-ubuntu-sandbox`, `:dev-<full-upstream-sha>-ubuntu-sandbox`, and `:dev-<full-upstream-sha>-source-<source-sha>-ubuntu-sandbox` for the Ubuntu sandbox variant. The workflow skips the source-image build only when both immutable development tags already exist.
 - The separate hourly `Publish Docker Mods` workflow resolves each mod version and skips publishing when `ghcr.io/<fork-owner>/mods:<mod>-pkg-<package-version>` already exists. The `claude-code` skip tag also ends in `-src-<mod-source-hash>`, so a changed patcher is republished; that mod is published only after its patcher passes a smoke test on x64 and arm64. Add `ghcr.io/ovlerfork/mods:agy` to `DOCKER_MODS` to install Google’s official Antigravity CLI. For personal sign-in, run `docker exec -it --user paseo paseo agy acp --login` with the container name and runtime user for your setup, then select the built-in **Antigravity** provider.

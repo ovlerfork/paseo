@@ -59,8 +59,14 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config rerere.enabled true
 
+          series=patches/cur
+          if [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx ]]; then
+            series=patches/main
+          fi
+          echo "Patch series: ${series}"
+
           shopt -s nullglob
-          PATCHES=(../patchset/patches/cur/*.patch)
+          PATCHES=("../patchset/${series}"/*.patch)
           FAILED=""
           APPLIED=0
           for patch in "${PATCHES[@]}"; do
@@ -97,7 +103,10 @@ jobs:
       - name: Run patchset sanitizer
         if: steps.apply.outputs.status == 'ok'
         working-directory: patchset
-        run: bash scripts/check-no-upstream-refs.sh
+        run: |
+          set -euo pipefail
+          PATCH_DIR=patches/cur bash scripts/check-no-upstream-refs.sh
+          PATCH_DIR=patches/main bash scripts/check-no-upstream-refs.sh
 
       - name: Validate shell scripts
         if: steps.apply.outputs.status == 'ok'

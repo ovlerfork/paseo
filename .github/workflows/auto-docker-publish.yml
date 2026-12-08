@@ -178,8 +178,14 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config rerere.enabled true
 
+          series=patches/cur
+          if [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx ]]; then
+            series=patches/main
+          fi
+          echo "Patch series: ${series}"
+
           shopt -s nullglob
-          PATCHES=(../patchset/patches/cur/*.patch)
+          PATCHES=("../patchset/${series}"/*.patch)
           APPLIED=0
           for patch in "${PATCHES[@]}"; do
             NAME=$(basename "$patch")

@@ -370,3 +370,44 @@ for lock in "${workflow_lock}" "${prepare_lock}"; do
 done
 
 assert_prepare_contains "        if: steps.publish.outputs.value == 'true' && steps.upstream_ref.outputs.publish_clients == 'true'"
+
+# Each apply step picks the patch series from the upstream tree it checked out.
+patch_check_file="$(dirname "${workflow_file}")/patch-check.yml"
+series_root="${metadata_source}/series"
+for series in cur main; do
+  mkdir -p "${series_root}/patchset/patches/${series}"
+  : >"${series_root}/patchset/patches/${series}/0001-${series}.patch"
+done
+mkdir -p "${series_root}/release-tree" "${series_root}/main-tree/packages/app/src/components/sidebar"
+: >"${series_root}/main-tree/packages/app/src/components/sidebar/workspaces-section-header.tsx"
+for file in "${workflow_file}" "${patch_check_file}"; do
+  apply_script="$(awk '
+    $0 == "      - name: Apply patches" { in_step = 1; next }
+    in_step && $0 == "        run: |" { in_run = 1; next }
+    in_run && (/^          / || /^$/) { sub(/^          /, ""); print; next }
+    in_run { exit }
+  ' "${file}")"
+  for case in release-tree:cur main-tree:main; do
+    tree="${case%:*}"
+    series="${case#*:}"
+    applied="$(
+      cd "${series_root}/${tree}"
+      git() { if [[ "$1" == am ]]; then printf 'git am %s\n' "${!#}"; fi; }
+      export -f git
+      GITHUB_OUTPUT="${metadata_output}" bash -c "${apply_script}"
+    )"
+    if ! grep -Fqx "Patch series: patches/${series}" <<<"${applied}" \
+      || ! grep -Fqx "git am ../patchset/patches/${series}/0001-${series}.patch" <<<"${applied}" \
+      || [[ "$(grep -c '^git am ' <<<"${applied}")" != 1 ]]; then
+      printf '%s must apply patches/%s to the %s\n' "$(basename "${file}")" "${series}" "${tree}" >&2
+      exit 1
+    fi
+  done
+done
+for series in cur main; do
+  if ! grep -Fqx "          PATCH_DIR=patches/${series} bash scripts/check-no-upstream-refs.sh" "${patch_check_file}"; then
+    printf 'patch check must sanitize patches/%s\n' "${series}" >&2
+    exit 1
+  fi
+done
+printf 'patch series selection tests passed\n'
