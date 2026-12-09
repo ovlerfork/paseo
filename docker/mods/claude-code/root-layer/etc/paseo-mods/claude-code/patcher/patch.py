@@ -171,6 +171,43 @@ ANCHORS = [
         "edit": None,
     },
     {
+        "why": "test for a queued prompt Claude Code has verified as a human's: it goes beside the tool results",
+        "key": b'.type==="queued_command"&&!',
+        "pattern": (
+            rf"function (?P<BESIDE>{N})\((?P<e>{N})\)\{{return (?P=e)\.type===\"queued_command\""
+            rf"&&!{N}\((?P=e)\)&&{N}\((?P=e)\)\}}"
+        ),
+        "main": True,
+        "edit": None,
+    },
+    {
+        "why": (
+            "message normalizer, per attachment row: the beside-the-tool-results flag, then the"
+            " row's rendered messages and the role recorded for it"
+        ),
+        "key": b".messages,{isKnownType:",
+        "pattern": (
+            rf",(?P<SIDE>{N})=@BESIDE@\((?P<ROW>{N})\.attachment\),"
+            rf"(?=.{{0,2000}}?,(?P<SAID>{N})=(?P<z>{N})\.messages,"
+            rf"\{{isKnownType:{N},recordedRole:(?P<ROLE>{N})\}}=(?P=z)[,;])"
+        ),
+        "main": True,
+        "edit": None,
+    },
+    {
+        "why": (
+            "a message the person sent while a turn was running: beside the tool results in the"
+            " user message, not folded into a system message"
+        ),
+        "key": b'==="system"',
+        "pattern": (
+            rf",(?P<v>{N})=(?P<rest>@ROLE@===void 0\|\|{N}\(@ROW@\.attachment\)\?"
+            rf'{N}&&!{N}\(@ROW@\.attachment\):@ROLE@==="system")'
+        ),
+        "main": True,
+        "edit": ",@v@=__hmBeside(@ROW@,@SAID@)?(@SIDE@=!0,!1):(@rest@)",
+    },
+    {
         "why": "stand-in Claude Code writes over cleared old tool output",
         "key": b'="[Old tool result content cleared]",',
         "pattern": (

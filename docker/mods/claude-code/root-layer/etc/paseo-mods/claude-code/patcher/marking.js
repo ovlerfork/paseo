@@ -77,6 +77,32 @@ function __hmTypedArgs(r) {
   let m = typeof t === "string" ? __hmCommandArgs.exec(t) : null;
   if (m) return m[2].trim() !== "" ? m[2] : null;
 }
+/* the words of a message the person sent while a turn was running; none for a row Claude Code or a
+hook made or rewrote, one forwarded from elsewhere or tied to a reminder; another agent's Paseo message
+only when envelopes is true (its text is then kept as Claude Code framed it, as before) */
+function __hmQueuedWords(r, envelopes) {
+  let a = r.attachment;
+  if (!a || a.type !== "queued_command" || a.commandMode !== "prompt" || a.isMeta === true || r.isMeta === true) return [];
+  if ((a.origin !== void 0 && a.origin?.kind !== "human") || __hmMadeBy.has(a.rowSource) || a.textNotTyped === true) return [];
+  if (a.promptRewritten === true || r.textRewritten !== void 0 || a.forwardedIntent !== void 0 || a.reminderId !== void 0) return [];
+  let t = __hmTexts(a.prompt);
+  if (envelopes !== true && t.some((w) => w.includes("<paseo-system"))) return [];
+  if (t.length > 1) t.push(t.join("\n"));
+  return t.filter((w) => w !== "");
+}
+/* Claude Code's normalizer asks this for each attachment row: true puts the row's messages in the user
+message after the tool results, as for a human turn Claude Code has verified, instead of in a system
+message. Only for the person's message whose words are, as typed, inside Claude Code's frame. */
+function __hmBeside(r, msgs) {
+  try {
+    let words = __hmQueuedWords(r);
+    if (words.length === 0 || !Array.isArray(msgs)) return false;
+    let texts = msgs.flatMap((m) => __hmTexts(m?.message?.content));
+    return words.some((w) => texts.some((t) => t.includes(@@QUEUED_HEAD@@ + w + @@QUEUED_TAIL@@)));
+  } catch {
+    return false;
+  }
+}
 function __hmCollect(rows) {
   let x = { person: new Set(__hmPastedTexts), framed: [], tools: new Map(), denials: new Map() },
     dialog = [],
@@ -88,15 +114,7 @@ function __hmCollect(rows) {
     let typed = __hmTypedArgs(r);
     if (typed !== void 0) args = typed;
     if (r.type === "attachment") {
-      let a = r.attachment;
-      if (a && a.type === "queued_command" && a.commandMode === "prompt" && a.isMeta !== true &&
-        r.isMeta !== true && (a.origin === void 0 || a.origin?.kind === "human") &&
-        !__hmMadeBy.has(a.rowSource) && a.textNotTyped !== true) {
-        /* a message the person sent while a turn was running */
-        let t = __hmTexts(a.prompt);
-        if (t.length > 1) t.push(t.join("\n"));
-        for (let w of t) if (w !== "") x.framed.push([@@QUEUED_HEAD@@, w, @@QUEUED_TAIL@@]);
-      }
+      for (let w of __hmQueuedWords(r, true)) x.framed.push([@@QUEUED_HEAD@@, w, @@QUEUED_TAIL@@]);
       continue;
     }
     if (r.type !== "user") continue;
