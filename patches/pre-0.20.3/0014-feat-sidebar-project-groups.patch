@@ -1,0 +1,1885 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Thu, 1 Oct 2026 17:09:55 +0000
+Subject: [PATCH] Add searchable shared project groups to the sidebar
+
+
+diff --git a/packages/app/src/components/left-sidebar.tsx b/packages/app/src/components/left-sidebar.tsx
+index a52818188..cee3578cd 100644
+--- a/packages/app/src/components/left-sidebar.tsx
++++ b/packages/app/src/components/left-sidebar.tsx
+@@ -1,3 +1,4 @@
++import { withUnistyles } from "react-native-unistyles";
+ import { SidebarViewSlot } from "@/plugins/sidebar-view";
+ import { useAddHost } from "@/hosts/add-host";
+ import type { LucideIcon } from "lucide-react-native";
+@@ -116,6 +117,8 @@ type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
+ const FOOTER_ROW_PADDING = SPACING[2];
+ 
+ const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
++const ThemedFolderPlus = withUnistyles(FolderPlus);
++const workspaceHeaderIconColor = (theme: SidebarTheme) => ({ color: theme.colors.foregroundMuted });
+ 
+ interface SidebarSharedProps {
+   theme: SidebarTheme;
+@@ -953,9 +956,28 @@ function DesktopSidebar({
+   );
+ }
+ 
+-function WorkspacesSectionHeader() {
++function WorkspacesSectionHeader({ onCreateProjectGroup }: { onCreateProjectGroup?: () => void }) {
+   return (
+     <SidebarSectionHeader title="Workspaces">
++      {onCreateProjectGroup ? (
++        <Tooltip delayDuration={300}>
++          <TooltipTrigger asChild>
++            <Pressable
++              accessibilityRole="button"
++              accessibilityLabel="New project group"
++              hitSlop={6}
++              onPress={onCreateProjectGroup}
++              style={styles.workspacesSectionActionButton}
++              testID="sidebar-create-project-group"
++            >
++              <ThemedFolderPlus size={14} uniProps={workspaceHeaderIconColor} />
++            </Pressable>
++          </TooltipTrigger>
++          <TooltipContent side="bottom" align="center" offset={8}>
++            <IconTooltipContent label="New project group" />
++          </TooltipContent>
++        </Tooltip>
++      ) : null}
+       <Tooltip delayDuration={300}>
+         <TooltipTrigger asChild>
+           <View>
+@@ -970,9 +992,9 @@ function WorkspacesSectionHeader() {
+   );
+ }
+ 
+-// Stable element so the sidebar list's listHeaderComponent prop keeps identity across
+-// renders (WorkspacesSectionHeader takes no props).
+-const workspacesSectionHeaderElement = <WorkspacesSectionHeader />;
++function workspacesSectionHeaderElement(onCreateProjectGroup?: () => void) {
++  return <WorkspacesSectionHeader onCreateProjectGroup={onCreateProjectGroup} />;
++}
+ 
+ // Static styles for Animated.Views — must NOT use Unistyles dynamic theme to
+ // avoid the "Unable to find node on an unmounted component" crash when Unistyles
+@@ -1079,6 +1101,13 @@ const styles = StyleSheet.create((theme) => ({
+     paddingVertical: theme.spacing[1],
+     paddingHorizontal: theme.spacing[1],
+   },
++  workspacesSectionActionButton: {
++    width: 28,
++    height: 28,
++    alignItems: "center",
++    justifyContent: "center",
++    borderRadius: theme.borderRadius.lg,
++  },
+   tooltipRow: {
+     flexDirection: "row",
+     alignItems: "center",
+diff --git a/packages/app/src/components/project-groups-sheet.test.tsx b/packages/app/src/components/project-groups-sheet.test.tsx
+new file mode 100644
+index 000000000..99f83d1b7
+--- /dev/null
++++ b/packages/app/src/components/project-groups-sheet.test.tsx
+@@ -0,0 +1,243 @@
++import { JSDOM } from "jsdom";
++import React from "react";
++import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++interface ButtonMockProps {
++  children?: React.ReactNode;
++  onPress?: () => void;
++  disabled?: boolean;
++  testID?: string;
++}
++
++interface AdaptiveModalSheetMockProps {
++  visible: boolean;
++  children?: React.ReactNode;
++  footer?: React.ReactNode;
++}
++
++interface AdaptiveTextInputMockProps {
++  initialValue: string;
++  testID?: string;
++}
++
++interface FieldMockProps {
++  children?: React.ReactNode;
++  error?: string | null;
++}
++
++function PressableMock({ children, onPress, disabled, testID }: ButtonMockProps) {
++  return (
++    <button type="button" data-testid={testID} disabled={disabled} onClick={onPress}>
++      {children}
++    </button>
++  );
++}
++
++function AdaptiveModalSheetMock({ visible, children, footer }: AdaptiveModalSheetMockProps) {
++  return visible ? (
++    <div>
++      {children}
++      {footer}
++    </div>
++  ) : null;
++}
++
++function AdaptiveTextInputMock({ initialValue, testID }: AdaptiveTextInputMockProps) {
++  return <input data-testid={testID} defaultValue={initialValue} />;
++}
++
++function ButtonMock({ children, onPress, disabled }: ButtonMockProps) {
++  return (
++    <button type="button" disabled={disabled} onClick={onPress}>
++      {children}
++    </button>
++  );
++}
++
++function FieldMock({ children, error }: FieldMockProps) {
++  return (
++    <div>
++      {children}
++      {error ? <span>{error}</span> : null}
++    </div>
++  );
++}
++
++function SearchFieldMock({
++  value,
++  onChangeText,
++  testID,
++}: {
++  value: string;
++  onChangeText: (value: string) => void;
++  testID?: string;
++}) {
++  const handleSearchClients = React.useCallback(() => onChangeText("clients"), [onChangeText]);
++
++  return (
++    <>
++      <input data-testid={testID} value={value} readOnly />
++      <button type="button" data-testid={`${testID}-search-clients`} onClick={handleSearchClients}>
++        Search clients
++      </button>
++    </>
++  );
++}
++
++vi.mock("lucide-react-native", () => ({ Check: () => null }));
++vi.mock("react-native", () => ({
++  View: "div",
++  Text: "span",
++  ScrollView: "div",
++  Pressable: PressableMock,
++}));
++vi.mock("react-native-unistyles", () => ({
++  withUnistyles: <T,>(component: T) => component,
++  StyleSheet: {
++    create: (factory: (theme: object) => object) =>
++      factory({
++        spacing: { 1: 4, 2: 8, 3: 12 },
++        colors: {
++          foreground: "#000",
++          foregroundMuted: "#666",
++          border: "#ccc",
++          accent: "#06f",
++          accentForeground: "#fff",
++        },
++        fontSize: { sm: 12, base: 14 },
++      }),
++  },
++}));
++vi.mock("@/components/adaptive-modal-sheet", () => ({
++  AdaptiveModalSheet: AdaptiveModalSheetMock,
++}));
++vi.mock("@/components/ui/button", () => ({ Button: ButtonMock }));
++vi.mock("@/components/ui/form-field", () => ({
++  Field: FieldMock,
++  FormTextInput: AdaptiveTextInputMock,
++}));
++vi.mock("@/components/ui/search-field", () => ({ SearchField: SearchFieldMock }));
++vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
++const { setProjectGroup } = vi.hoisted(() => ({ setProjectGroup: vi.fn() }));
++
++vi.mock("@/runtime/host-runtime", () => ({
++  getHostRuntimeStore: () => ({ getClient: () => ({ setProjectGroup }) }),
++}));
++
++import { ProjectGroupsSheet } from "./project-groups-sheet";
++
++beforeEach(() => {
++  setProjectGroup.mockReset();
++  const dom = new JSDOM("<!doctype html><html><body></body></html>");
++  vi.stubGlobal("window", dom.window);
++  vi.stubGlobal("document", dom.window.document);
++  vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
++  vi.stubGlobal("Node", dom.window.Node);
++  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++});
++
++afterEach(() => {
++  cleanup();
++  vi.unstubAllGlobals();
++});
++
++const project = {
++  viewKey: "one",
++  projectName: "One",
++  groupName: null,
++  hosts: [
++    {
++      serverId: "host",
++      projectId: "project",
++      iconWorkingDir: "/repo",
++      worktreeSupport: "supported" as const,
++    },
++  ],
++  workspaces: [],
++  projectKind: "git" as const,
++  iconWorkingDir: "/repo",
++};
++
++describe("ProjectGroupsSheet", () => {
++  it("starts a new group without selecting existing ungrouped projects", () => {
++    const view = render(
++      <ProjectGroupsSheet
++        visible
++        projects={[project]}
++        capableHosts={new Map([["host", true]])}
++        initialGroupName={null}
++        onClose={vi.fn()}
++      />,
++    );
++    expect(view.getByTestId("project-group-project-one").textContent).not.toContain("✓");
++  });
++});
++
++it("keeps an in-progress selection when project descriptors update", () => {
++  const props = {
++    visible: true,
++    capableHosts: new Map([["host", true]]),
++    initialGroupName: null,
++    onClose: vi.fn(),
++  };
++  const view = render(<ProjectGroupsSheet {...props} projects={[project]} />);
++  const member = view.getByTestId("project-group-project-one");
++  fireEvent.click(member);
++  expect(member.textContent).toContain("✓");
++
++  view.rerender(
++    <ProjectGroupsSheet {...props} projects={[{ ...project, projectName: "One updated" }]} />,
++  );
++
++  expect(view.getByTestId("project-group-project-one").textContent).toContain("✓");
++});
++
++it("clears the final membership when saving an existing group", async () => {
++  const onClose = vi.fn();
++  const groupedProject = { ...project, groupName: "Clients" };
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[groupedProject]}
++      capableHosts={new Map([["host", true]])}
++      initialGroupName="Clients"
++      onClose={onClose}
++    />,
++  );
++
++  fireEvent.click(view.getByTestId("project-group-project-one"));
++  fireEvent.click(view.getByText("Save"));
++
++  await waitFor(() => expect(setProjectGroup).toHaveBeenCalledWith("project", null));
++  expect(onClose).toHaveBeenCalledOnce();
++});
++
++it("keeps selected projects when the editor filters them from view", async () => {
++  const currentGroupProject = { ...project, groupName: "Clients" };
++  const otherGroupProject = {
++    ...project,
++    viewKey: "two",
++    projectName: "Other client",
++    groupName: "Other",
++    hosts: [{ ...project.hosts[0], projectId: "project-two" }],
++  };
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[currentGroupProject, otherGroupProject]}
++      capableHosts={new Map([["host", true]])}
++      initialGroupName="Clients"
++      onClose={vi.fn()}
++    />,
++  );
++
++  expect(view.queryByTestId("project-group-project-two")).toBeNull();
++  fireEvent.click(view.getByTestId("project-group-include-other-groups"));
++  fireEvent.click(view.getByTestId("project-group-project-two"));
++  fireEvent.click(view.getByTestId("project-group-search-search-clients"));
++  expect(view.queryByTestId("project-group-project-two")).toBeNull();
++
++  fireEvent.click(view.getByText("Save"));
++  await waitFor(() => expect(setProjectGroup).toHaveBeenCalledWith("project-two", "Clients"));
++});
+diff --git a/packages/app/src/components/project-groups-sheet.tsx b/packages/app/src/components/project-groups-sheet.tsx
+new file mode 100644
+index 000000000..3bd36c1d8
+--- /dev/null
++++ b/packages/app/src/components/project-groups-sheet.tsx
+@@ -0,0 +1,413 @@
++import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
++import { ScrollView, Text, View, Pressable } from "react-native";
++import { Check } from "lucide-react-native";
++import { StyleSheet, withUnistyles } from "react-native-unistyles";
++import type { Theme } from "@/styles/theme";
++import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
++import { Button } from "@/components/ui/button";
++import { Field, FormTextInput } from "@/components/ui/form-field";
++import { SearchField } from "@/components/ui/search-field";
++import { confirmDialog } from "@/utils/confirm-dialog";
++import { getHostRuntimeStore } from "@/runtime/host-runtime";
++import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
++
++const ThemedCheck = withUnistyles(Check);
++const accentForegroundCheckColor = (theme: Theme) => ({ color: theme.colors.accentForeground });
++
++export interface ProjectGroupsSheetProps {
++  visible: boolean;
++  projects: readonly SidebarProjectEntry[];
++  capableHosts: ReadonlyMap<string, boolean>;
++  initialGroupName: string | null;
++  onClose: () => void;
++}
++
++/** Edits one named group at a time; persistence stays with each owning host project. */
++export function ProjectGroupsSheet({
++  visible,
++  projects,
++  capableHosts,
++  initialGroupName,
++  onClose,
++}: ProjectGroupsSheetProps) {
++  const initialMembers = useMemo(
++    () =>
++      new Set(
++        initialGroupName === null
++          ? []
++          : projects
++              .filter((project) => project.groupName === initialGroupName)
++              .map((project) => project.viewKey),
++      ),
++    [initialGroupName, projects],
++  );
++  const [name, setName] = useState(initialGroupName ?? "");
++  const [members, setMembers] = useState(initialMembers);
++  const [error, setError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [search, setSearch] = useState("");
++  const [includeOtherGroups, setIncludeOtherGroups] = useState(false);
++  const initializedEditorKey = useRef<string | null>(null);
++
++  useEffect(() => {
++    if (!visible) {
++      initializedEditorKey.current = null;
++      return;
++    }
++    const editorKey = initialGroupName ?? "new";
++    if (initializedEditorKey.current === editorKey) return;
++    initializedEditorKey.current = editorKey;
++    setName(initialGroupName ?? "");
++    setMembers(initialMembers);
++    setError(null);
++    setSearch("");
++    setIncludeOtherGroups(false);
++  }, [initialGroupName, initialMembers, visible]);
++
++  const editable = useCallback(
++    (project: SidebarProjectEntry) =>
++      project.hosts.every((host) => capableHosts.get(host.serverId) === true),
++    [capableHosts],
++  );
++  const selectedProjects = useMemo(
++    () => projects.filter((project) => members.has(project.viewKey)),
++    [members, projects],
++  );
++  const existingMembers = useMemo(
++    () => projects.filter((project) => project.groupName === initialGroupName),
++    [initialGroupName, projects],
++  );
++  const visibleProjects = useMemo(() => {
++    const normalizedSearch = search.trim().toLocaleLowerCase();
++    return projects.filter((project) => {
++      const belongsToCurrentGroup = project.groupName === initialGroupName;
++      const isVisibleByGroup =
++        includeOtherGroups ||
++        project.groupName === null ||
++        project.groupName === undefined ||
++        belongsToCurrentGroup;
++      if (!isVisibleByGroup) return false;
++      return (
++        normalizedSearch.length === 0 ||
++        project.projectName.toLocaleLowerCase().includes(normalizedSearch) ||
++        project.iconWorkingDir.toLocaleLowerCase().includes(normalizedSearch)
++      );
++    });
++  }, [includeOtherGroups, initialGroupName, projects, search]);
++  const toggleIncludeOtherGroups = useCallback(
++    () => setIncludeOtherGroups((current) => !current),
++    [],
++  );
++  const includeOtherGroupsAccessibilityState = useMemo(
++    () => ({ checked: includeOtherGroups, disabled: saving }),
++    [includeOtherGroups, saving],
++  );
++  const header = useMemo<SheetHeader>(
++    () => ({ title: initialGroupName ? "Edit project group" : "New project group" }),
++    [initialGroupName],
++  );
++
++  const toggleMember = useCallback((project: SidebarProjectEntry) => {
++    setMembers((current) => {
++      const next = new Set(current);
++      if (next.has(project.viewKey)) next.delete(project.viewKey);
++      else next.add(project.viewKey);
++      return next;
++    });
++  }, []);
++
++  const save = useCallback(async () => {
++    const trimmedName = name.trim();
++    if (!trimmedName) {
++      setError("Enter a group name.");
++      return;
++    }
++    if (initialGroupName === null && selectedProjects.length === 0) {
++      setError("Select at least one project.");
++      return;
++    }
++    const changed = new Map<string, string | null>();
++    for (const project of selectedProjects) changed.set(project.viewKey, trimmedName);
++    for (const project of existingMembers)
++      if (!members.has(project.viewKey)) changed.set(project.viewKey, null);
++    const targets = projects.filter((project) => changed.has(project.viewKey));
++    if (targets.some((project) => !editable(project))) {
++      setError("Update every host for the selected projects before changing this group.");
++      return;
++    }
++    setSaving(true);
++    setError(null);
++    const failures: string[] = [];
++    await Promise.all(
++      targets.flatMap((project) =>
++        project.hosts.map(async (host) => {
++          try {
++            const client = getHostRuntimeStore().getClient(host.serverId);
++            if (!client) throw new Error("Host is disconnected");
++            await client.setProjectGroup(host.projectId, changed.get(project.viewKey) ?? null);
++          } catch {
++            failures.push(project.projectName);
++          }
++        }),
++      ),
++    );
++    setSaving(false);
++    if (failures.length > 0) {
++      setError(
++        `Could not update ${Array.from(new Set(failures)).join(", ")}. Retry to finish the change.`,
++      );
++      return;
++    }
++    onClose();
++  }, [
++    editable,
++    existingMembers,
++    initialGroupName,
++    members,
++    name,
++    onClose,
++    projects,
++    selectedProjects,
++  ]);
++
++  const remove = useCallback(async () => {
++    if (existingMembers.some((project) => !editable(project))) {
++      setError("Update every host for this group before deleting it.");
++      return;
++    }
++    if (
++      existingMembers.some((project) =>
++        project.hosts.some((host) => getHostRuntimeStore().getClient(host.serverId) === null),
++      )
++    ) {
++      setError("Reconnect every host for this group before deleting it.");
++      return;
++    }
++    const confirmed = await confirmDialog({
++      title: "Delete project group?",
++      message: `Projects will remain available outside ${initialGroupName}.`,
++      confirmLabel: "Delete group",
++      cancelLabel: "Cancel",
++      destructive: true,
++    });
++    if (!confirmed) return;
++    setMembers(new Set());
++    setName("");
++    setSaving(true);
++    const failures: string[] = [];
++    await Promise.all(
++      existingMembers.flatMap((project) =>
++        project.hosts.map(async (host) => {
++          try {
++            const client = getHostRuntimeStore().getClient(host.serverId);
++            if (!client) throw new Error("Host is disconnected");
++            await client.setProjectGroup(host.projectId, null);
++          } catch {
++            failures.push(project.projectName);
++          }
++        }),
++      ),
++    );
++    setSaving(false);
++    if (failures.length) {
++      setError(
++        `Could not delete this group from ${Array.from(new Set(failures)).join(", ")}. Retry to finish the change.`,
++      );
++      return;
++    }
++    onClose();
++  }, [editable, existingMembers, initialGroupName, onClose]);
++
++  const canDelete =
++    initialGroupName !== null &&
++    existingMembers.every(
++      (project) =>
++        editable(project) &&
++        project.hosts.every((host) => getHostRuntimeStore().getClient(host.serverId) !== null),
++    );
++
++  const handleRemove = useCallback(() => {
++    void remove();
++  }, [remove]);
++  const handleSave = useCallback(() => {
++    void save();
++  }, [save]);
++  const footer = useMemo(
++    () => (
++      <View style={styles.footer}>
++        {initialGroupName ? (
++          <Button
++            variant="outline"
++            size="md"
++            onPress={handleRemove}
++            disabled={saving || !canDelete}
++          >
++            Delete
++          </Button>
++        ) : null}
++        <View style={styles.footerSpacer} />
++        <Button variant="secondary" size="md" onPress={onClose} disabled={saving}>
++          Cancel
++        </Button>
++        <Button variant="default" size="md" onPress={handleSave} loading={saving}>
++          Save
++        </Button>
++      </View>
++    ),
++    [canDelete, handleRemove, handleSave, initialGroupName, onClose, saving],
++  );
++
++  return (
++    <AdaptiveModalSheet
++      visible={visible}
++      onClose={onClose}
++      header={header}
++      footer={footer}
++      desktopMaxWidth={440}
++      testID="project-groups-sheet"
++    >
++      <Field label="Group name" error={error}>
++        <FormTextInput
++          testID="project-group-name"
++          initialValue={name}
++          onChangeText={setName}
++          editable={!saving}
++          placeholder="Projects"
++        />
++      </Field>
++      <Text style={styles.label}>Projects</Text>
++      <View style={styles.projectFilters}>
++        <SearchField
++          key={`${initialGroupName ?? "new"}-${visible ? "open" : "closed"}`}
++          value={search}
++          onChangeText={setSearch}
++          placeholder="Search projects"
++          clearAccessibilityLabel="Clear project search"
++          testID="project-group-search"
++          clearTestID="project-group-search-clear"
++        />
++        <Pressable
++          accessibilityRole="checkbox"
++          accessibilityLabel="Include projects in other groups"
++          accessibilityState={includeOtherGroupsAccessibilityState}
++          disabled={saving}
++          onPress={toggleIncludeOtherGroups}
++          style={styles.includeOtherGroups}
++          testID="project-group-include-other-groups"
++        >
++          <View style={[styles.checkbox, includeOtherGroups && styles.checkboxSelected]}>
++            {includeOtherGroups ? (
++              <ThemedCheck size={14} uniProps={accentForegroundCheckColor} />
++            ) : null}
++          </View>
++          <Text style={styles.includeOtherGroupsLabel}>Include projects in other groups</Text>
++        </Pressable>
++      </View>
++      <ScrollView style={styles.projects} contentContainerStyle={styles.projectsContent}>
++        {visibleProjects.length > 0 ? (
++          visibleProjects.map((project) => (
++            <ProjectGroupMemberRow
++              key={project.viewKey}
++              project={project}
++              enabled={editable(project)}
++              selected={members.has(project.viewKey)}
++              saving={saving}
++              onToggle={toggleMember}
++            />
++          ))
++        ) : (
++          <Text style={styles.emptyProjects}>
++            {search.trim() ? "No projects match your search" : "No projects available"}
++          </Text>
++        )}
++      </ScrollView>
++    </AdaptiveModalSheet>
++  );
++}
++
++function ProjectGroupMemberRow({
++  project,
++  enabled,
++  selected,
++  saving,
++  onToggle,
++}: {
++  project: SidebarProjectEntry;
++  enabled: boolean;
++  selected: boolean;
++  saving: boolean;
++  onToggle: (project: SidebarProjectEntry) => void;
++}) {
++  const handlePress = useCallback(() => onToggle(project), [onToggle, project]);
++  const accessibilityState = useMemo(
++    () => ({ checked: selected, disabled: !enabled || saving }),
++    [enabled, saving, selected],
++  );
++  return (
++    <Pressable
++      testID={`project-group-project-${project.viewKey}`}
++      accessibilityRole="checkbox"
++      accessibilityState={accessibilityState}
++      disabled={!enabled || saving}
++      onPress={handlePress}
++      style={styles.projectRow}
++    >
++      <View style={[styles.checkbox, selected && styles.checkboxSelected]}>
++        {selected ? <Text style={styles.checkmark}>✓</Text> : null}
++      </View>
++      <Text style={[styles.projectName, !enabled && styles.projectNameDisabled]} numberOfLines={1}>
++        {project.projectName}
++      </Text>
++    </Pressable>
++  );
++}
++
++const styles = StyleSheet.create((theme) => ({
++  footer: { flexDirection: "row", gap: theme.spacing[2], alignItems: "center" },
++  footerSpacer: { flex: 1 },
++  label: {
++    color: theme.colors.foreground,
++    fontSize: theme.fontSize.base,
++    fontWeight: "500",
++    marginTop: theme.spacing[3],
++    marginBottom: theme.spacing[2],
++  },
++  projectFilters: { gap: theme.spacing[2], marginBottom: theme.spacing[2] },
++  includeOtherGroups: {
++    minHeight: 32,
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[2],
++    paddingHorizontal: theme.spacing[2],
++  },
++  includeOtherGroupsLabel: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
++  projects: { maxHeight: 300 },
++  projectsContent: { gap: theme.spacing[1] },
++  emptyProjects: {
++    color: theme.colors.foregroundMuted,
++    fontSize: theme.fontSize.base,
++    paddingHorizontal: theme.spacing[2],
++    paddingVertical: theme.spacing[3],
++  },
++  projectRow: {
++    minHeight: 40,
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[2],
++    paddingHorizontal: theme.spacing[2],
++    borderRadius: 6,
++  },
++  checkbox: {
++    width: 20,
++    height: 20,
++    borderWidth: 1,
++    borderColor: theme.colors.border,
++    borderRadius: 4,
++    alignItems: "center",
++    justifyContent: "center",
++  },
++  checkboxSelected: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
++  checkmark: { color: theme.colors.accentForeground, fontWeight: "700" },
++  projectName: { color: theme.colors.foreground, fontSize: theme.fontSize.base, flex: 1 },
++  projectNameDisabled: { color: theme.colors.foregroundMuted },
++}));
+diff --git a/packages/app/src/components/sidebar-workspace-list.tsx b/packages/app/src/components/sidebar-workspace-list.tsx
+index 9c9ef496f..4f086403e 100644
+--- a/packages/app/src/components/sidebar-workspace-list.tsx
++++ b/packages/app/src/components/sidebar-workspace-list.tsx
+@@ -169,6 +169,11 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+ import type { HostBadgeModel } from "@/hosts/appearance";
+ import { useHostBadges } from "@/hosts/use-host-badges";
+ import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
++import ChevronDown from "lucide-react-native/icons/chevron-down";
++import ChevronRight from "lucide-react-native/icons/chevron-right";
++import Pencil from "lucide-react-native/icons/pencil";
++import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
++import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+ import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+ import { bySizing } from "@/components/ui/control-geometry";
+ 
+@@ -183,6 +188,9 @@ const ThemedPlus = withUnistyles(Plus);
+ const ThemedMoreVertical = withUnistyles(MoreVertical);
+ const ThemedTrash2 = withUnistyles(Trash2);
+ const ThemedSettings = withUnistyles(Settings);
++const ThemedChevronDown = withUnistyles(ChevronDown);
++const ThemedChevronRight = withUnistyles(ChevronRight);
++const ThemedPencil = withUnistyles(Pencil);
+ 
+ const foregroundColorMapping = (theme: Theme) => ({
+   color: theme.colors.foreground,
+@@ -252,12 +260,69 @@ interface SidebarWorkspaceListProps {
+   listFooterComponent?: ReactElement | null;
+   // Rendered inside the scroll area, below the Pinned section and above the workspace
+   // list. Holds the "Workspaces" section header so pinned items sit above it.
+-  listHeaderComponent?: ReactElement | null;
++  listHeaderComponent?: (onCreateProjectGroup?: () => void) => ReactElement | null;
+   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
+   parentGestureRef?: MutableRefObject<GestureType | undefined>;
+   dragGestureHostActive?: boolean;
+ }
+ 
++interface ProjectGroupHeaderProps {
++  groupName: string;
++  projectCount: number;
++  collapsed: boolean;
++  onToggle: (groupName: string) => void;
++  onEdit: (groupName: string) => void;
++}
++
++const ProjectGroupHeader = memo(function ProjectGroupHeader({
++  groupName,
++  projectCount,
++  collapsed,
++  onToggle,
++  onEdit,
++}: ProjectGroupHeaderProps) {
++  const handleToggle = useCallback(() => onToggle(groupName), [groupName, onToggle]);
++  const handleEdit = useCallback(() => onEdit(groupName), [groupName, onEdit]);
++
++  return (
++    <View style={styles.projectGroupHeader}>
++      <Pressable
++        accessibilityRole="button"
++        accessibilityLabel={`${collapsed ? "Expand" : "Collapse"} ${groupName}`}
++        onPress={handleToggle}
++        style={styles.projectGroupToggle}
++      >
++        {collapsed ? (
++          <ThemedChevronRight size={14} uniProps={foregroundMutedColorMapping} />
++        ) : (
++          <ThemedChevronDown size={14} uniProps={foregroundMutedColorMapping} />
++        )}
++        <Text numberOfLines={1} ellipsizeMode="tail" style={styles.projectGroupTitle}>
++          {groupName}
++        </Text>
++        <Text style={styles.projectGroupCount}>{projectCount}</Text>
++      </Pressable>
++      <Tooltip delayDuration={300}>
++        <TooltipTrigger asChild>
++          <Pressable
++            accessibilityRole="button"
++            accessibilityLabel={`Edit ${groupName}`}
++            hitSlop={6}
++            onPress={handleEdit}
++            style={styles.projectGroupEditButton}
++            testID={`sidebar-edit-project-group-${groupName}`}
++          >
++            <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />
++          </Pressable>
++        </TooltipTrigger>
++        <TooltipContent side="top" align="center" offset={8}>
++          <Text>Edit group</Text>
++        </TooltipContent>
++      </Tooltip>
++    </View>
++  );
++});
++
+ interface ProjectHeaderRowProps {
+   project: SidebarProjectEntry;
+   displayName: string;
+@@ -2060,7 +2125,7 @@ export function SidebarWorkspaceList({
+         supportsPinningByServerId={supportsPinningByServerId}
+         onToggleWorkspacePin={onToggleWorkspacePin}
+         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
+-        listHeaderComponent={listHeaderComponent}
++        listHeaderComponent={listHeaderComponent?.()}
+         sidebarFilterEmpty={sidebarFilterEmpty}
+         parentGestureRef={parentGestureRef}
+         dragGestureHostActive={dragGestureHostActive}
+@@ -2206,6 +2271,16 @@ function ProjectModeList({
+ }) {
+   const { t } = useTranslation();
+   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
++  const { allProjects } = useSidebarModel();
++  const [editingGroupName, setEditingGroupName] = useState<string | null | undefined>(undefined);
++  const groupHostIds = useMemo(
++    () =>
++      Array.from(
++        new Set(allProjects.flatMap((project) => project.hosts.map((host) => host.serverId))),
++      ),
++    [allProjects],
++  );
++  const supportsProjectGroupsByServerId = useHostFeatureMap(groupHostIds, "projectGroups");
+   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
+   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+     new Map(),
+@@ -2509,6 +2584,35 @@ function ProjectModeList({
+     ],
+   );
+ 
++  const groupedProjects = useMemo(() => {
++    const groups = new Map<string, SidebarProjectEntry[]>();
++    const ungrouped: SidebarProjectEntry[] = [];
++    for (const project of unpinnedProjects) {
++      if (!project.groupName) ungrouped.push(project);
++      else {
++        const entries = groups.get(project.groupName) ?? [];
++        entries.push(project);
++        groups.set(project.groupName, entries);
++      }
++    }
++    return { groups, ungrouped };
++  }, [unpinnedProjects]);
++  const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
++  const toggleGroup = useCallback((groupName: string) => {
++    setCollapsedGroupNames((current) => {
++      const next = new Set(current);
++      if (next.has(groupName)) next.delete(groupName);
++      else next.add(groupName);
++      return next;
++    });
++  }, []);
++  const openNewProjectGroup = useCallback(() => setEditingGroupName(null), []);
++  const closeProjectGroupsSheet = useCallback(() => setEditingGroupName(undefined), []);
++  const canCreateProjectGroup = groupHostIds.some(
++    (serverId) => supportsProjectGroupsByServerId.get(serverId) === true,
++  );
++  const editProjectGroup = useCallback((groupName: string) => setEditingGroupName(groupName), []);
++
+   const renderProject = useCallback(
+     ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarProjectEntry>) =>
+       renderProjectBlock(item, { drag, isDragging: isActive, dragHandleProps }),
+@@ -2582,20 +2686,38 @@ function ProjectModeList({
+     projects.length === 0 ? (
+       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
+     ) : (
+-      <DraggableList
+-        testID="sidebar-project-list"
+-        data={unpinnedProjects}
+-        keyExtractor={projectViewKeyExtractor}
+-        renderItem={renderProject}
+-        onDragEnd={handleProjectDragEnd}
+-        extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+-        scrollEnabled={false}
+-        useDragHandle
+-        nestable={platformIsNative}
+-        simultaneousGestureRef={parentGestureRef}
+-        gestureHostPresented={dragGestureHostActive}
+-        containerStyle={styles.projectListContainer}
+-      />
++      <>
++        {Array.from(groupedProjects.groups.entries()).map(([groupName, groupProjects]) => (
++          <View key={groupName} style={styles.projectGroupBlock}>
++            <ProjectGroupHeader
++              groupName={groupName}
++              projectCount={groupProjects.length}
++              collapsed={collapsedGroupNames.has(groupName)}
++              onToggle={toggleGroup}
++              onEdit={editProjectGroup}
++            />
++            {!collapsedGroupNames.has(groupName)
++              ? groupProjects.map((project) =>
++                  renderProjectBlock(project, { drag: () => {}, isDragging: false }),
++                )
++              : null}
++          </View>
++        ))}
++        <DraggableList
++          testID="sidebar-project-list"
++          data={groupedProjects.ungrouped}
++          keyExtractor={projectViewKeyExtractor}
++          renderItem={renderProject}
++          onDragEnd={handleProjectDragEnd}
++          extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
++          scrollEnabled={false}
++          useDragHandle
++          nestable={platformIsNative}
++          simultaneousGestureRef={parentGestureRef}
++          gestureHostPresented={dragGestureHostActive}
++          containerStyle={styles.projectListContainer}
++        />
++      </>
+     );
+ 
+   const content = (
+@@ -2645,8 +2767,9 @@ function ProjectModeList({
+       {unpinnedProjects.length > 0 ||
+       hasActiveHostFilter ||
+       hasActiveProjectFilter ||
+-      sidebarFilterEmpty
+-        ? listHeaderComponent
++      sidebarFilterEmpty ||
++      canCreateProjectGroup
++        ? listHeaderComponent?.(canCreateProjectGroup ? openNewProjectGroup : undefined)
+         : null}
+       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
+       {listFooterComponent}
+@@ -2655,28 +2778,37 @@ function ProjectModeList({
+   );
+ 
+   return (
+-    <View style={styles.container}>
+-      {platformIsNative ? (
+-        <NestableScrollContainer
+-          {...nativeScrollGestureProps}
+-          style={styles.list}
+-          contentContainerStyle={styles.listContent}
+-          showsVerticalScrollIndicator={false}
+-          testID="sidebar-project-workspace-list-scroll"
+-        >
+-          {content}
+-        </NestableScrollContainer>
+-      ) : (
+-        <ScrollView
+-          style={styles.list}
+-          contentContainerStyle={styles.listContent}
+-          showsVerticalScrollIndicator={false}
+-          testID="sidebar-project-workspace-list-scroll"
+-        >
+-          {content}
+-        </ScrollView>
+-      )}
+-    </View>
++    <>
++      <ProjectGroupsSheet
++        visible={editingGroupName !== undefined}
++        initialGroupName={editingGroupName ?? null}
++        projects={allProjects}
++        capableHosts={supportsProjectGroupsByServerId}
++        onClose={closeProjectGroupsSheet}
++      />
++      <View style={styles.container}>
++        {platformIsNative ? (
++          <NestableScrollContainer
++            {...nativeScrollGestureProps}
++            style={styles.list}
++            contentContainerStyle={styles.listContent}
++            showsVerticalScrollIndicator={false}
++            testID="sidebar-project-workspace-list-scroll"
++          >
++            {content}
++          </NestableScrollContainer>
++        ) : (
++          <ScrollView
++            style={styles.list}
++            contentContainerStyle={styles.listContent}
++            showsVerticalScrollIndicator={false}
++            testID="sidebar-project-workspace-list-scroll"
++          >
++            {content}
++          </ScrollView>
++        )}
++      </View>
++    </>
+   );
+ }
+ 
+@@ -2698,6 +2830,36 @@ const styles = StyleSheet.create((theme) => ({
+   projectListContainer: {
+     width: "100%",
+   },
++  projectGroupBlock: { marginBottom: theme.spacing[2] },
++  projectGroupHeader: {
++    minHeight: 32,
++    flexDirection: "row",
++    alignItems: "center",
++    paddingHorizontal: theme.spacing[2],
++  },
++  projectGroupToggle: {
++    flex: 1,
++    minWidth: 0,
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[1],
++  },
++  projectGroupTitle: {
++    color: theme.colors.foreground,
++    fontSize: theme.fontSize.sm,
++    fontWeight: "500",
++    flex: 1,
++    minWidth: 0,
++  },
++  projectGroupCount: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
++  projectGroupEditButton: {
++    width: 28,
++    height: 28,
++    alignItems: "center",
++    justifyContent: "center",
++    borderRadius: theme.borderRadius.lg,
++    marginLeft: theme.spacing[1],
++  },
+   pinnedSection: {
+     marginBottom: theme.spacing[1],
+   },
+diff --git a/packages/app/src/hooks/sidebar-workspaces-view-model.ts b/packages/app/src/hooks/sidebar-workspaces-view-model.ts
+index da1086da4..05599f454 100644
+--- a/packages/app/src/hooks/sidebar-workspaces-view-model.ts
++++ b/packages/app/src/hooks/sidebar-workspaces-view-model.ts
+@@ -62,6 +62,7 @@ export interface SidebarProjectEntry {
+   projectName: string;
+   projectKind: WorkspaceStructureProject["projectKind"];
+   iconWorkingDir: string;
++  groupName?: string | null;
+   hosts: WorkspaceStructureHostPlacement[];
+   workspaces: SidebarWorkspacePlacement[];
+ }
+@@ -429,6 +430,7 @@ export function buildSidebarProjectsFromStructure(input: {
+       projectName: project.projectName,
+       projectKind: project.projectKind,
+       iconWorkingDir: project.iconWorkingDir,
++      groupName: project.groupName,
+       hosts: project.hosts,
+       workspaceKeys: project.workspaceKeys,
+     })),
+@@ -447,6 +449,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
+     projectName: project.projectName,
+     projectKind: project.projectKind,
+     iconWorkingDir: project.iconWorkingDir,
++    groupName: project.groupName ?? null,
+     hosts: project.hosts,
+     workspaces: project.workspaceKeys.map((workspaceKey) =>
+       createStructuralWorkspaceEntry({
+diff --git a/packages/app/src/projects/host-project-model.ts b/packages/app/src/projects/host-project-model.ts
+index ec7e64cc5..6e370408d 100644
+--- a/packages/app/src/projects/host-project-model.ts
++++ b/packages/app/src/projects/host-project-model.ts
+@@ -38,12 +38,14 @@ export function hostProjectFromRoute(route: HostProjectRouteContext): HostProjec
+     projectName: trimOptional(route.displayName) || projectId,
+     projectKind: "unknown",
+     iconWorkingDir,
++    groupName: null,
+     hosts: [
+       {
+         serverId: route.serverId,
+         projectId,
+         iconWorkingDir,
+         worktreeSupport: "unknown",
++        groupName: null,
+       },
+     ],
+     workspaceKeys: [],
+@@ -76,6 +78,7 @@ export function hostProjectFromWorkspace(input: {
+     projectName: input.workspace.projectDisplayName || projectId,
+     projectKind: input.workspace.projectKind,
+     iconWorkingDir,
++    groupName: input.workspace.projectGroupName ?? null,
+     hosts: [
+       {
+         serverId: input.serverId,
+@@ -83,6 +86,7 @@ export function hostProjectFromWorkspace(input: {
+         iconWorkingDir,
+         worktreeSupport: canCreate ? "supported" : "unsupported",
+         customIconRevision: input.workspace.projectCustomIconRevision,
++        groupName: input.workspace.projectGroupName ?? null,
+       },
+     ],
+     workspaceKeys: [`${input.serverId}:${input.workspace.id}`],
+diff --git a/packages/app/src/projects/workspace-structure.test.ts b/packages/app/src/projects/workspace-structure.test.ts
+index ba8bc1431..3d1af6e33 100644
+--- a/packages/app/src/projects/workspace-structure.test.ts
++++ b/packages/app/src/projects/workspace-structure.test.ts
+@@ -7,12 +7,14 @@ function project(input: {
+   key: string | null;
+   root: string;
+   name?: string;
++  groupName?: string | null;
+ }): ProjectDescriptor {
+   return {
+     projectId: input.id,
+     projectKey: input.key,
+     projectDisplayName: input.name ?? "acme/app",
+     projectCustomName: null,
++    projectGroupName: input.groupName ?? null,
+     projectRootPath: input.root,
+     projectKind: "git",
+   };
+@@ -69,6 +71,34 @@ describe("buildWorkspaceStructureProjects", () => {
+     });
+   });
+ 
++  test("keeps a named group only when every host placement agrees", () => {
++    const result = buildWorkspaceStructureProjects({
++      sessions: [
++        {
++          serverId: "host-a",
++          projects: [
++            project({ id: "prj_a", key: "remote:acme/app", root: "/a", groupName: "Clients" }),
++          ],
++          workspaces: [],
++        },
++        {
++          serverId: "host-b",
++          projects: [
++            project({ id: "prj_b", key: "remote:acme/app", root: "/b", groupName: "Clients" }),
++          ],
++          workspaces: [],
++        },
++      ],
++    });
++    expect(result[0]?.groupName).toBe("Clients");
++    expect(result[0]?.hosts).toEqual(
++      expect.arrayContaining([
++        expect.objectContaining({ serverId: "host-a", projectId: "prj_a", groupName: "Clients" }),
++        expect.objectContaining({ serverId: "host-b", projectId: "prj_b", groupName: "Clients" }),
++      ]),
++    );
++  });
++
+   test("keeps two clones with the same key on one host separate", () => {
+     const key = "remote:github.com/acme/app";
+     const result = buildWorkspaceStructureProjects({
+diff --git a/packages/app/src/projects/workspace-structure.ts b/packages/app/src/projects/workspace-structure.ts
+index 9f9a8bcb9..b3529f4da 100644
+--- a/packages/app/src/projects/workspace-structure.ts
++++ b/packages/app/src/projects/workspace-structure.ts
+@@ -9,6 +9,7 @@ export interface WorkspaceStructureHostPlacement {
+   worktreeSupport: "supported" | "unsupported" | "unknown";
+   customIconRevision?: string | null;
+   iconRevision?: string;
++  groupName?: string | null;
+ }
+ 
+ export interface WorkspaceStructureProject {
+@@ -17,6 +18,7 @@ export interface WorkspaceStructureProject {
+   projectName: string;
+   projectKind: WorkspaceDescriptor["projectKind"] | "unknown";
+   iconWorkingDir: string;
++  groupName?: string | null;
+   hosts: WorkspaceStructureHostPlacement[];
+   workspaceKeys: string[];
+ }
+@@ -46,6 +48,7 @@ interface ProjectDraft {
+   hasCustomName: boolean;
+   projectKind: WorkspaceDescriptor["projectKind"];
+   iconWorkingDir: string;
++  groupName: string | null;
+   hosts: Map<string, WorkspaceStructureHostPlacement>;
+   workspaces: WorkspaceSortItem[];
+ }
+@@ -108,6 +111,7 @@ export function buildWorkspaceStructureProjects(input: {
+       projectName: draft.projectName,
+       projectKind: draft.projectKind,
+       iconWorkingDir: draft.iconWorkingDir,
++      groupName: projectGroupNameForHosts(draft.hosts.values()),
+       hosts: Array.from(draft.hosts.values()),
+       workspaceKeys: draft.workspaces
+         .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
+@@ -170,6 +174,7 @@ function addProjectToView(input: {
+     worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
+     customIconRevision: project.projectCustomIconRevision,
+     iconRevision: project.projectIconRevision,
++    groupName: project.projectGroupName ?? null,
+   };
+   const draft = byProject.get(viewKey);
+   if (!draft) {
+@@ -183,6 +188,7 @@ function addProjectToView(input: {
+       hasCustomName: Boolean(project.projectCustomName),
+       projectKind: project.projectKind,
+       iconWorkingDir: project.projectRootPath,
++      groupName: project.projectGroupName ?? null,
+       hosts: new Map([[serverId, placement]]),
+       workspaces: [],
+     });
+@@ -196,6 +202,12 @@ function addProjectToView(input: {
+   return viewKey;
+ }
+ 
++function projectGroupNameForHosts(hosts: Iterable<WorkspaceStructureHostPlacement>): string | null {
++  const names = new Set<string | null>();
++  for (const host of hosts) names.add(host.groupName ?? null);
++  return names.size === 1 ? (names.values().next().value ?? null) : null;
++}
++
+ function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
+   const existing = map.get(key);
+   if (existing !== undefined) return existing;
+diff --git a/packages/app/src/runtime/directory-sync/index.ts b/packages/app/src/runtime/directory-sync/index.ts
+index 7491f3c17..e6112788a 100644
+--- a/packages/app/src/runtime/directory-sync/index.ts
++++ b/packages/app/src/runtime/directory-sync/index.ts
+@@ -1199,6 +1199,7 @@ function legacyProjectDescriptorFromWorkspace(workspace: WorkspaceDescriptor): P
+     projectKey: null,
+     projectDisplayName: workspace.projectDisplayName,
+     projectCustomName: workspace.projectCustomName ?? null,
++    projectGroupName: workspace.projectGroupName ?? null,
+     projectRootPath: workspace.projectRootPath,
+     projectKind: workspace.projectKind,
+   };
+diff --git a/packages/app/src/runtime/directory-sync/workspace-replica.test.ts b/packages/app/src/runtime/directory-sync/workspace-replica.test.ts
+index e3aa345d7..520b2b832 100644
+--- a/packages/app/src/runtime/directory-sync/workspace-replica.test.ts
++++ b/packages/app/src/runtime/directory-sync/workspace-replica.test.ts
+@@ -113,6 +113,7 @@ it("commits the authoritative snapshot before buffered project updates", () => {
+           projectKey: "remote:github.com/acme/attached",
+           projectDisplayName: "Renamed attached project",
+           projectCustomName: "Personal name",
++          projectGroupName: "Clients",
+           projectRootPath: "/moved/attached",
+           projectKind: "directory",
+         },
+@@ -134,11 +135,13 @@ it("commits the authoritative snapshot before buffered project updates", () => {
+   expect(session?.workspaces.get(attachedMain.id)).toMatchObject({
+     projectDisplayName: "Renamed attached project",
+     projectCustomName: "Personal name",
++    projectGroupName: "Clients",
+     projectRootPath: "/moved/attached",
+     projectKind: "directory",
+   });
+   expect(session?.workspaces.get(attachedFeature.id)).toMatchObject({
+     projectDisplayName: "Renamed attached project",
++    projectGroupName: "Clients",
+     projectRootPath: "/moved/attached",
+   });
+   expect(session?.workspaces.has(removed.id)).toBe(false);
+diff --git a/packages/app/src/runtime/directory-sync/workspace-replica.ts b/packages/app/src/runtime/directory-sync/workspace-replica.ts
+index dc9f6ac43..ddeb521a7 100644
+--- a/packages/app/src/runtime/directory-sync/workspace-replica.ts
++++ b/packages/app/src/runtime/directory-sync/workspace-replica.ts
+@@ -143,6 +143,7 @@ export class WorkspaceDirectoryReplica {
+           projectCustomIconRevision: project.projectCustomIconRevision,
+           projectRootPath: project.projectRootPath,
+           projectKind: project.projectKind,
++          projectGroupName: project.projectGroupName,
+         },
+         batch,
+       );
+diff --git a/packages/app/src/runtime/replica-cache/index.ts b/packages/app/src/runtime/replica-cache/index.ts
+index 9b48331e6..3017536b4 100644
+--- a/packages/app/src/runtime/replica-cache/index.ts
++++ b/packages/app/src/runtime/replica-cache/index.ts
+@@ -348,6 +348,7 @@ const StoredWorkspaceSchema = z.strictObject({
+   projectDisplayName: z.string(),
+   projectCustomName: z.string().nullable(),
+   projectCustomIconRevision: z.string().nullable(),
++  projectGroupName: z.string().nullable().optional(),
+   projectRootPath: z.string(),
+   workspaceDirectory: z.string(),
+   worktreeSlug: z.string().optional(),
+@@ -382,6 +383,7 @@ const StoredProjectSchema = z.strictObject({
+   projectDisplayName: z.string(),
+   projectCustomName: z.string().nullable(),
+   projectCustomIconRevision: z.string().nullable(),
++  projectGroupName: z.string().nullable().optional(),
+   projectIconRevision: z.string().optional(),
+   projectRootPath: z.string(),
+   projectKind: z.enum(["git", "non_git", "directory"]),
+@@ -849,6 +851,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
+     projectDisplayName: workspace.projectDisplayName,
+     projectCustomName: workspace.projectCustomName ?? null,
+     projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
++    projectGroupName: workspace.projectGroupName ?? null,
+     projectRootPath: workspace.projectRootPath,
+     workspaceDirectory: workspace.workspaceDirectory,
+     worktreeSlug: workspace.worktreeSlug,
+@@ -893,6 +896,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
+     projectDisplayName: project.projectDisplayName,
+     projectCustomName: project.projectCustomName,
+     projectCustomIconRevision: project.projectCustomIconRevision ?? null,
++    projectGroupName: project.projectGroupName ?? null,
+     projectIconRevision: project.projectIconRevision,
+     projectRootPath: project.projectRootPath,
+     projectKind: project.projectKind,
+diff --git a/packages/app/src/stores/session-store.ts b/packages/app/src/stores/session-store.ts
+index 460bd0246..ab7c0f029 100644
+--- a/packages/app/src/stores/session-store.ts
++++ b/packages/app/src/stores/session-store.ts
+@@ -128,6 +128,7 @@ export interface WorkspaceDescriptor {
+   projectDisplayName: string;
+   projectCustomName?: string | null;
+   projectCustomIconRevision?: string | null;
++  projectGroupName?: string | null;
+   projectRootPath: string;
+   workspaceDirectory: string;
+   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
+@@ -169,6 +170,7 @@ export function normalizeWorkspaceDescriptor(
+     projectDisplayName: payload.projectDisplayName,
+     projectCustomName: payload.projectCustomName ?? null,
+     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
++    projectGroupName: payload.projectGroupName ?? null,
+     projectRootPath: payload.projectRootPath,
+     // Canonicalize the workspace directory once, at the store boundary, so every
+     // consumer can read workspace.workspaceDirectory directly. Empty means "no
+@@ -206,6 +208,7 @@ export interface ProjectDescriptor {
+   projectDisplayName: string;
+   projectCustomName: string | null;
+   projectCustomIconRevision?: string | null;
++  projectGroupName?: string | null;
+   projectIconRevision?: string;
+   projectRootPath: string;
+   projectKind: WorkspaceDescriptorPayload["projectKind"];
+@@ -220,6 +223,7 @@ export function normalizeProjectDescriptor(
+     projectDisplayName: payload.projectDisplayName,
+     projectCustomName: payload.projectCustomName ?? null,
+     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
++    projectGroupName: payload.projectGroupName ?? null,
+     projectIconRevision: payload.projectIconRevision,
+     projectRootPath: payload.projectRootPath,
+     projectKind: payload.projectKind,
+diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
+index 914bdda13..5a15d1f4d 100644
+--- a/packages/client/src/daemon-client-core.ts
++++ b/packages/client/src/daemon-client-core.ts
+@@ -4127,6 +4127,21 @@ export class DaemonClientCore {
+     return { customName: payload.customName };
+   }
+ 
++  async setProjectGroup(
++    projectId: string,
++    groupName: string | null,
++    requestId?: string,
++  ): Promise<{ groupName: string | null }> {
++    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.group.set.response">(
++      {
++        requestId,
++        message: { type: "project.group.set.request", projectId, groupName },
++      },
++    );
++    if (!payload.accepted) throw new Error(payload.error ?? "setProjectGroup rejected");
++    return { groupName: payload.groupName };
++  }
++
+   async setProjectIcon(
+     projectId: string,
+     source: ProjectIconSource,
+diff --git a/packages/protocol/src/messages.test.ts b/packages/protocol/src/messages.test.ts
+index 90c71d45a..0ee7a7c5c 100644
+--- a/packages/protocol/src/messages.test.ts
++++ b/packages/protocol/src/messages.test.ts
+@@ -81,6 +81,20 @@ describe("project icon revision compatibility", () => {
+       }),
+     ).toEqual({ ...project, projectIconRevision: "automatic:none:v1" });
+   });
++
++  test("accepts optional group metadata without changing the project update channel", () => {
++    const grouped = { ...project, projectGroupName: "Clients" };
++    expect(WorkspaceProjectDescriptorPayloadSchema.parse(grouped)).toEqual(grouped);
++    expect(
++      SessionOutboundMessageSchema.parse({
++        type: "project.update",
++        payload: { kind: "upsert", project: grouped },
++      }),
++    ).toEqual({
++      type: "project.update",
++      payload: { kind: "upsert", project: grouped },
++    });
++  });
+ });
+ 
+ describe("workspace descriptor message compatibility", () => {
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 70b25be1f..f34f3229f 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -1192,6 +1192,14 @@ export const ProjectRenameRequestSchema = z.object({
+   requestId: z.string(),
+ });
+ 
++export const ProjectGroupSetRequestSchema = z.object({
++  type: z.literal("project.group.set.request"),
++  projectId: z.string(),
++  // Null or empty string removes this project from its named group.
++  groupName: z.string().nullable(),
++  requestId: z.string(),
++});
++
+ export const ProjectIconSetRequestSchema = z.object({
+   type: z.literal("project.icon.set.request"),
+   projectId: z.string(),
+@@ -2540,6 +2548,17 @@ export const ProjectRenameResponseSchema = z.object({
+   payload: ProjectRenameResponsePayloadSchema,
+ });
+ 
++export const ProjectGroupSetResponseSchema = z.object({
++  type: z.literal("project.group.set.response"),
++  payload: z.object({
++    requestId: z.string(),
++    projectId: z.string(),
++    accepted: z.boolean(),
++    groupName: z.string().nullable(),
++    error: z.string().nullable(),
++  }),
++});
++
+ export const ProjectIconSetResponseSchema = z.object({
+   type: z.literal("project.icon.set.response"),
+   payload: z.object({
+@@ -3875,6 +3894,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+   CloseItemsRequestMessageSchema,
+   UpdateAgentRequestMessageSchema,
+   ProjectRenameRequestSchema,
++  ProjectGroupSetRequestSchema,
+   ProjectIconSetRequestSchema,
+   ProjectRemoveRequestSchema,
+   WorkspaceTitleSetRequestSchema,
+@@ -4418,6 +4438,8 @@ export const ServerInfoStatusPayloadSchema = z
+         projectRemove: z.boolean().optional(),
+         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
+         projectAdd: z.boolean().optional(),
++        // Unmodified servers do not advertise this fork capability.
++        projectGroups: z.boolean().optional(),
+         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
+         worktreeRestore: z.boolean().optional(),
+         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
+@@ -4861,6 +4883,8 @@ export const WorkspaceDescriptorPayloadSchema = z
+     // Identifies the project's stored custom icon; null means automatic.
+     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
+     projectCustomIconRevision: z.string().nullable().optional(),
++    // Unmodified servers omit this fork-specific project metadata.
++    projectGroupName: z.string().nullable().optional(),
+     projectRootPath: z.string(),
+     workspaceDirectory: z.string().optional(),
+     // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
+@@ -5061,6 +5085,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
+   projectCustomName: z.string().nullable().optional(),
+   // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
+   projectCustomIconRevision: z.string().nullable().optional(),
++  // Unmodified servers omit this fork-specific project metadata.
++  projectGroupName: z.string().nullable().optional(),
+   // Fingerprints the effective icon, including automatic discovery and the
+   // absence of an icon. Clients may persist icon results against this value.
+   // COMPAT(projectIconCache): added in v0.2.7, remove optional after 2027-02-12.
+@@ -8392,6 +8418,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+   AgentRewindResponseMessageSchema,
+   UpdateAgentResponseMessageSchema,
+   ProjectRenameResponseSchema,
++  ProjectGroupSetResponseSchema,
+   ProjectIconSetResponseSchema,
+   ProjectRemoveResponseSchema,
+   WorkspaceTitleSetResponseSchema,
+diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
+index 00862ec3e..fd7529439 100644
+--- a/packages/server/src/server/authorization/operation-permissions.ts
++++ b/packages/server/src/server/authorization/operation-permissions.ts
+@@ -174,6 +174,7 @@ const INBOUND_PERMISSION = {
+   "project.add.request": "workspace.manage",
+   "project.create_directory.request": "workspace.manage",
+   "project.github.clone.request": "workspace.manage",
++  "project.group.set.request": "workspace.manage",
+   "project.icon.get.request": "workspace.read",
+   "project.icon.set.request": "workspace.manage",
+   "project.list.request": ["workspace.read", "hub.execute"],
+@@ -452,6 +453,7 @@ const OUTBOUND_PERMISSION = {
+   "project.add.response": "workspace.manage",
+   "project.create_directory.response": "workspace.manage",
+   "project.github.clone.response": "workspace.manage",
++  "project.group.set.response": "workspace.manage",
+   "project.icon.get.response": "workspace.read",
+   "project.icon.set.response": "workspace.manage",
+   "project.list.response": ["workspace.read", "hub.execute"],
+diff --git a/packages/server/src/server/session.test.ts b/packages/server/src/server/session.test.ts
+index 6f6e3cbd4..8edf0f12c 100644
+--- a/packages/server/src/server/session.test.ts
++++ b/packages/server/src/server/session.test.ts
+@@ -1232,6 +1232,7 @@ describe("project command-center RPCs", () => {
+               projectId: "prj_created_directory",
+               projectDisplayName: "new-project",
+               projectCustomName: null,
++              projectGroupName: null,
+               projectCustomIconRevision: null,
+               projectIconRevision: "automatic:none:v1",
+               projectRootPath: directoryPath,
+@@ -5858,6 +5859,7 @@ test("project.list returns every active project descriptor", async () => {
+             projectKey: "remote:github.com/acme/app",
+             projectDisplayName: "acme/app",
+             projectCustomName: null,
++            projectGroupName: null,
+             projectCustomIconRevision: null,
+             projectIconRevision: "automatic:none:v1",
+             projectRootPath: "/tmp/project-active",
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index 02580a8c3..0c0d8373e 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -817,6 +817,10 @@ function workspaceLabelErrorCode(error: unknown): string {
+   return "workspace_label_failed";
+ }
+ 
++function projectGroupName(project: PersistedProjectRecord | null | undefined): string | null {
++  return project?.groupName ?? null;
++}
++
+ interface ClientActivity {
+   deviceType: "web" | "mobile";
+   focusedAgentId: string | null;
+@@ -3528,6 +3532,8 @@ export class Session {
+   }
+ 
+   private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
++    const projectMutation = this.dispatchProjectMutationMessage(msg);
++    if (projectMutation) return projectMutation;
+     switch (msg.type) {
+       case "fetch_agents_request":
+         return this.handleFetchAgents(msg);
+@@ -3545,10 +3551,6 @@ export class Session {
+         return this.handleCloseItemsRequest(msg);
+       case "update_agent_request":
+         return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
+-      case "project.rename.request":
+-        return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
+-      case "project.icon.set.request":
+-        return this.handleProjectIconSetRequest(msg);
+       case "send_agent_message_request":
+         return this.handleSendAgentMessageRequest(msg);
+       case "wait_for_finish_request":
+@@ -4350,6 +4352,87 @@ export class Session {
+     }
+   }
+ 
++  private dispatchProjectMutationMessage(msg: SessionInboundMessage): Promise<void> | undefined {
++    switch (msg.type) {
++      case "project.rename.request":
++        return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
++      case "project.group.set.request":
++        return this.handleProjectGroupSetRequest(msg.projectId, msg.groupName, msg.requestId);
++      case "project.icon.set.request":
++        return this.handleProjectIconSetRequest(msg);
++      default:
++        return undefined;
++    }
++  }
++
++  private async handleProjectGroupSetRequest(
++    projectId: string,
++    groupName: string | null,
++    requestId: string,
++  ): Promise<void> {
++    const normalizedGroupName = groupName?.trim() || null;
++    try {
++      const existing = await this.projectRegistry.get(projectId);
++      if (!existing) {
++        this.emit({
++          type: "project.group.set.response",
++          payload: {
++            requestId,
++            projectId,
++            accepted: false,
++            groupName: null,
++            error: "Project not found",
++          },
++        });
++        return;
++      }
++      const updated = {
++        ...existing,
++        groupName: normalizedGroupName,
++        updatedAt: new Date().toISOString(),
++      };
++      await this.projectRegistry.upsert(updated);
++      this.emit({
++        type: "project.group.set.response",
++        payload: {
++          requestId,
++          projectId,
++          accepted: true,
++          groupName: normalizedGroupName,
++          error: null,
++        },
++      });
++      await this.emitProjectUpdate({ kind: "upsert", project: updated });
++      // v0.15.0 and its beta use list(); newer registries expose listActive().
++      const registry = this.workspaceRegistry as
++        | { listActive(): Promise<PersistedWorkspaceRecord[]> }
++        | { list(): Promise<PersistedWorkspaceRecord[]> };
++      const workspaces =
++        "listActive" in registry ? await registry.listActive() : await registry.list();
++      const affectedWorkspaceIds = workspaces
++        .filter((workspace) => workspace.projectId === projectId)
++        .map((workspace) => workspace.workspaceId);
++      if (affectedWorkspaceIds.length > 0) {
++        await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
++      }
++    } catch (error) {
++      this.sessionLogger.error(
++        { err: error, projectId, requestId },
++        "session: project.group.set.request error",
++      );
++      this.emit({
++        type: "project.group.set.response",
++        payload: {
++          requestId,
++          projectId,
++          accepted: false,
++          groupName: normalizedGroupName,
++          error: getErrorMessageOr(error, "Failed to update project group"),
++        },
++      });
++    }
++  }
++
+   private async handleProjectRenameRequest(
+     projectId: string,
+     customName: string | null,
+@@ -6673,6 +6756,7 @@ export class Session {
+         : workspace.projectId,
+       projectCustomName: resolvedProjectRecord?.customName ?? null,
+       projectCustomIconRevision: resolvedProjectRecord?.customIconRevision ?? null,
++      projectGroupName: projectGroupName(resolvedProjectRecord),
+       projectRootPath: resolvedProjectRecord?.rootPath ?? workspace.cwd,
+       workspaceDirectory: workspace.cwd,
+       setupStatus: this.workspaceSetupObservation.status(workspace),
+@@ -6765,6 +6849,7 @@ export class Session {
+         : result.workspace.projectId,
+       projectCustomName: projectRecord?.customName ?? null,
+       projectCustomIconRevision: projectRecord?.customIconRevision ?? null,
++      projectGroupName: projectGroupName(projectRecord),
+       projectRootPath: projectRecord?.rootPath ?? result.repoRoot,
+       workspaceDirectory: result.workspace.cwd,
+       setupStatus: this.workspaceSetupObservation.status(result.workspace),
+@@ -7047,6 +7132,7 @@ export class Session {
+       projectDisplayName: resolveProjectDisplayName(project),
+       projectCustomName: project.customName ?? null,
+       projectCustomIconRevision: project.customIconRevision ?? null,
++      projectGroupName: project.groupName ?? null,
+       projectIconRevision: icon.revision,
+       projectRootPath: project.rootPath,
+       projectKind: project.kind,
+diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
+index 7dca7c17f..e6b180415 100644
+--- a/packages/server/src/server/session.workspaces.test.ts
++++ b/packages/server/src/server/session.workspaces.test.ts
+@@ -4022,6 +4022,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
+       projectId: project.projectId,
+       projectDisplayName: "repo",
+       projectCustomName: null,
++      projectGroupName: null,
+       projectCustomIconRevision: null,
+       projectRootPath: REPO_CWD,
+       projectKind: "git",
+@@ -8349,6 +8350,73 @@ test("project.rename.request stores customName and emits an updated workspace de
+   });
+ });
+ 
++test("project.group.set.request persists the group and publishes updated descriptors", async () => {
++  const emitted: SessionOutboundMessage[] = [];
++  const session = asTestSession(
++    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
++  );
++  session.updateClientCapabilities({ [CLIENT_CAPS.projectUpdates]: true });
++
++  const project = createPersistedProjectRecord({
++    projectId: "prj_group",
++    rootPath: REPO_CWD,
++    kind: "git",
++    displayName: "acme/repo",
++    createdAt: "2026-03-01T12:00:00.000Z",
++    updatedAt: "2026-03-01T12:00:00.000Z",
++  });
++  const workspace = createPersistedWorkspaceRecord({
++    workspaceId: "ws-group",
++    projectId: project.projectId,
++    cwd: REPO_CWD,
++    kind: "local_checkout",
++    displayName: "main",
++    createdAt: "2026-03-01T12:00:00.000Z",
++    updatedAt: "2026-03-01T12:00:00.000Z",
++  });
++  const projects = new Map([[project.projectId, project]]);
++  session.projectRegistry.get = async (id: string) => projects.get(id) ?? null;
++  session.projectRegistry.upsert = async (record: unknown) => {
++    const updated = record as typeof project;
++    projects.set(updated.projectId, updated);
++  };
++  Object.assign(session.workspaceRegistry, {
++    ["listActive" in session.workspaceRegistry ? "listActive" : "list"]: async () => [workspace],
++  });
++  session.workspaceRegistry.get = async (id: string) =>
++    id === workspace.workspaceId ? workspace : null;
++
++  await session.handleMessage({
++    type: "fetch_workspaces_request",
++    requestId: "sub-group-workspaces",
++    subscribe: { subscriptionId: "sub-group-workspaces" },
++  });
++
++  await session.handleMessage({
++    type: "project.group.set.request",
++    projectId: project.projectId,
++    groupName: "  Clients  ",
++    requestId: "req-group-set",
++  });
++
++  expect(findByType(emitted, "project.group.set.response")?.payload).toEqual({
++    requestId: "req-group-set",
++    projectId: project.projectId,
++    accepted: true,
++    groupName: "Clients",
++    error: null,
++  });
++  expect(projects.get(project.projectId)?.groupName).toBe("Clients");
++  expect(findByType(emitted, "project.update")?.payload).toMatchObject({
++    kind: "upsert",
++    project: { projectId: project.projectId, projectGroupName: "Clients" },
++  });
++  expect(findByType(emitted, "workspace_update")?.payload).toMatchObject({
++    kind: "upsert",
++    workspace: { id: workspace.workspaceId, projectGroupName: "Clients" },
++  });
++});
++
+ test("project.rename.request updates a project with no workspaces", async () => {
+   const emitted: SessionOutboundMessage[] = [];
+   const session = asTestSession(
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index 0376e8619..75ddc5d23 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -417,6 +417,7 @@ function createNoopProjectRegistry(): ProjectRegistry {
+       projectKey: input.projectKey ?? null,
+       customName: null,
+       customIconRevision: null,
++      groupName: null,
+       createdAt: input.timestamp,
+       updatedAt: input.timestamp,
+       archivedAt: null,
+@@ -2626,6 +2627,8 @@ export class VoiceAssistantWebSocketServer {
+         projectRemove: true,
+         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
+         projectAdd: true,
++        // Fork capability advertised only by servers that implement project groups.
++        projectGroups: true,
+         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
+         projectList: true,
+         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
+diff --git a/packages/server/src/server/workspace-directory.ts b/packages/server/src/server/workspace-directory.ts
+index 015e1624b..f24beb784 100644
+--- a/packages/server/src/server/workspace-directory.ts
++++ b/packages/server/src/server/workspace-directory.ts
+@@ -663,6 +663,7 @@ export class WorkspaceDirectory {
+         projectDisplayName: resolveProjectDisplayName(project),
+         projectCustomName: project.customName ?? null,
+         projectCustomIconRevision: project.customIconRevision ?? null,
++        projectGroupName: project.groupName ?? null,
+         projectRootPath: project.rootPath,
+         projectKind: project.kind,
+       }));
+diff --git a/packages/server/src/server/workspace-registry.test.ts b/packages/server/src/server/workspace-registry.test.ts
+index 5ff5ff254..28da6f3e5 100644
+--- a/packages/server/src/server/workspace-registry.test.ts
++++ b/packages/server/src/server/workspace-registry.test.ts
+@@ -458,6 +458,36 @@ describe("workspace registries", () => {
+     expect(record?.displayName).toBe("acme/repo");
+   });
+ 
++  test("persists group membership through a later project rename", async () => {
++    await projectRegistry.initialize();
++    const projectId = "remote:github.com/acme/repo";
++    await projectRegistry.upsert(
++      createPersistedProjectRecord({
++        projectId,
++        rootPath: "/home/me/work/repo",
++        kind: "git",
++        displayName: "acme/repo",
++        groupName: "Clients",
++        createdAt: "2026-03-01T00:00:00.000Z",
++        updatedAt: "2026-03-01T00:00:00.000Z",
++      }),
++    );
++    await projectRegistry.update(projectId, (record) => ({
++      ...record,
++      customName: "Acme (work)",
++      updatedAt: "2026-03-02T00:00:00.000Z",
++    }));
++
++    const restartedRegistry = new FileBackedProjectRegistry(
++      path.join(tmpDir, "projects", "projects.json"),
++      logger,
++    );
++    await restartedRegistry.initialize();
++    const record = await restartedRegistry.get(projectId);
++    expect(record?.customName).toBe("Acme (work)");
++    expect(record?.groupName).toBe("Clients");
++  });
++
+   test("creates, updates, archives, deletes, and lists workspace records", async () => {
+     await workspaceRegistry.initialize();
+     const mutations: WorkspaceMutation[] = [];
+diff --git a/packages/server/src/server/workspace-registry.ts b/packages/server/src/server/workspace-registry.ts
+index 6c6a6ab00..ca303b4cb 100644
+--- a/packages/server/src/server/workspace-registry.ts
++++ b/packages/server/src/server/workspace-registry.ts
+@@ -45,6 +45,12 @@ const PersistedProjectRecordSchema = z.object({
+     .nullable()
+     .optional()
+     .transform((value) => value ?? null),
++  // A group is represented by its user-visible name. Null keeps the project ungrouped.
++  groupName: z
++    .string()
++    .nullable()
++    .optional()
++    .transform((value) => value ?? null),
+   createdAt: z.string(),
+   updatedAt: z.string(),
+   archivedAt: z.string().nullable(),
+@@ -913,6 +919,7 @@ export function createPersistedProjectRecord(input: {
+   customName?: string | null;
+   projectKey?: string | null;
+   customIconRevision?: string | null;
++  groupName?: string | null;
+   createdAt: string;
+   updatedAt: string;
+   archivedAt?: string | null;
+@@ -922,6 +929,7 @@ export function createPersistedProjectRecord(input: {
+     customName: input.customName ?? null,
+     projectKey: input.projectKey ?? null,
+     customIconRevision: input.customIconRevision ?? null,
++    groupName: input.groupName ?? null,
+     archivedAt: input.archivedAt ?? null,
+   });
+ }

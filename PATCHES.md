@@ -2,7 +2,7 @@
 
 This repository is maintained as a patch-based fork of `getpaseo/paseo`.
 
-Upstream is treated as read-only. Local changes are stored as replayable patch files in `patches/cur` and `patches/main` and applied with `git am --3way`.
+Upstream is treated as read-only. Local changes are stored as replayable patch files in `patches/cur`, `patches/pre-0.20.3` and `patches/main` and applied with `git am --3way`.
 
 ## Branches
 
@@ -12,14 +12,19 @@ Upstream is treated as read-only. Local changes are stored as replayable patch f
 | `main` | Tracks upstream `main`. | CI / maintainers |
 | `patched` | Optional generated branch: upstream plus patches applied. | CI / maintainers |
 
-## Release and main series
+## Patch series
 
-- `patches/cur` is the release series, for upstream releases and prereleases without the Pinned / Workspaces / Archived sidebar sections.
-- `patches/main` is the series for upstream `main`. It has the same patch names. Patches that need no change are relative symlinks to `../cur/`; the others are separate files, so a fix to one of those may be needed in both series.
+- `patches/cur` is the release series, for upstream releases and prereleases from v0.20.3 on that do not have the Pinned / Workspaces / Archived sidebar sections.
+- `patches/pre-0.20.3` is for older releases, where the server builds workspace descriptors in `session.ts` rather than in `workspace-directory.ts` and the Korean strings have no open-location settings. At the moment only the newest Beta, v0.19.0-beta.1, uses it.
+- `patches/main` is the series for upstream `main`.
 
-`Patch Check` and `Fork Release Build` choose by the upstream tree they checked out, not by ref or publish mode: if it contains `packages/app/src/components/sidebar/workspaces-section-header.tsx` they apply `patches/main`, otherwise `patches/cur`. The apply step log prints the chosen directory. A release that ships the new sidebar therefore moves to `patches/main` without a workflow change; because releases are cut from release branches, that series may need re-anchoring for it.
+All three use the same patch names. In `patches/main` and `patches/pre-0.20.3`, patches that need no change are relative symlinks to `../cur/`; the others are separate files, so a fix to one of those may be needed in more than one series.
 
-Once both the newest stable release and the newest Beta contain that file, make the main series the release series: replace `patches/cur` with a copy of `patches/main` that has its symlinks resolved (`cp -rL patches/main patches/next && rm -r patches/cur patches/main && mv patches/next patches/cur`), and remove the selection from both workflows, along with the `patches/main` sanitizer run and the selection test.
+`Patch Check` and `Fork Release Build` choose by the upstream tree they checked out, not by ref or publish mode: if it contains `packages/app/src/components/sidebar/workspaces-section-header.tsx` they apply `patches/main`; otherwise, if `packages/server/src/server/workspace-directory.ts` has no `resolveDescriptorProjectFields` function, they apply `patches/pre-0.20.3`; otherwise `patches/cur`. The apply step log prints the chosen directory. A release that ships the new sidebar therefore moves to `patches/main` without a workflow change; because releases are cut from release branches, that series may need re-anchoring for it.
+
+Once the newest Beta is v0.20.3 or later, delete `patches/pre-0.20.3` together with its branch of the selection in both workflows, its sanitizer run and its case in the selection test.
+
+Once both the newest stable release and the newest Beta contain the sidebar file, and `patches/pre-0.20.3` is gone, make the main series the release series: replace `patches/cur` with a copy of `patches/main` that has its symlinks resolved (`cp -rL patches/main patches/next && rm -r patches/cur patches/main && mv patches/next patches/cur`), and remove the selection from both workflows, along with the `patches/main` sanitizer run and the selection test.
 
 ## Current patch series
 
@@ -49,7 +54,7 @@ Docker Mods are restored on the current `tini` plus `paseo-docker-entrypoint` ru
 
 ## Apply locally
 
-For upstream `main`; for a release tag, check out the tag and use `patches/cur`.
+For upstream `main`; for a release tag, check out the tag and use the series the selection above picks for it.
 
 ```bash
 git clone https://github.com/getpaseo/paseo.git paseo-source
@@ -67,7 +72,7 @@ From a branch containing upstream plus local patch commits:
 UPSTREAM_REF=upstream/main /path/to/patchset/scripts/refresh-patches.sh
 ```
 
-The script writes to `patches/cur` unless `PATCH_DIR` is set. With `PATCH_DIR` pointing at `patches/main` it writes regular files, so restore the symlinks for patches that still match `patches/cur`.
+The script writes to `patches/cur` unless `PATCH_DIR` is set. With `PATCH_DIR` pointing at `patches/main` or `patches/pre-0.20.3` it writes regular files, so restore the symlinks for patches that still match `patches/cur`.
 
 To add patches again later, create a branch from the upstream ref, make the local commits there, and run `scripts/refresh-patches.sh` with `UPSTREAM_REF` pointing at the same upstream base. Keep each patch focused on a current fork-only delta.
 

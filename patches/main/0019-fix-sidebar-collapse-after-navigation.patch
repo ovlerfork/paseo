@@ -6,10 +6,10 @@ Subject: [PATCH] Keep viewed sidebar branches open until navigation
 
 diff --git a/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx b/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx
 new file mode 100644
-index 000000000..40f12dace
+index 000000000..110aa8216
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,243 @@
 +/** @vitest-environment jsdom */
 +import React from "react";
 +import { act, cleanup, render } from "@testing-library/react";
@@ -87,6 +87,7 @@ index 000000000..40f12dace
 +    statusBucket,
 +    statusEnteredAt: null,
 +    waitingOn: 0,
++    heartbeatCount: 0,
 +    createdAt: null,
 +    lastUserMessageAt: null,
 +    archivingAt: null,

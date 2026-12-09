@@ -394,11 +394,14 @@ assert_prepare_contains "        if: steps.publish.outputs.value == 'true' && st
 # Each apply step picks the patch series from the upstream tree it checked out.
 patch_check_file="$(dirname "${workflow_file}")/patch-check.yml"
 series_root="${metadata_source}/series"
-for series in cur main; do
+for series in cur main pre-0.20.3; do
   mkdir -p "${series_root}/patchset/patches/${series}"
   : >"${series_root}/patchset/patches/${series}/0001-${series}.patch"
 done
-mkdir -p "${series_root}/release-tree" "${series_root}/main-tree/packages/app/src/components/sidebar"
+mkdir -p "${series_root}/release-tree/packages/server/src/server" "${series_root}/older-release-tree" \
+  "${series_root}/main-tree/packages/app/src/components/sidebar"
+printf 'function resolveDescriptorProjectFields(\n' \
+  >"${series_root}/release-tree/packages/server/src/server/workspace-directory.ts"
 : >"${series_root}/main-tree/packages/app/src/components/sidebar/workspaces-section-header.tsx"
 for file in "${workflow_file}" "${patch_check_file}"; do
   apply_script="$(awk '
@@ -407,7 +410,7 @@ for file in "${workflow_file}" "${patch_check_file}"; do
     in_run && (/^          / || /^$/) { sub(/^          /, ""); print; next }
     in_run { exit }
   ' "${file}")"
-  for case in release-tree:cur main-tree:main; do
+  for case in release-tree:cur older-release-tree:pre-0.20.3 main-tree:main; do
     tree="${case%:*}"
     series="${case#*:}"
     applied="$(
@@ -424,7 +427,7 @@ for file in "${workflow_file}" "${patch_check_file}"; do
     fi
   done
 done
-for series in cur main; do
+for series in cur main pre-0.20.3; do
   if ! grep -Fqx "          PATCH_DIR=patches/${series} bash scripts/check-no-upstream-refs.sh" "${patch_check_file}"; then
     printf 'patch check must sanitize patches/%s\n' "${series}" >&2
     exit 1

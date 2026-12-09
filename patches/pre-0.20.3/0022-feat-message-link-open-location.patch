@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 23 Oct 2026 06:36:52 +0000
+Subject: [PATCH] Choose where AI message links open
+
+
+diff --git a/packages/app/src/assistant-file-links/provider.tsx b/packages/app/src/assistant-file-links/provider.tsx
+index 53eb86798..1cbc2a036 100644
+--- a/packages/app/src/assistant-file-links/provider.tsx
++++ b/packages/app/src/assistant-file-links/provider.tsx
+@@ -30,6 +30,7 @@ export interface AssistantFileLinkResolverConfig {
+   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
+   onOpenBrowserUrl?: (url: string) => void;
+   toast?: ToastApi | null;
++  onOpenUrlInBrowserTab?: (url: string) => void;
+ }
+ 
+ export interface AssistantFileLinkResolverProviderProps extends AssistantFileLinkResolverConfig {
+@@ -65,8 +66,10 @@ export function AssistantFileLinkResolverProvider({
+   onOpenWorkspaceFile,
+   onOpenBrowserUrl,
+   toast,
++  onOpenUrlInBrowserTab,
+   children,
+ }: AssistantFileLinkResolverProviderProps) {
++  const parent = useAssistantFileLinkEnvironment();
+   const configRef = useRef<AssistantFileLinkResolverConfig>({
+     client,
+     serverId,
+@@ -98,6 +101,8 @@ export function AssistantFileLinkResolverProvider({
+     return { entries: result.entries, error: result.error };
+   }, []);
+ 
++  configRef.current.onOpenUrlInBrowserTab = onOpenUrlInBrowserTab ?? parent.onOpenUrlInBrowserTab;
++
+   const value = useMemo<AssistantFileLinkResolverContextValue>(
+     () => ({ configRef, getDirectorySuggestions }),
+     [getDirectorySuggestions],
+diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
+index f0e8567d7..7fdb22c03 100644
+--- a/packages/app/src/components/markdown/renderer.tsx
++++ b/packages/app/src/components/markdown/renderer.tsx
+@@ -65,6 +65,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
+   muted?: boolean;
+   selectable?: boolean;
+   streaming?: boolean;
++  /** Opens a pressed link that does not point at a workspace file, in place of the default. */
++  onLinkPress?: (url: string) => unknown;
+   agentCommands?: boolean;
+   /**
+    * Which link and image destinations are allowed.
+@@ -178,6 +180,7 @@ const MarkdownPart = memo(function MarkdownPart({
+   selectable = true,
+   streaming = false,
+   preStabilized = false,
++  onLinkPress,
+   agentCommands: _agentCommands,
+   destinations = "host",
+   forgeShorthand = true,
+@@ -233,7 +236,8 @@ const MarkdownPart = memo(function MarkdownPart({
+     } else if (link.kind === "command") {
+       commandHints?.insert(link.command);
+     } else if (link.kind === "source") {
+-      actions.open(link.source, "preferred");
++      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
++      else actions.open(link.source, "preferred");
+     }
+   });
+   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
+diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
+index ab1b35f69..afff6115b 100644
+--- a/packages/app/src/components/markdown/renderers.web.tsx
++++ b/packages/app/src/components/markdown/renderers.web.tsx
+@@ -135,4 +135,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
+       style={anchorStyle}
++      onAuxClick={(event) => {
++        if (event.button === 1) anchorProps.onClick?.(event);
++      }}
+       onMouseEnter={handleMouseEnter}
+       onMouseLeave={handleMouseLeave}
+       onContextMenu={handleContextMenu}
+diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
+index a92246454..bca56960c 100644
+--- a/packages/app/src/components/message.tsx
++++ b/packages/app/src/components/message.tsx
+@@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
+ import { useDisclosureHold } from "@/agent-stream/disclosure";
+ import { MessagePreview, MessageSender } from "@/components/user-message";
+ import { useStableEvent } from "@/hooks/use-stable-event";
++import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
++import { useAppSettings } from "@/hooks/use-settings";
++import { isHttpUrl } from "@/utils/http-url";
++import { openExternalUrl } from "@/utils/open-external-url";
+ import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
+ import type { AttachmentMetadata } from "@/attachments/types";
+ import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
+@@ -24,5 +28,5 @@ import { TaskListRow } from "@/components/task-list-row";
+ import { Button } from "@/components/ui/button";
+ import { LoadingSpinner } from "@/components/ui/loading-spinner";
+ import { useIsCompactFormFactor } from "@/constants/layout";
+-import { isNative, isWeb } from "@/constants/platform";
++import { getIsElectron, isNative, isWeb } from "@/constants/platform";
+ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+@@ -1101,6 +1105,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+   phase,
+ }: AssistantMessageProps) {
+   const { t } = useTranslation();
++  const { settings } = useAppSettings();
++  const { onOpenUrlInBrowserTab } = useAssistantFileLinkEnvironment();
++  const openMessageLink = useStableEvent((url: string) => {
++    if (
++      isHttpUrl(url) &&
++      settings.messageLinkOpenLocation === "in-app" &&
++      getIsElectron() &&
++      onOpenUrlInBrowserTab
++    ) {
++      onOpenUrlInBrowserTab(url);
++      return;
++    }
++    void openExternalUrl(url);
++  });
+   const renderedMessage = useMemo(
+     () =>
+       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
+@@ -1151,6 +1169,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+         streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
+         client={client}
+         workspaceRoot={workspaceRoot}
++        onLinkPress={openMessageLink}
+         serverId={serverId}
+       />
+       {fullMessageByteLength !== null ? (
+diff --git a/packages/app/src/hooks/use-settings/storage.test.ts b/packages/app/src/hooks/use-settings/storage.test.ts
+index e5d97e27b..232441819 100644
+--- a/packages/app/src/hooks/use-settings/storage.test.ts
++++ b/packages/app/src/hooks/use-settings/storage.test.ts
+@@ -81,6 +81,24 @@ describe("loadAppSettingsFromStorage", () => {
+     expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("steer");
+   });
+ 
++  it("defaults message links to the system browser for existing settings and saves a new choice", async () => {
++    const deps = makeDeps({
++      storage: createInMemoryKeyValueStorage({
++        [APP_SETTINGS_KEY]: JSON.stringify({ serviceUrlBehavior: "in-app" }),
++      }),
++    });
++    expect((await loadAppSettingsFromStorage(deps)).messageLinkOpenLocation).toBe("external");
++    await saveAppSettings({
++      queryClient: new QueryClient(),
++      updates: { messageLinkOpenLocation: "in-app" },
++      deps,
++    });
++    expect(await loadAppSettingsFromStorage(deps)).toMatchObject({
++      messageLinkOpenLocation: "in-app",
++      serviceUrlBehavior: "in-app",
++    });
++  });
++
+   it("keeps valid settings when another build wrote unknown fields or enum values", async () => {
+     const stored = {
+       theme: "dark",
+diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
+index 4197ef42e..eac087464 100644
+--- a/packages/app/src/hooks/use-settings/storage.ts
++++ b/packages/app/src/hooks/use-settings/storage.ts
+@@ -98,6 +98,7 @@ export interface AppSettings {
+   language: AppLanguage;
+   sendBehavior: SendBehavior;
+   serviceUrlBehavior: ServiceUrlBehavior;
++  messageLinkOpenLocation: "external" | "in-app";
+   terminalScrollbackLines: number;
+   uiFontFamily: string; // "" = platform default UI stack
+   monoFontFamily: string; // "" = platform default mono stack
+@@ -162,6 +163,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
+   language: "system",
+   sendBehavior: "steer",
+   serviceUrlBehavior: "ask",
++  messageLinkOpenLocation: "external",
+   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
+   uiFontFamily: "",
+   monoFontFamily: "",
+@@ -244,6 +246,7 @@ const StoredAppSettingsSchema = z
+       .catch("system"),
+     sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
+     serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
++    messageLinkOpenLocation: z.enum(["external", "in-app"]).catch("external"),
+     terminalScrollbackLines: clampedNumber(
+       MIN_TERMINAL_SCROLLBACK_LINES,
+       MAX_TERMINAL_SCROLLBACK_LINES,
+diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
+index 1b1dd467b..beb075adf 100644
+--- a/packages/app/src/i18n/resources/en.ts
++++ b/packages/app/src/i18n/resources/en.ts
+@@ -2781,6 +2781,11 @@ export const en = {
+           side: "On the side",
+           explorer: "Explorer sidebar",
+         },
++        messageLinks: {
++          label: "Clicking a link in an AI message",
++          external: "System default browser",
++          inApp: "Paseo browser",
++        },
+         sources: {
+           explorerFiles: {
+             label: "Clicking a file in the Explorer sidebar",
+diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
+index 78c6313e0..447a07b5a 100644
+--- a/packages/app/src/i18n/resources/zh-CN.ts
++++ b/packages/app/src/i18n/resources/zh-CN.ts
+@@ -2713,7 +2713,17 @@ export const zhCN: TranslationResources = {
+       addRoute: "添加路径",
+       activeRoute: "当前使用",
+     },
+-    layout: en.settings.layout,
++    layout: {
++      ...en.settings.layout,
++      openInSidePane: {
++        ...en.settings.layout.openInSidePane,
++        messageLinks: {
++          label: "点击 AI 消息中的链接",
++          external: "系统默认浏览器",
++          inApp: "Paseo 浏览器",
++        },
++      },
++    },
+     editor: {
+       title: "编辑器",
+       vimKeybindings: "Vim 键位",
+diff --git a/packages/app/src/screens/settings/open-location/open-location-section.tsx b/packages/app/src/screens/settings/open-location/open-location-section.tsx
+index fddc3e1f4..2b75cfbea 100644
+--- a/packages/app/src/screens/settings/open-location/open-location-section.tsx
++++ b/packages/app/src/screens/settings/open-location/open-location-section.tsx
+@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
+ import { SettingsSection, SettingsCard, SettingsSelect } from "@/components/settings";
+ import {
+   useAppSettings,
++  type AppSettings,
+   type OpenInSidePanePreferences,
+   type PullRequestOpenLocation,
+   type ServiceUrlBehavior,
+@@ -83,7 +84,35 @@ function ServiceUrlRow() {
+   );
+ }
+ 
+-/** Where things open: files, diffs, subagents, pull requests, and script URLs. Desktop only. */
++function MessageLinkRow() {
++  const { t } = useTranslation();
++  const { settings, updateSettings } = useAppSettings();
++  const options = useMemo(
++    () => [
++      {
++        value: "external" as const,
++        label: t("settings.layout.openInSidePane.messageLinks.external"),
++      },
++      { value: "in-app" as const, label: t("settings.layout.openInSidePane.messageLinks.inApp") },
++    ],
++    [t],
++  );
++  const change = useCallback(
++    (messageLinkOpenLocation: AppSettings["messageLinkOpenLocation"]) =>
++      void updateSettings({ messageLinkOpenLocation }),
++    [updateSettings],
++  );
++  return (
++    <SettingsSelect
++      label={t("settings.layout.openInSidePane.messageLinks.label")}
++      value={settings.messageLinkOpenLocation}
++      options={options}
++      onValueChange={change}
++    />
++  );
++}
++
++/** Where things open: files, diffs, subagents, pull requests, and URLs. Desktop only. */
+ export function OpenLocationSection() {
+   const { t } = useTranslation();
+   const { settings, updateSettings } = useAppSettings();
+@@ -117,6 +146,7 @@ export function OpenLocationSection() {
+           onDestinationChange={handleDestinationChange}
+         />
+         <ServiceUrlRow />
++        <MessageLinkRow />
+       </SettingsCard>
+     </SettingsSection>
+   );
+diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
+index c76bb8a4d..fe7ed5557 100644
+--- a/packages/app/src/screens/workspace/workspace-screen.tsx
++++ b/packages/app/src/screens/workspace/workspace-screen.tsx
+@@ -3494,6 +3494,7 @@ function WorkspaceScreenContent({
+         onOpenWorkspaceFile={openMarkdownPath}
+         onOpenBrowserUrl={handleOpenUrlInBrowserTab}
+         toast={toast}
++        onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
+       >
+         {renderedWorkspaceScreen}
+       </WorkspaceMarkdownLinks>

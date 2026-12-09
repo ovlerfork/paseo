@@ -71,7 +71,9 @@ diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/a
 index ab1b35f69..afff6115b 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
-@@ -135,4 +135,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
+@@ -133,6 +133,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
+       {...copyAnchorProps}
+       href={resolvedHref}
        style={anchorStyle}
 +      onAuxClick={(event) => {
 +        if (event.button === 1) anchorProps.onClick?.(event);
@@ -80,7 +82,7 @@ index ab1b35f69..afff6115b 100644
        onMouseLeave={handleMouseLeave}
        onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index a92246454..bca56960c 100644
+index 355a9fdb7..273951ed8 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
 @@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
@@ -94,14 +96,16 @@ index a92246454..bca56960c 100644
  import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
  import type { AttachmentMetadata } from "@/attachments/types";
  import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
-@@ -24,5 +28,5 @@ import { TaskListRow } from "@/components/task-list-row";
+@@ -24,7 +28,7 @@ import { TaskListRow } from "@/components/task-list-row";
  import { Button } from "@/components/ui/button";
  import { LoadingSpinner } from "@/components/ui/loading-spinner";
  import { useIsCompactFormFactor } from "@/constants/layout";
 -import { isNative, isWeb } from "@/constants/platform";
 +import { getIsElectron, isNative, isWeb } from "@/constants/platform";
  import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-@@ -1101,6 +1105,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+@@ -1102,6 +1106,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -122,7 +126,7 @@ index a92246454..bca56960c 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1151,6 +1169,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1152,6 +1170,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -188,10 +192,10 @@ index 4197ef42e..eac087464 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index 1b1dd467b..beb075adf 100644
+index 6224bf093..64f84c03b 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -2781,6 +2781,11 @@ export const en = {
+@@ -2785,6 +2785,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -203,11 +207,23 @@ index 1b1dd467b..beb075adf 100644
          sources: {
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
+diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
+index d007e94e6..ab53a7796 100644
+--- a/packages/app/src/i18n/resources/ko.ts
++++ b/packages/app/src/i18n/resources/ko.ts
+@@ -2772,6 +2772,7 @@ export const ko: TranslationResources = {
+           side: "사이드 패널",
+           explorer: "탐색기 사이드바",
+         },
++        messageLinks: en.settings.layout.openInSidePane.messageLinks,
+         sources: {
+           explorerFiles: {
+             label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 78c6313e0..447a07b5a 100644
+index c07395c93..7d1adeaaf 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2713,7 +2713,17 @@ export const zhCN: TranslationResources = {
+@@ -2717,7 +2717,17 @@ export const zhCN: TranslationResources = {
        addRoute: "添加路径",
        activeRoute: "当前使用",
      },
