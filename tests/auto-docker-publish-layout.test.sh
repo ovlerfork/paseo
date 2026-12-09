@@ -240,6 +240,26 @@ if ! grep -Fqx '          NODE_OPTIONS: --max-old-space-size=4096' <<<"${macos_j
   printf 'macOS desktop build must raise the observed V8 old-space ceiling\n' >&2
   exit 1
 fi
+if ! sed -n '/^  build-macos:/,/^  build-macos-dmg:/p' "${workflow_file}" | grep -Fqx '    runs-on: ubuntu-24.04'; then
+  printf 'the macOS app and its updater feed must be built without a macOS runner\n' >&2
+  exit 1
+fi
+assert_prepare_contains '      macos_dmg_needed: ${{ steps.release_status.outputs.macos_dmg_needed }}'
+dmg_condition="$(job_condition build-macos-dmg)"
+for requirement in \
+  "needs.prepare.outputs.publish_clients == 'true'" \
+  "needs.prepare.outputs.macos_dmg_needed == 'true'" \
+  "needs.prepare.outputs.publish == 'false'" \
+  "needs.build-macos.result == 'skipped'"; do
+  if [[ "${dmg_condition}" != *"${requirement}"* ]]; then
+    printf 'macOS disk image job is missing guard: %s\n' "${requirement}" >&2
+    exit 1
+  fi
+done
+if ! sed -n '/^  build-macos-dmg:/,$p' "${workflow_file}" | grep -Fq -- '--platform macos_dmg --artifacts'; then
+  printf 'macOS disk image job must publish only the disk image assets\n' >&2
+  exit 1
+fi
 
 for platform in linux windows macos; do
   job_body="$(sed -n "/^  build-${platform}:/,/^  build-[a-z]*:/p" "${workflow_file}")"

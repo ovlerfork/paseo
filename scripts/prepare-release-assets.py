@@ -35,12 +35,16 @@ REQUIRED_ASSETS = {
         f"Paseo-{version}-x64.tar.gz",
         f"{channel}-linux.yml",
     ],
+    # The zip and its updater feed are built on Linux; the disk image is made
+    # from that same signed app on macOS when a macOS runner is available.
     "macos": lambda version, channel: [
-        f"Paseo-{version}-arm64.dmg",
-        f"Paseo-{version}-arm64.dmg.blockmap",
         f"Paseo-{version}-arm64.zip",
         f"Paseo-{version}-arm64.zip.blockmap",
         f"{channel}-mac.yml",
+    ],
+    "macos_dmg": lambda version, channel: [
+        f"Paseo-{version}-arm64.dmg",
+        f"Paseo-{version}-arm64.dmg.blockmap",
     ],
 }
 METADATA_SUFFIX = {"windows": "", "linux": "-linux", "macos": "-mac"}

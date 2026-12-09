@@ -79,6 +79,7 @@ jobs:
       linux_needed: ${{ steps.release_status.outputs.linux_needed }}
       windows_needed: ${{ steps.release_status.outputs.windows_needed }}
       macos_needed: ${{ steps.release_status.outputs.macos_needed }}
+      macos_dmg_needed: ${{ steps.release_status.outputs.macos_dmg_needed }}
       draft_ready: ${{ steps.release_status.outputs.draft_ready }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       release_channel: ${{ steps.meta.outputs.release_channel }}
@@ -656,6 +657,179 @@ jobs:
   build-macos:
     needs: prepare
     if: needs.prepare.outputs.publish_clients == 'true' && (needs.prepare.outputs.macos_needed == 'true' || needs.prepare.outputs.publish == 'false')
+    # The app is packaged and signed ad hoc on Linux so macOS updates never wait
+    # for a hosted macOS runner. build-macos-dmg makes the disk image from it.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - name: Checkout patched source
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.patched_sha }}
+          path: source
+          fetch-depth: 0
+
+      - name: Download patched source for a dry run
+        if: needs.prepare.outputs.publish == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          name: patched-source
+          path: source
+
+      - name: Extract patched source for a dry run
+        if: needs.prepare.outputs.publish == 'false'
+        run: tar -xzf patched-source.tar.gz
+
+      - name: Initialize Git metadata for a dry run
+        if: needs.prepare.outputs.publish == 'false'
+        run: git init --quiet
+
+      - name: Checkout release asset policy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.patchset_sha }}
+          path: release-policy
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: source/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Add macOS arm64 runtime packages
+        run: python3 -I ../release-policy/scripts/add-macos-packages.py package-lock.json
+
+      - name: Install rcodesign
+        env:
+          RCODESIGN_VERSION: 0.29.0
+          RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/rcodesign.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RCODESIGN_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/rcodesign"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/rcodesign" --strip-components=1
+          echo "${RUNNER_TEMP}/rcodesign" >> "$GITHUB_PATH"
+
+      # Compiling the Icon Composer icon needs Xcode, so the app is packaged
+      # with the plain .icns and the compiled icon catalog is added afterwards.
+      - name: Package the macOS app
+        env:
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EP_GH_IGNORE_TIME: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: >
+          npm run build:desktop -- --publish never -c.publish.channel="${RELEASE_CHANNEL}" --mac --arm64 --dir
+          -c.mac.icon=assets/icon.icns
+
+      - name: Add the compiled macOS icon
+        run: |
+          set -euo pipefail
+          app=packages/desktop/release/mac-arm64/Paseo.app
+          icon_source=packages/desktop/assets/icon.icon
+          if [[ ! -d "${icon_source}" ]]; then
+            echo "This source has no Icon Composer icon; keeping the .icns icon."
+            exit 0
+          fi
+          source_hash="$(cd "${icon_source}" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [[ "${source_hash}" != "$(cat ../release-policy/macos/icon.icon.sha256)" ]]; then
+            echo "::warning::The app icon changed upstream. Refresh macos/Assets.car and macos/icon.icon.sha256 from a macOS build; this build ships the .icns icon only."
+            exit 0
+          fi
+          cp ../release-policy/macos/Assets.car "${app}/Contents/Resources/Assets.car"
+          python3 -I - "${app}/Contents/Info.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "rb") as stream:
+              info = plistlib.load(stream)
+          info["CFBundleIconName"] = "Icon"
+          with open(sys.argv[1], "wb") as stream:
+              plistlib.dump(info, stream)
+          PY
+
+      - name: Sign the macOS app ad hoc
+        run: bash ../release-policy/scripts/sign-macos-app.sh packages/desktop/release/mac-arm64/Paseo.app
+
+      - name: Package the signed macOS app for updates
+        working-directory: source/packages/desktop
+        env:
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EP_GH_IGNORE_TIME: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: >
+          npx --no-install electron-builder --config electron-builder.yml --publish never
+          --prepackaged release/mac-arm64/Paseo.app --mac zip --arm64
+          -c.publish.channel="${RELEASE_CHANNEL}" -c.mac.icon=assets/icon.icns
+
+      - name: Upload macOS desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: |
+            source/packages/desktop/release/*.zip
+            source/packages/desktop/release/*.zip.blockmap
+            source/packages/desktop/release/*-mac.yml
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Setup release Python
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install release asset dependency
+        if: needs.prepare.outputs.publish == 'true'
+        run: python -m pip install --disable-pip-version-check "PyYAML==6.0.2"
+
+      - name: Publish macos client assets
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          PUBLISH_MODE: ${{ needs.prepare.outputs.publish_mode }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          IMAGE_OWNER: ${{ needs.prepare.outputs.owner }}
+          CLIENTS_ONLY: ${{ needs.prepare.outputs.clients_only }}
+        run: |
+          set -euo pipefail
+          set --
+          if [[ "${CLIENTS_ONLY}" == "true" ]]; then set -- --clients-only; fi
+          python ../release-policy/scripts/prepare-release-assets.py publish \
+            --platform macos --artifacts packages/desktop/release \
+            --tag "${RELEASE_TAG}" --version "${VERSION}" \
+            --channel "${RELEASE_CHANNEL}" --mode "${PUBLISH_MODE}" \
+            --upstream-sha "${UPSTREAM_SHA}" --source-sha "${SOURCE_SHA}" \
+            --owner "${IMAGE_OWNER}" "$@"
+
+  # Best effort: a run without a macOS runner still ships the zip and updater
+  # feed, and a later run adds the disk image while it is missing.
+  build-macos-dmg:
+    needs: [prepare, build-macos]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.publish_clients == 'true' &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.prepare.outputs.macos_dmg_needed == 'true' || needs.prepare.outputs.publish == 'false')
     runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}
     permissions:
       contents: write
@@ -696,18 +870,40 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Build ad-hoc-signed macOS desktop artifacts
+      - name: Download the signed app built for a dry run
+        if: needs.prepare.outputs.publish == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: source/packages/desktop/release
+
+      - name: Download the published signed app
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern "Paseo-${VERSION}-arm64.zip" --dir packages/desktop/release
+
+      - name: Build the macOS disk image
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EP_GH_IGNORE_TIME: true
           CSC_IDENTITY_AUTO_DISCOVERY: false
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: >
-          npm run build:desktop -- --publish never -c.publish.channel="${RELEASE_CHANNEL}" --mac --arm64
-          -c.mac.identity=-
-          -c.mac.notarize=false
-          -c.mac.hardenedRuntime=false
+        run: |
+          set -euo pipefail
+          zip_file="$(find packages/desktop/release -maxdepth 1 -type f -name '*-arm64.zip' -print -quit)"
+          [[ -n "${zip_file}" ]]
+          app_dir="${RUNNER_TEMP}/macos-app"
+          rm -rf "${app_dir}"
+          ditto -x -k "${zip_file}" "${app_dir}"
+          cd packages/desktop
+          npx --no-install electron-builder --config electron-builder.yml --publish never \
+            --prepackaged "${app_dir}/Paseo.app" --mac dmg --arm64 \
+            -c.publish.channel="${RELEASE_CHANNEL}" -c.mac.identity=null -c.mac.icon=assets/icon.icns
 
       - name: Verify macOS archive app signatures
         shell: bash
@@ -839,11 +1035,11 @@ jobs:
           verify_app_signature "${dmg_installed_app}"
           smoke_test_app_startup "${dmg_installed_app}"
 
-      - name: Upload macOS desktop artifacts
+      - name: Upload macOS disk image
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: source/packages/desktop/release/*
+          name: release-macos-dmg-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: source/packages/desktop/release/*.dmg*
           if-no-files-found: error
           retention-days: 14
 
@@ -854,17 +1050,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.patchset_sha }}
           path: release-policy
 
-      - name: Setup release Python
-        if: needs.prepare.outputs.publish == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install release asset dependency
-        if: needs.prepare.outputs.publish == 'true'
-        run: python -m pip install --disable-pip-version-check "PyYAML==6.0.2"
-
-      - name: Publish macos client assets
+      - name: Publish macOS disk image
         if: needs.prepare.outputs.publish == 'true'
         shell: bash
         env:
@@ -881,8 +1067,8 @@ jobs:
           set -euo pipefail
           set --
           if [[ "${CLIENTS_ONLY}" == "true" ]]; then set -- --clients-only; fi
-          python ../release-policy/scripts/prepare-release-assets.py publish \
-            --platform macos --artifacts packages/desktop/release \
+          python3 ../release-policy/scripts/prepare-release-assets.py publish \
+            --platform macos_dmg --artifacts packages/desktop/release \
             --tag "${RELEASE_TAG}" --version "${VERSION}" \
             --channel "${RELEASE_CHANNEL}" --mode "${PUBLISH_MODE}" \
             --upstream-sha "${UPSTREAM_SHA}" --source-sha "${SOURCE_SHA}" \

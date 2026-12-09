@@ -168,12 +168,27 @@ with tempfile.TemporaryDirectory() as temporary:
         for name in macos_names[:-1]:
             (macos / name).write_bytes(name.encode())
         (macos / macos_names[-1]).write_text(
-            f"files:\n  - url: {macos_names[2]}\npath: {macos_names[2]}\nsha512: old\n"
+            f"files:\n  - url: {macos_names[0]}\npath: {macos_names[0]}\nsha512: old\n"
         )
         assets.publish(argparse.Namespace(**common, platform="macos", artifacts=macos))
         metadata = yaml.safe_load((remote / f"{channel}-mac.yml").read_text())
         assert metadata["sha512"] == metadata["files"][0]["sha512"]
-        assert metadata["sha512"] == digest(macos_names[2].encode())
+        assert metadata["sha512"] == digest(macos_names[0].encode())
+
+        # The disk image is published on its own, after the zip and its feed.
+        assets.status(argparse.Namespace(**common, output=output))
+        lines = output.read_text().splitlines()
+        assert "macos_needed=false" in lines and "macos_dmg_needed=true" in lines
+        dmg_names = assets.REQUIRED_ASSETS["macos_dmg"](version, channel)
+        for name in dmg_names:
+            (macos / name).write_bytes(name.encode())
+        feed = (remote / f"{channel}-mac.yml").read_bytes()
+        assets.publish(argparse.Namespace(**common, platform="macos_dmg", artifacts=macos))
+        assert set(dmg_names) <= {file.name for file in remote.iterdir()}
+        assert (remote / f"{channel}-mac.yml").read_bytes() == feed
+        dmg_output = root / "dmg-outputs"
+        assets.status(argparse.Namespace(**common, output=dmg_output))
+        assert "macos_dmg_needed=false" in dmg_output.read_text().splitlines()
 
         # A completed platform is not published again on a rerun.
         before = {file.name: file.read_bytes() for file in remote.iterdir()}
