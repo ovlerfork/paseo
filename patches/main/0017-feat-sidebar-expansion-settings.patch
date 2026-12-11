@@ -6,13 +6,13 @@ Subject: [PATCH] Configure sidebar expansion around task activity
 Collapse idle sidebar sections and expand running task branches by default. Preserve manual choices until activity changes, and expose persistent expansion settings from the Workspaces header and new project group context menus.
 
 diff --git a/packages/app/src/components/sidebar-workspace-list.tsx b/packages/app/src/components/sidebar-workspace-list.tsx
-index 468662b79..66799d89e 100644
+index 4afee76f7..35cb2f211 100644
 --- a/packages/app/src/components/sidebar-workspace-list.tsx
 +++ b/packages/app/src/components/sidebar-workspace-list.tsx
-@@ -2666,15 +2666,12 @@ function ProjectModeList({
+@@ -2645,15 +2645,12 @@ function ProjectModeList({
      }
-     return counts;
-   }, [projects, groupedProjects.groups, workspaceEntriesByKey]);
+     return grouped;
+   }, [projects]);
 -  const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
 -  const toggleGroup = useCallback((groupName: string) => {
 -    setCollapsedGroupNames((current) => {
@@ -162,27 +162,13 @@ index 000000000..e544a6a0b
 +  );
 +}
 diff --git a/packages/app/src/components/sidebar/sidebar-model.tsx b/packages/app/src/components/sidebar/sidebar-model.tsx
-index 40c054026..de9d51a73 100644
+index 71f7b01..814c804 100644
 --- a/packages/app/src/components/sidebar/sidebar-model.tsx
 +++ b/packages/app/src/components/sidebar/sidebar-model.tsx
-@@ -1,5 +1,12 @@
- import { useTranslation } from "react-i18next";
--import React, { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
-+import React, {
-+  createContext,
-+  useContext,
-+  useEffect,
-+  useLayoutEffect,
-+  useMemo,
-+  type ReactNode,
-+} from "react";
- import {
-   useSidebarWorkspacesList,
-   type SidebarProjectEntry,
-@@ -17,6 +24,10 @@ import {
- import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
- import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
- import { buildSidebarProjection } from "./sidebar-projection";
+@@ -30,6 +30,10 @@ import {
+   buildSidebarStructuralProjection,
+   buildSidebarWorkspaceGroups,
+ } from "./sidebar-projection";
 +import {
 +  sidebarActivity,
 +  type SidebarExpansionBranch,
@@ -190,7 +176,7 @@ index 40c054026..de9d51a73 100644
  import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
  import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
  import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
-@@ -73,6 +84,10 @@ export function SidebarModelProvider({
+@@ -181,6 +185,10 @@ export function SidebarModelProvider({
    const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
      (state) => state.collapsedWorkspaceGroupKeys,
    );
@@ -201,36 +187,35 @@ index 40c054026..de9d51a73 100644
    const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
    const workspacesCollapsed = useSidebarCollapsedSectionsStore(
      (state) => state.collapsedWorkspaces,
-@@ -169,11 +184,13 @@ export function SidebarModelProvider({
-       pinnedCollapsed,
-       workspacesCollapsed,
-       collapsedProjectKeys,
-+      collapsedProjectGroupNames,
-       collapsedWorkspaceGroupKeys,
-       t,
-     }),
+@@ -312,10 +320,12 @@ export function SidebarModelProvider({
+         pinnedCollapsed,
+         workspacesCollapsed,
+         collapsedProjectKeys,
++        collapsedProjectGroupNames,
+         collapsedWorkspaceGroupKeys,
+       }),
      [
        collapsedProjectKeys,
 +      collapsedProjectGroupNames,
        collapsedWorkspaceGroupKeys,
        groupMode,
-       workspaceSort,
-@@ -189,6 +206,44 @@ export function SidebarModelProvider({
+       pinnedCollapsed,
+@@ -324,6 +334,44 @@ export function SidebarModelProvider({
+       workspacesCollapsed,
      ],
    );
-   const projection = useMemo(() => buildSidebarProjection(projectionInput), [projectionInput]);
 +  const expansionBranches = useMemo(() => {
++    if (active === false) return [];
 +    const activityFor = (keys: Iterable<string>) =>
 +      sidebarActivity([...keys].map((key) => filteredWorkspaceEntriesByKey.get(key)?.statusBucket));
-+    const branches: SidebarExpansionBranch[] = projection.pinnedGroups.unpinnedProjects.map(
-+      (project) => ({
++    const branches: SidebarExpansionBranch[] =
++      structuralProjection.pinnedGroups.unpinnedProjects.map((project) => ({
 +        kind: "project",
 +        key: project.viewKey,
 +        activity: activityFor(project.workspaces.map((workspace) => workspace.workspaceKey)),
-+      }),
-+    );
++      }));
 +    const groups = new Map<string, string[]>();
-+    for (const project of projection.pinnedGroups.unpinnedProjects) {
++    for (const project of structuralProjection.pinnedGroups.unpinnedProjects) {
 +      if (!project.groupName) continue;
 +      const keys = groups.get(project.groupName) ?? [];
 +      keys.push(...project.workspaces.map((workspace) => workspace.workspaceKey));
@@ -238,7 +223,7 @@ index 40c054026..de9d51a73 100644
 +    }
 +    for (const [key, keys] of groups)
 +      branches.push({ kind: "projectGroup", key, activity: activityFor(keys) });
-+    for (const group of projection.workspaceGroups)
++    for (const group of workspaceGroups)
 +      branches.push({
 +        kind: "workspaceGroup",
 +        key: group.key,
@@ -248,23 +233,23 @@ index 40c054026..de9d51a73 100644
 +      kind: "pinned",
 +      key: "pinned",
 +      activity: activityFor(
-+        projection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
++        structuralProjection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
 +      ),
 +    });
 +    return branches;
-+  }, [projection.pinnedGroups, projection.workspaceGroups, filteredWorkspaceEntriesByKey]);
++  }, [active, structuralProjection.pinnedGroups, workspaceGroups, filteredWorkspaceEntriesByKey]);
 +  useLayoutEffect(() => {
 +    if (active === false) return;
 +    synchronizeExpansion(expansionBranches);
 +  }, [active, expansionBranches, synchronizeExpansion]);
-   const value = useMemo(
-     () => ({
-       ...list,
+   const entriesStoreRef = useRef<SidebarEntriesStoreController | null>(null);
+   if (!entriesStoreRef.current) {
+     entriesStoreRef.current = new SidebarEntriesStoreController(filteredWorkspaceEntriesByKey);
 diff --git a/packages/app/src/components/sidebar/sidebar-projection.test.ts b/packages/app/src/components/sidebar/sidebar-projection.test.ts
-index 608a355e2..942452f94 100644
+index 2c09b1b88..5fbcaab2f 100644
 --- a/packages/app/src/components/sidebar/sidebar-projection.test.ts
 +++ b/packages/app/src/components/sidebar/sidebar-projection.test.ts
-@@ -166,6 +166,18 @@ describe("buildSidebarProjection", () => {
+@@ -172,6 +172,18 @@ describe("buildSidebarProjection", () => {
      ]);
    });
  
@@ -284,10 +269,10 @@ index 608a355e2..942452f94 100644
      const projection = buildSidebarProjection(projectionInput({ groupMode: "status" }));
  
 diff --git a/packages/app/src/components/sidebar/sidebar-projection.ts b/packages/app/src/components/sidebar/sidebar-projection.ts
-index 8327e1866..3e4058db2 100644
+index 1e3ad5c..6145068 100644
 --- a/packages/app/src/components/sidebar/sidebar-projection.ts
 +++ b/packages/app/src/components/sidebar/sidebar-projection.ts
-@@ -54,6 +54,7 @@ export interface SidebarProjectionInput {
+@@ -60,6 +60,7 @@ export interface SidebarProjectionInput {
    /** The Workspaces section is folded to its header, so none of its rows are reachable. */
    workspacesCollapsed: boolean;
    collapsedProjectKeys: ReadonlySet<string>;
@@ -295,7 +280,31 @@ index 8327e1866..3e4058db2 100644
    collapsedWorkspaceGroupKeys: ReadonlySet<string>;
    t: TFunction;
  }
-@@ -98,7 +99,11 @@ function workspaceSections(
+@@ -108,6 +109,7 @@ export function buildSidebarShortcutModel(input: {
+   pinnedCollapsed: boolean;
+   workspacesCollapsed: boolean;
+   collapsedProjectKeys: ReadonlySet<string>;
++  collapsedProjectGroupNames?: ReadonlySet<string>;
+   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+ }): SidebarShortcutModel {
+   const sections: SidebarShortcutSection[] = [];
+@@ -135,6 +137,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
+     pinnedCollapsed: input.pinnedCollapsed,
+     workspacesCollapsed: input.workspacesCollapsed,
+     collapsedProjectKeys: input.collapsedProjectKeys,
++    collapsedProjectGroupNames: input.collapsedProjectGroupNames,
+     collapsedWorkspaceGroupKeys: input.collapsedWorkspaceGroupKeys,
+   });
+ 
+@@ -150,6 +153,7 @@ function workspaceSections(
+   input: {
+     groupMode: SidebarGroupMode;
+     collapsedProjectKeys: ReadonlySet<string>;
++    collapsedProjectGroupNames?: ReadonlySet<string>;
+     collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+   },
+   pinnedGroups: PinnedSidebarGroups,
+@@ -158,7 +162,11 @@ function workspaceSections(
    if (input.groupMode === "project") {
      return pinnedGroups.unpinnedProjects.map((project) => ({
        workspaces: project.workspaces,
@@ -309,7 +318,7 @@ index 8327e1866..3e4058db2 100644
    }
    return workspaceGroups.map((group) => ({
 diff --git a/packages/app/src/components/sidebar/workspaces-section-header.tsx b/packages/app/src/components/sidebar/workspaces-section-header.tsx
-index 388e56169..fd4895d66 100644
+index 9248468..233e043 100644
 --- a/packages/app/src/components/sidebar/workspaces-section-header.tsx
 +++ b/packages/app/src/components/sidebar/workspaces-section-header.tsx
 @@ -1,5 +1,6 @@
@@ -323,18 +332,18 @@ index 388e56169..fd4895d66 100644
 @@ -7,7 +8,10 @@ import {
    SidebarDisplayPreferencesMenu,
  } from "@/components/sidebar/display-preferences/menu";
- import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
+ import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 +import { SidebarExpansionMenuContent } from "@/components/sidebar/sidebar-expansion-menu";
  import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 +import { isNative as platformIsNative } from "@/constants/platform";
 +import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
  import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+ import { useIsCompactFormFactor } from "@/constants/layout";
  import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
- import type { Theme } from "@/styles/theme";
-@@ -27,13 +31,14 @@ export function WorkspacesSectionHeader({
-   ruled: boolean;
+@@ -32,53 +36,67 @@ export function WorkspacesSectionHeader({
    onCreateProjectGroup?: () => void;
  }) {
+   const isCompact = useIsCompactFormFactor();
 +  const { t } = useTranslation();
    const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
    const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
@@ -343,12 +352,16 @@ index 388e56169..fd4895d66 100644
        onCreateProjectGroup ? (
          <>
 -          <NewProjectGroupAction onPress={onCreateProjectGroup} />
+-          {displayMenuAction}
 +          <CreateProjectGroupButton onPress={onCreateProjectGroup} />
-           {displayMenuAction}
++          {isCompact ? null : displayMenuAction}
          </>
-       ) : (
-@@ -42,36 +47,49 @@ export function WorkspacesSectionHeader({
-     [onCreateProjectGroup],
+-      ) : (
++      ) : isCompact ? null : (
+         displayMenuAction
+       ),
+-    [onCreateProjectGroup],
++    [isCompact, onCreateProjectGroup],
    );
    return (
 -    <SidebarSectionHeader
@@ -356,8 +369,10 @@ index 388e56169..fd4895d66 100644
 -      collapsed={collapsed}
 -      onToggle={toggle}
 -      ruled={ruled}
+-      showRule={false}
+-      peek={peek}
 -      testID="sidebar-workspaces-section-header"
--      actions={actions}
+-      actions={isCompact ? undefined : actions}
 -    />
 +    <ContextMenu>
 +      <ContextMenuTrigger
@@ -371,6 +386,8 @@ index 388e56169..fd4895d66 100644
 +          onToggle={toggle}
 +          ruled={ruled}
 +          testID="sidebar-workspaces-section-header"
++          showRule={false}
++          peek={peek}
 +          actions={actions}
 +        />
 +      </ContextMenuTrigger>
@@ -459,22 +476,22 @@ index 9f7278943..ad8c82856 100644
      container?.remove();
      container = null;
 diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
-index 8a6fe0449..912edf7d1 100644
+index 1d25757e5..c5ce31bbb 100644
 --- a/packages/app/src/i18n/resources/ar.ts
 +++ b/packages/app/src/i18n/resources/ar.ts
-@@ -1364,6 +1364,7 @@ export const ar: TranslationResources = {
+@@ -1382,6 +1382,7 @@ export const ar: TranslationResources = {
          all: "كل المشاريع",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "لا توجد مساحات عمل مطابقة",
-       description: "غيّر عوامل تصفية الشريط الجانبي أو امسحها لعرض مساحات العمل.",
+       clear: "مسح عوامل التصفية",
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index cfdb70793..a6a0a2410 100644
+index e2cc02f2f..d648415a7 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -1375,6 +1375,18 @@ export const en = {
+@@ -1389,6 +1389,18 @@ export const en = {
          all: "All projects",
        },
      },
@@ -492,84 +509,84 @@ index cfdb70793..a6a0a2410 100644
 +    },
      filterEmpty: {
        title: "No workspaces match",
-       description: "Change or clear the sidebar filters to see workspaces.",
+       clear: "Clear filters",
 diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
-index 5e41c8160..030a72872 100644
+index 8aa683512..ba35c2d74 100644
 --- a/packages/app/src/i18n/resources/es.ts
 +++ b/packages/app/src/i18n/resources/es.ts
-@@ -1400,6 +1400,7 @@ export const es: TranslationResources = {
+@@ -1414,6 +1414,7 @@ export const es: TranslationResources = {
          all: "Todos los proyectos",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "Ningún espacio de trabajo coincide",
-       description: "Cambia o borra los filtros de la barra lateral para ver espacios de trabajo.",
+       clear: "Borrar filtros",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 5590e0b61..526c65faa 100644
+index 50a304347..7878f3fb5 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -1393,6 +1393,7 @@ export const fr: TranslationResources = {
+@@ -1407,6 +1407,7 @@ export const fr: TranslationResources = {
          all: "Tous les projets",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "Aucun espace de travail ne correspond",
-       description:
+       clear: "Effacer les filtres",
 diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
-index 1134cf9b1..bcad14f0c 100644
+index 3bd772d41..560e6560b 100644
 --- a/packages/app/src/i18n/resources/ja.ts
 +++ b/packages/app/src/i18n/resources/ja.ts
-@@ -1377,6 +1377,7 @@ export const ja: TranslationResources = {
+@@ -1391,6 +1391,7 @@ export const ja: TranslationResources = {
          all: "すべてのプロジェクト",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "一致するワークスペースがありません",
-       description:
+       clear: "フィルターをクリア",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 98a6cc3cf..d0bf97fff 100644
+index eec728e8d..147686d27 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -1371,6 +1371,7 @@ export const ko: TranslationResources = {
+@@ -1385,6 +1385,7 @@ export const ko: TranslationResources = {
          all: "모든 프로젝트",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "일치하는 워크스페이스가 없습니다",
-       description: "워크스페이스를 보려면 사이드바 필터를 변경하거나 지우세요.",
+       clear: "필터 지우기",
 diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
-index bd25302da..52598327f 100644
+index 1c28243fd..23289e0e9 100644
 --- a/packages/app/src/i18n/resources/pt-BR.ts
 +++ b/packages/app/src/i18n/resources/pt-BR.ts
-@@ -1390,6 +1390,7 @@ export const ptBR: TranslationResources = {
+@@ -1404,6 +1404,7 @@ export const ptBR: TranslationResources = {
          all: "Todos os projetos",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "Nenhum espaço de trabalho corresponde",
-       description: "Altere ou limpe os filtros da barra lateral para ver espaços de trabalho.",
+       clear: "Limpar filtros",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index bdfd55381..086c87bb3 100644
+index 7494c5054..15b58f60f 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -1381,6 +1381,7 @@ export const ru: TranslationResources = {
+@@ -1397,6 +1397,7 @@ export const ru: TranslationResources = {
          all: "Все проекты",
        },
      },
 +    expansion: en.sidebar.expansion,
      filterEmpty: {
        title: "Нет подходящих рабочих пространств",
-       description:
+       clear: "Очистить фильтры",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index d40def6d4..883bf647b 100644
+index 79fc73d78..0ed619180 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -1356,6 +1356,18 @@ export const zhCN: TranslationResources = {
+@@ -1370,6 +1370,18 @@ export const zhCN: TranslationResources = {
          all: "所有项目",
        },
      },
@@ -587,12 +604,12 @@ index d40def6d4..883bf647b 100644
 +    },
      filterEmpty: {
        title: "没有匹配的工作区",
-       description: "更改或清除侧边栏筛选以查看工作区。",
+       clear: "清除筛选",
 diff --git a/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts b/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
-index ee9a5bbe8..bf73a82b1 100644
+index 7f104b1e3..db9f33e5e 100644
 --- a/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
 +++ b/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
-@@ -1,54 +1,163 @@
+@@ -1,25 +1,36 @@
  import AsyncStorage from "@react-native-async-storage/async-storage";
  import { create } from "zustand";
  import { persist } from "zustand/middleware";
@@ -607,6 +624,7 @@ index ee9a5bbe8..bf73a82b1 100644
 -  setProjectCollapsed,
 -  toggleArchivedExpanded,
 -  togglePinnedCollapsed,
+-  togglePluginsCollapsed,
 -  toggleWorkspacesCollapsed,
 -  toggleProjectCollapsed,
 -  toggleWorkspaceGroupCollapsed,
@@ -629,6 +647,7 @@ index ee9a5bbe8..bf73a82b1 100644
 +  collapsedWorkspaceGroupKeys: Set<string>;
 +  collapsedPinned: boolean;
 +  collapsedWorkspaces: boolean;
++  collapsedPlugins: boolean;
 +  /** The Archived group starts closed, so what is remembered is that it was opened. */
 +  expandedArchived: boolean;
 +  synchronize: (branches: SidebarExpansionBranch[]) => void;
@@ -640,13 +659,15 @@ index ee9a5bbe8..bf73a82b1 100644
    toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
    togglePinnedCollapsed: () => void;
    toggleWorkspacesCollapsed: () => void;
+@@ -27,32 +38,134 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
    toggleArchivedExpanded: () => void;
  }
  
-+// The Workspaces and Archived sections are remembered as they were left; they hold no activity.
++// Workspaces, Plugins and Archived remember their last state separately from activity.
 +const PersistedSidebarSectionsSchema = z.strictObject({
 +  settings: SidebarExpansionSettingsSchema,
 +  collapsedWorkspaces: z.boolean().optional(),
++  collapsedPlugins: z.boolean().optional(),
 +  expandedArchived: z.boolean().optional(),
 +});
 +
@@ -695,6 +716,7 @@ index ee9a5bbe8..bf73a82b1 100644
 -      collapsedWorkspaceGroupKeys: new Set(),
 -      collapsedPinned: false,
 -      collapsedWorkspaces: false,
+-      collapsedPlugins: false,
 -      expandedArchived: false,
 -      toggleProjectCollapsed: (projectKey) =>
 -        set((state) => toggleProjectCollapsed(state, projectKey)),
@@ -704,6 +726,7 @@ index ee9a5bbe8..bf73a82b1 100644
 -        set((state) => toggleWorkspaceGroupCollapsed(state, workspaceGroupKey)),
 -      togglePinnedCollapsed: () => set((state) => togglePinnedCollapsed(state)),
 -      toggleWorkspacesCollapsed: () => set((state) => toggleWorkspacesCollapsed(state)),
+-      togglePluginsCollapsed: () => set((state) => togglePluginsCollapsed(state)),
 -      toggleArchivedExpanded: () => set((state) => toggleArchivedExpanded(state)),
 -    }),
 +  persist(
@@ -728,6 +751,7 @@ index ee9a5bbe8..bf73a82b1 100644
 +      return {
 +        settings: DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
 +        collapsedWorkspaces: false,
++        collapsedPlugins: false,
 +        expandedArchived: false,
 +        ...collapseState([], new Map()),
 +        synchronize: (branches) =>
@@ -756,6 +780,8 @@ index ee9a5bbe8..bf73a82b1 100644
 +        togglePinnedCollapsed: () => setManual("pinned", "pinned"),
 +        toggleWorkspacesCollapsed: () =>
 +          set((state) => ({ collapsedWorkspaces: !state.collapsedWorkspaces })),
++        togglePluginsCollapsed: () =>
++          set((state) => ({ collapsedPlugins: !state.collapsedPlugins })),
 +        toggleArchivedExpanded: () =>
 +          set((state) => ({ expandedArchived: !state.expandedArchived })),
 +      };
@@ -771,6 +797,7 @@ index ee9a5bbe8..bf73a82b1 100644
 +      partialize: (state) => ({
 +        settings: state.settings,
 +        collapsedWorkspaces: state.collapsedWorkspaces,
++        collapsedPlugins: state.collapsedPlugins,
 +        expandedArchived: state.expandedArchived,
 +      }),
 +      merge: (persisted, current) => {
@@ -780,6 +807,7 @@ index ee9a5bbe8..bf73a82b1 100644
 +          ...current,
 +          settings: result.data.settings,
 +          collapsedWorkspaces: result.data.collapsedWorkspaces ?? current.collapsedWorkspaces,
++          collapsedPlugins: result.data.collapsedPlugins ?? current.collapsedPlugins,
 +          expandedArchived: result.data.expandedArchived ?? current.expandedArchived,
 +          ...collapseState(
 +            current.branches,
@@ -791,10 +819,10 @@ index ee9a5bbe8..bf73a82b1 100644
    ),
  );
 diff --git a/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts b/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
-index ff6338f28..ba5a94727 100644
+index 63f8bf608..45ba96af4 100644
 --- a/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
 +++ b/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
-@@ -1,145 +1,140 @@
+@@ -1,148 +1,144 @@
 -import { describe, expect, it } from "vitest";
 -import type { StateStorage } from "zustand/middleware";
 -import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
@@ -820,6 +848,7 @@ index ff6338f28..ba5a94727 100644
 -    collapsedWorkspaceGroupKeys: new Set(),
 -    collapsedPinned: false,
 -    collapsedWorkspaces: false,
+-    collapsedPlugins: false,
 -    expandedArchived: false,
 -  };
 -}
@@ -843,6 +872,7 @@ index ff6338f28..ba5a94727 100644
 -      collapsedWorkspaceGroupKeys: new Set(["running"]),
 -      collapsedPinned: true,
 -      collapsedWorkspaces: true,
+-      collapsedPlugins: false,
 -      expandedArchived: true,
 -    };
 -
@@ -851,6 +881,7 @@ index ff6338f28..ba5a94727 100644
 -      collapsedWorkspaceGroupKeys: ["running"],
 -      collapsedPinned: true,
 -      collapsedWorkspaces: true,
+-      collapsedPlugins: false,
 -      expandedArchived: true,
 -    });
 -  });
@@ -1028,12 +1059,14 @@ index ff6338f28..ba5a94727 100644
 -    const restored = await restore({
 -      collapsedProjectKeys: ["project-a"],
 -      collapsedPinned: true,
-+  it("remembers the Workspaces and Archived sections as they were left", async () => {
++  it("remembers the Workspaces, Plugins and Archived sections as they were left", async () => {
 +    store.getState().toggleWorkspacesCollapsed();
++    store.getState().togglePluginsCollapsed();
 +    store.getState().toggleArchivedExpanded();
 +    const saved = vi.mocked(AsyncStorage.setItem).mock.lastCall?.[1];
 +    expect(JSON.parse(saved ?? "null")?.state).toMatchObject({
        collapsedWorkspaces: true,
++      collapsedPlugins: true,
        expandedArchived: true,
 -      collapsedSectionFromANewerBuild: true,
      });
@@ -1052,6 +1085,7 @@ index ff6338f28..ba5a94727 100644
 +        state: {
 +          settings: DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
 +          collapsedWorkspaces: false,
++          collapsedPlugins: false,
 +          expandedArchived: false,
 +        },
 +        version: 0,
@@ -1059,14 +1093,15 @@ index ff6338f28..ba5a94727 100644
 +    );
 +    await store.persist.rehydrate();
 +    expect(store.getState().collapsedWorkspaces).toBe(false);
++    expect(store.getState().collapsedPlugins).toBe(false);
 +    expect(store.getState().expandedArchived).toBe(false);
    });
  });
 diff --git a/packages/app/src/stores/sidebar-collapsed-sections-store/state.ts b/packages/app/src/stores/sidebar-collapsed-sections-store/state.ts
-index e35baee3a..1978cfc75 100644
+index 482940413..1978cfc75 100644
 --- a/packages/app/src/stores/sidebar-collapsed-sections-store/state.ts
 +++ b/packages/app/src/stores/sidebar-collapsed-sections-store/state.ts
-@@ -1,154 +1,66 @@
+@@ -1,167 +1,66 @@
  import { z } from "zod";
  
 -export interface CollapsedProjectsState {
@@ -1074,6 +1109,8 @@ index e35baee3a..1978cfc75 100644
 -  collapsedWorkspaceGroupKeys: Set<string>;
 -  collapsedPinned: boolean;
 -  collapsedWorkspaces: boolean;
+-  /** The phone sidebar's Plugins group. */
+-  collapsedPlugins: boolean;
 -  /** The Archived group starts closed, so what is remembered is that it was opened. */
 -  expandedArchived: boolean;
 -}
@@ -1084,6 +1121,7 @@ index e35baee3a..1978cfc75 100644
 -  collapsedStatusGroupKeys?: string[];
 -  collapsedPinned?: boolean;
 -  collapsedWorkspaces?: boolean;
+-  collapsedPlugins?: boolean;
 -  expandedArchived?: boolean;
 -}
 -
@@ -1096,6 +1134,7 @@ index e35baee3a..1978cfc75 100644
 -  collapsedStatusGroupKeys: z.array(z.string()).optional(),
 -  collapsedPinned: z.boolean().optional(),
 -  collapsedWorkspaces: z.boolean().optional(),
+-  collapsedPlugins: z.boolean().optional(),
 -  expandedArchived: z.boolean().optional(),
 +export const SidebarExpansionSettingsSchema = z.strictObject({
 +  idle: z.enum(["collapsed", "expanded"]),
@@ -1117,16 +1156,20 @@ index e35baee3a..1978cfc75 100644
 -
 -export function toggleWorkspacesCollapsed(state: CollapsedProjectsState): CollapsedProjectsState {
 -  return { ...state, collapsedWorkspaces: !state.collapsedWorkspaces };
--}
--
--export function toggleArchivedExpanded(state: CollapsedProjectsState): CollapsedProjectsState {
--  return { ...state, expandedArchived: !state.expandedArchived };
 +export interface SidebarExpansionBranch {
 +  kind: "project" | "projectGroup" | "workspaceGroup" | "pinned";
 +  key: string;
 +  activity: number;
  }
  
+-export function togglePluginsCollapsed(state: CollapsedProjectsState): CollapsedProjectsState {
+-  return { ...state, collapsedPlugins: !state.collapsedPlugins };
+-}
+-
+-export function toggleArchivedExpanded(state: CollapsedProjectsState): CollapsedProjectsState {
+-  return { ...state, expandedArchived: !state.expandedArchived };
+-}
+-
 -export function toggleProjectCollapsed(
 -  state: CollapsedProjectsState,
 -  projectKey: string,
@@ -1174,17 +1217,14 @@ index e35baee3a..1978cfc75 100644
 -    next.delete(projectKey);
 -  }
 -  return { ...state, collapsedProjectKeys: next };
-+export interface SidebarExpansionBranchState {
-+  activity: number;
-+  collapsed: boolean;
-+  manual: boolean;
- }
- 
+-}
+-
 -export function serializeCollapsedProjects(state: CollapsedProjectsState): {
 -  collapsedProjectKeys: string[];
 -  collapsedWorkspaceGroupKeys: string[];
 -  collapsedPinned: boolean;
 -  collapsedWorkspaces: boolean;
+-  collapsedPlugins: boolean;
 -  expandedArchived: boolean;
 -} {
 -  return {
@@ -1192,6 +1232,7 @@ index e35baee3a..1978cfc75 100644
 -    collapsedWorkspaceGroupKeys: Array.from(state.collapsedWorkspaceGroupKeys),
 -    collapsedPinned: state.collapsedPinned,
 -    collapsedWorkspaces: state.collapsedWorkspaces,
+-    collapsedPlugins: state.collapsedPlugins,
 -    expandedArchived: state.expandedArchived,
 -  };
 -}
@@ -1215,12 +1256,14 @@ index e35baee3a..1978cfc75 100644
 -  );
 -  const restoredPinned = persisted.collapsedPinned ?? current.collapsedPinned;
 -  const restoredWorkspaces = persisted.collapsedWorkspaces ?? current.collapsedWorkspaces;
+-  const restoredPlugins = persisted.collapsedPlugins ?? current.collapsedPlugins;
 -  const restoredArchived = persisted.expandedArchived ?? current.expandedArchived;
 -  if (
 -    areSetsEqual(current.collapsedProjectKeys, restoredProjects) &&
 -    areSetsEqual(current.collapsedWorkspaceGroupKeys, restoredWorkspaceGroups) &&
 -    current.collapsedPinned === restoredPinned &&
 -    current.collapsedWorkspaces === restoredWorkspaces &&
+-    current.collapsedPlugins === restoredPlugins &&
 -    current.expandedArchived === restoredArchived
 -  ) {
 -    return current;
@@ -1231,10 +1274,15 @@ index e35baee3a..1978cfc75 100644
 -    collapsedWorkspaceGroupKeys: restoredWorkspaceGroups,
 -    collapsedPinned: restoredPinned,
 -    collapsedWorkspaces: restoredWorkspaces,
+-    collapsedPlugins: restoredPlugins,
 -    expandedArchived: restoredArchived,
 -  };
--}
--
++export interface SidebarExpansionBranchState {
++  activity: number;
++  collapsed: boolean;
++  manual: boolean;
+ }
+ 
 -function deserializeCollapsedKeys(value: string[]): Set<string> {
 -  return new Set(value);
 -}

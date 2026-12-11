@@ -254,10 +254,10 @@ index 000000000..110aa8216
 +  hidden.unmount();
 +});
 diff --git a/packages/app/src/components/sidebar/sidebar-model.tsx b/packages/app/src/components/sidebar/sidebar-model.tsx
-index de9d51a73..0debeaef5 100644
+index 814c804..ba075ef 100644
 --- a/packages/app/src/components/sidebar/sidebar-model.tsx
 +++ b/packages/app/src/components/sidebar/sidebar-model.tsx
-@@ -28,6 +28,9 @@ import {
+@@ -34,6 +34,9 @@ import {
    sidebarActivity,
    type SidebarExpansionBranch,
  } from "@/stores/sidebar-collapsed-sections-store/state";
@@ -267,7 +267,7 @@ index de9d51a73..0debeaef5 100644
  import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
  import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
  import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
-@@ -72,6 +75,16 @@ export function SidebarModelProvider({
+@@ -173,6 +176,16 @@ export function SidebarModelProvider({
    const modelActive = active !== false || keyboardNavigationActive;
    const list = useSidebarWorkspacesList({ enabled: modelActive });
    const showBackground = useSidebarViewStore((state) => state.showBackground);
@@ -284,7 +284,7 @@ index de9d51a73..0debeaef5 100644
    const groupMode = useSidebarViewStore((state) => state.groupMode);
    const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
    const labelFilter = useSidebarViewStore((state) => state.labelFilter);
-@@ -88,6 +101,7 @@ export function SidebarModelProvider({
+@@ -189,6 +202,7 @@ export function SidebarModelProvider({
      (state) => state.collapsedProjectGroupNames,
    );
    const synchronizeExpansion = useSidebarCollapsedSectionsStore((state) => state.synchronize);
@@ -292,21 +292,21 @@ index de9d51a73..0debeaef5 100644
    const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
    const workspacesCollapsed = useSidebarCollapsedSectionsStore(
      (state) => state.collapsedWorkspaces,
-@@ -209,10 +223,13 @@ export function SidebarModelProvider({
-   const expansionBranches = useMemo(() => {
+@@ -338,10 +352,13 @@ export function SidebarModelProvider({
+     if (active === false) return [];
      const activityFor = (keys: Iterable<string>) =>
        sidebarActivity([...keys].map((key) => filteredWorkspaceEntriesByKey.get(key)?.statusBucket));
 +    const containsSelection = (keys: Iterable<string>) =>
 +      selectedWorkspaceKey !== null && [...keys].includes(selectedWorkspaceKey);
-     const branches: SidebarExpansionBranch[] = projection.pinnedGroups.unpinnedProjects.map(
-       (project) => ({
+     const branches: SidebarExpansionBranch[] =
+       structuralProjection.pinnedGroups.unpinnedProjects.map((project) => ({
          kind: "project",
          key: project.viewKey,
 +        focused: containsSelection(project.workspaces.map((workspace) => workspace.workspaceKey)),
          activity: activityFor(project.workspaces.map((workspace) => workspace.workspaceKey)),
-       }),
-     );
-@@ -224,26 +241,43 @@ export function SidebarModelProvider({
+       }));
+     const groups = new Map<string, string[]>();
+@@ -352,26 +369,44 @@ export function SidebarModelProvider({
        groups.set(project.groupName, keys);
      }
      for (const [key, keys] of groups)
@@ -317,7 +317,7 @@ index de9d51a73..0debeaef5 100644
 +        activity: activityFor(keys),
 +        focused: containsSelection(keys),
 +      });
-     for (const group of projection.workspaceGroups)
+     for (const group of workspaceGroups)
        branches.push({
          kind: "workspaceGroup",
          key: group.key,
@@ -328,17 +328,18 @@ index de9d51a73..0debeaef5 100644
        kind: "pinned",
        key: "pinned",
 +      focused: containsSelection(
-+        projection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
++        structuralProjection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
 +      ),
        activity: activityFor(
-         projection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
+         structuralProjection.pinnedGroups.pinnedChats.map((workspace) => workspace.workspaceKey),
        ),
      });
      return branches;
--  }, [projection.pinnedGroups, projection.workspaceGroups, filteredWorkspaceEntriesByKey]);
+-  }, [active, structuralProjection.pinnedGroups, workspaceGroups, filteredWorkspaceEntriesByKey]);
 +  }, [
-+    projection.pinnedGroups,
-+    projection.workspaceGroups,
++    active,
++    structuralProjection.pinnedGroups,
++    workspaceGroups,
 +    filteredWorkspaceEntriesByKey,
 +    selectedWorkspaceKey,
 +  ]);
@@ -352,11 +353,11 @@ index de9d51a73..0debeaef5 100644
 +    }
 +    synchronizeExpansion(expansionBranches, focusKey);
 +  }, [active, expansionBranches, focusKey, observeFocus, synchronizeExpansion]);
-   const value = useMemo(
-     () => ({
-       ...list,
+   const entriesStoreRef = useRef<SidebarEntriesStoreController | null>(null);
+   if (!entriesStoreRef.current) {
+     entriesStoreRef.current = new SidebarEntriesStoreController(filteredWorkspaceEntriesByKey);
 diff --git a/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts b/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
-index bf73a82b1..f9ea6b965 100644
+index db9f33e5e..33fa8d93a 100644
 --- a/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
 +++ b/packages/app/src/stores/sidebar-collapsed-sections-store/index.ts
 @@ -16,6 +16,8 @@ import {
@@ -368,8 +369,8 @@ index bf73a82b1..f9ea6b965 100644
    branchStates: Map<string, SidebarExpansionBranchState>;
    collapsedProjectKeys: Set<string>;
    collapsedProjectGroupNames: Set<string>;
-@@ -24,7 +26,8 @@ interface SidebarCollapsedSectionsState {
-   collapsedWorkspaces: boolean;
+@@ -25,7 +27,8 @@ interface SidebarCollapsedSectionsState {
+   collapsedPlugins: boolean;
    /** The Archived group starts closed, so what is remembered is that it was opened. */
    expandedArchived: boolean;
 -  synchronize: (branches: SidebarExpansionBranch[]) => void;
@@ -378,7 +379,7 @@ index bf73a82b1..f9ea6b965 100644
    setSettings: (settings: SidebarExpansionSettings) => void;
    resetSettings: () => void;
    toggleProjectCollapsed: (projectKey: string) => void;
-@@ -98,18 +101,58 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
+@@ -101,19 +104,59 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
            settings,
            ...collapseState(
              state.branches,
@@ -395,6 +396,7 @@ index bf73a82b1..f9ea6b965 100644
 +        focusDeparted: false,
          settings: DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
          collapsedWorkspaces: false,
+         collapsedPlugins: false,
          expandedArchived: false,
          ...collapseState([], new Map()),
 -        synchronize: (branches) =>
@@ -440,7 +442,7 @@ index bf73a82b1..f9ea6b965 100644
                next.size === state.branchStates.size &&
                [...next].every(([id, value]) => {
                  const current = state.branchStates.get(id);
-@@ -121,8 +164,12 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
+@@ -125,8 +168,12 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
                })
              )
                return state;
@@ -454,7 +456,7 @@ index bf73a82b1..f9ea6b965 100644
          setSettings,
          resetSettings: () => setSettings(DEFAULT_SIDEBAR_EXPANSION_SETTINGS),
          toggleProjectCollapsed: (key) => setManual("project", key),
-@@ -154,7 +201,11 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
+@@ -162,7 +209,11 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
            expandedArchived: result.data.expandedArchived ?? current.expandedArchived,
            ...collapseState(
              current.branches,
@@ -468,10 +470,10 @@ index bf73a82b1..f9ea6b965 100644
          };
        },
 diff --git a/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts b/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
-index ba5a94727..bb0fc31e7 100644
+index 45ba96af4..f7550b456 100644
 --- a/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
 +++ b/packages/app/src/stores/sidebar-collapsed-sections-store/state.test.ts
-@@ -138,3 +138,43 @@ describe("sidebar expansion", () => {
+@@ -142,3 +142,43 @@ describe("sidebar expansion", () => {
      expect(store.getState().expandedArchived).toBe(false);
    });
  });

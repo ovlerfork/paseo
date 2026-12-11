@@ -1,43 +1,46 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
-Date: Thu, 1 Oct 2026 19:19:30 +0000
+From: Patch <patch@example.com>
+Date: Fri, 11 Dec 2026 22:24:50 +0000
 Subject: [PATCH] Show workspace status counts in sidebar project folders
 
 
 diff --git a/packages/app/src/components/sidebar-workspace-list.tsx b/packages/app/src/components/sidebar-workspace-list.tsx
-index 25cb166f0..468662b79 100644
+index 933529a4b..4afee76f7 100644
 --- a/packages/app/src/components/sidebar-workspace-list.tsx
 +++ b/packages/app/src/components/sidebar-workspace-list.tsx
-@@ -183,6 +183,10 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
- import ChevronRight from "lucide-react-native/icons/chevron-right";
- import Pencil from "lucide-react-native/icons/pencil";
- import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
-+import {
-+  countProjectGroupWorkspaces,
-+  type ProjectGroupCounts,
-+} from "@/utils/sidebar-project-group-counts";
- import { useSidebarModel } from "@/components/sidebar/sidebar-model";
- import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
- import { bySizing } from "@/components/ui/control-geometry";
-@@ -274,7 +278,7 @@ interface SidebarWorkspaceListProps {
+@@ -1,3 +1,4 @@
++import { countProjectGroupWorkspaces } from "@/utils/sidebar-project-group-counts";
+ import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
+ import {
+   SIDEBAR_CONTENT_END_INSET,
+@@ -271,7 +272,8 @@ interface SidebarWorkspaceListProps {
  
  interface ProjectGroupHeaderProps {
    groupName: string;
 -  projectCount: number;
-+  counts: ProjectGroupCounts;
++  projects: SidebarProjectEntry[];
++  entriesStore: SidebarEntriesStore;
    collapsed: boolean;
    onToggle: (groupName: string) => void;
    onEdit: (groupName: string) => void;
-@@ -282,7 +286,7 @@ interface ProjectGroupHeaderProps {
+@@ -279,11 +281,15 @@ interface ProjectGroupHeaderProps {
  
  const ProjectGroupHeader = memo(function ProjectGroupHeader({
    groupName,
 -  projectCount,
-+  counts,
++  projects,
++  entriesStore,
    collapsed,
    onToggle,
    onEdit,
-@@ -306,7 +310,27 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
+ }: ProjectGroupHeaderProps) {
++  const workspaces = useMemo(() => projects.flatMap((project) => project.workspaces), [projects]);
++  const entries = useSidebarProjectEntries(workspaces, entriesStore);
++  const counts = countProjectGroupWorkspaces(projects, entries);
+   const handleToggle = useCallback(() => onToggle(groupName), [groupName, onToggle]);
+   const handleEdit = useCallback(() => onEdit(groupName), [groupName, onEdit]);
+ 
+@@ -303,7 +309,27 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
          <Text numberOfLines={1} ellipsizeMode="tail" style={styles.projectGroupTitle}>
            {groupName}
          </Text>
@@ -66,36 +69,34 @@ index 25cb166f0..468662b79 100644
        </Pressable>
        <Tooltip delayDuration={300}>
          <TooltipTrigger asChild>
-@@ -2629,6 +2653,19 @@ function ProjectModeList({
+@@ -2609,6 +2635,16 @@ function ProjectModeList({
      }
      return { groups, ungrouped };
    }, [unpinnedProjects]);
-+  const groupCountsByName = useMemo(() => {
-+    const counts = new Map<string, ProjectGroupCounts>();
-+    for (const groupName of groupedProjects.groups.keys()) {
-+      counts.set(
-+        groupName,
-+        countProjectGroupWorkspaces(
-+          projects.filter((project) => project.groupName === groupName),
-+          workspaceEntriesByKey,
-+        ),
-+      );
++  const projectsByGroupName = useMemo(() => {
++    const grouped = new Map<string, SidebarProjectEntry[]>();
++    for (const project of projects) {
++      if (!project.groupName) continue;
++      const group = grouped.get(project.groupName);
++      if (group) group.push(project);
++      else grouped.set(project.groupName, [project]);
 +    }
-+    return counts;
-+  }, [projects, groupedProjects.groups, workspaceEntriesByKey]);
++    return grouped;
++  }, [projects]);
    const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
    const toggleGroup = useCallback((groupName: string) => {
      setCollapsedGroupNames((current) => {
-@@ -2724,7 +2761,7 @@ function ProjectModeList({
+@@ -2704,7 +2740,8 @@ function ProjectModeList({
            <View key={groupName} style={styles.projectGroupBlock}>
              <ProjectGroupHeader
                groupName={groupName}
 -              projectCount={groupProjects.length}
-+              counts={groupCountsByName.get(groupName)!}
++              projects={projectsByGroupName.get(groupName) ?? groupProjects}
++              entriesStore={entriesStore}
                collapsed={collapsedGroupNames.has(groupName)}
                onToggle={toggleGroup}
                onEdit={editProjectGroup}
-@@ -2881,7 +2918,14 @@ const styles = StyleSheet.create((theme) => ({
+@@ -2868,7 +2905,14 @@ const styles = StyleSheet.create((theme) => ({
      flex: 1,
      minWidth: 0,
    },
