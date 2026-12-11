@@ -1,3 +1,4 @@
+import { countProjectGroupWorkspaces } from "@/utils/sidebar-project-group-counts";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import {
   SIDEBAR_CONTENT_END_INSET,
@@ -271,7 +272,8 @@ interface SidebarWorkspaceListProps {
 
 interface ProjectGroupHeaderProps {
   groupName: string;
-  projectCount: number;
+  projects: SidebarProjectEntry[];
+  entriesStore: SidebarEntriesStore;
   collapsed: boolean;
   onToggle: (groupName: string) => void;
   onEdit: (groupName: string) => void;
@@ -279,11 +281,15 @@ interface ProjectGroupHeaderProps {
 
 const ProjectGroupHeader = memo(function ProjectGroupHeader({
   groupName,
-  projectCount,
+  projects,
+  entriesStore,
   collapsed,
   onToggle,
   onEdit,
 }: ProjectGroupHeaderProps) {
+  const workspaces = useMemo(() => projects.flatMap((project) => project.workspaces), [projects]);
+  const entries = useSidebarProjectEntries(workspaces, entriesStore);
+  const counts = countProjectGroupWorkspaces(projects, entries);
   const handleToggle = useCallback(() => onToggle(groupName), [groupName, onToggle]);
   const handleEdit = useCallback(() => onEdit(groupName), [groupName, onEdit]);
 
@@ -303,7 +309,27 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
         <Text numberOfLines={1} ellipsizeMode="tail" style={styles.projectGroupTitle}>
           {groupName}
         </Text>
-        <Text style={styles.projectGroupCount}>{projectCount}</Text>
+        <Text
+          style={styles.projectGroupCount}
+          accessibilityLabel={`${counts.attention} awaiting review, ${counts.needsInput} need input, ${counts.running} working, ${counts.projects} repositories`}
+        >
+          {counts.attention > 0 ? (
+            <>
+              <Text style={styles.projectGroupAttentionCount}>{counts.attention}</Text>/
+            </>
+          ) : null}
+          {counts.needsInput > 0 ? (
+            <>
+              <Text style={styles.projectGroupNeedsInputCount}>{counts.needsInput}</Text>/
+            </>
+          ) : null}
+          {counts.running > 0 ? (
+            <>
+              <Text style={styles.projectGroupRunningCount}>{counts.running}</Text>/
+            </>
+          ) : null}
+          {counts.projects}
+        </Text>
       </Pressable>
       <Tooltip delayDuration={300}>
         <TooltipTrigger asChild>
@@ -2609,6 +2635,16 @@ function ProjectModeList({
     }
     return { groups, ungrouped };
   }, [unpinnedProjects]);
+  const projectsByGroupName = useMemo(() => {
+    const grouped = new Map<string, SidebarProjectEntry[]>();
+    for (const project of projects) {
+      if (!project.groupName) continue;
+      const group = grouped.get(project.groupName);
+      if (group) group.push(project);
+      else grouped.set(project.groupName, [project]);
+    }
+    return grouped;
+  }, [projects]);
   const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
   const toggleGroup = useCallback((groupName: string) => {
     setCollapsedGroupNames((current) => {
@@ -2704,7 +2740,8 @@ function ProjectModeList({
           <View key={groupName} style={styles.projectGroupBlock}>
             <ProjectGroupHeader
               groupName={groupName}
-              projectCount={groupProjects.length}
+              projects={projectsByGroupName.get(groupName) ?? groupProjects}
+              entriesStore={entriesStore}
               collapsed={collapsedGroupNames.has(groupName)}
               onToggle={toggleGroup}
               onEdit={editProjectGroup}
@@ -2868,7 +2905,14 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-  projectGroupCount: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  projectGroupCount: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 0,
+  },
+  projectGroupAttentionCount: { color: theme.colors.statusDotSuccess },
+  projectGroupNeedsInputCount: { color: theme.colors.statusDotWarning },
+  projectGroupRunningCount: { color: theme.colors.statusDotRunning },
   projectGroupEditButton: {
     width: 28,
     height: 28,
