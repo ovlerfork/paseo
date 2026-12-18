@@ -30,6 +30,12 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
+import {
+  areProjectGroupHeadersEqual,
+  buildProjectGroupBlocks,
+  groupSidebarProjects,
+  projectShortcutSections,
+} from "./project-groups";
 import type {
   Block,
   CreateTarget,
@@ -214,7 +220,8 @@ function reuseHeader(prev: Header | null | undefined, next: Header | null): Head
     areFoldsEqual(prev.fold, next.fold) &&
     areMarksEqual(prev.mark, next.mark) &&
     areCreateTargetsEqual(prev.create, next.create) &&
-    areMenusEqual(prev.menu, next.menu)
+    areMenusEqual(prev.menu, next.menu) &&
+    areProjectGroupHeadersEqual(prev.projectGroup, next.projectGroup)
   ) {
     return prev;
   }
@@ -469,12 +476,7 @@ function computeShortcutModel(
             collapsed: input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
           });
         }
-        for (const project of pinnedGroups.unpinnedProjects) {
-          sections.push({
-            workspaces: project.workspaces,
-            collapsed: input.collapsedProjectKeys.has(project.viewKey),
-          });
-        }
+        sections.push(...projectShortcutSections(input, pinnedGroups.unpinnedProjects));
         break;
       }
       case "status": {
@@ -1089,7 +1091,7 @@ function buildProjectModeBody(args: {
   }
 
   // Draggable sibling project sections.
-  const projectSections: SidebarSection[] = unpinnedProjects.map((project) => {
+  const buildProjectSection = (project: SidebarProjectEntry): SidebarSection => {
     const projectKey = `project:${project.viewKey}`;
     const collapsed = input.collapsedProjectKeys.has(project.viewKey);
     const projectExpanded = input.expanded.has(project.viewKey);
@@ -1171,7 +1173,20 @@ function buildProjectModeBody(args: {
       rows: projectRows,
       body,
     });
-  });
+  };
+
+  const projectGroups = groupSidebarProjects(input, unpinnedProjects);
+  blocks.push(
+    ...buildProjectGroupBlocks({
+      folders: projectGroups.folders,
+      input,
+      policy: workspacePolicy,
+      toRow: makeRowFromPlacement,
+      buildProjectSection,
+      reuseSection: (section) => reuseSection(reuse, section),
+    }),
+  );
+  const projectSections = projectGroups.ungrouped.map(buildProjectSection);
 
   blocks.push({
     kind: "sections",
