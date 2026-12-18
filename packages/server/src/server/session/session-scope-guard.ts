@@ -669,6 +669,7 @@ export const INBOUND_SCOPE_CHECKERS: {
     ctx.allowsRawPath(msg.targetDirectory)
       ? ALLOW
       : deny("Clone target directory is outside session scope"),
+  "project.group.set.request": loc,
   "project.icon.get.request": loc,
   "project.icon.set.request": loc,
   "project.list.request": "unrestricted",
@@ -1179,6 +1180,7 @@ const OUTBOUND_FILTERS: {
   "project.add.response": "unrestricted",
   "project.create_directory.response": "unrestricted",
   "project.github.clone.response": "unrestricted",
+  "project.group.set.response": "unrestricted",
   "project.icon.get.response": "unrestricted",
   "project.icon.set.response": "unrestricted",
   "project.list.response": (msg, ctx) => ({
