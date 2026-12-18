@@ -51,6 +51,47 @@ assert_equals $'1.2.3\n1.2.3-ubuntu-sandbox' \
   "$(docker_publish_immutable_tags release "${VERSION}" "${PRE_SANITIZATION_SHA}" "${UPSTREAM_SHA}")" \
   "release immutable tags use the release version"
 
+assert_equals $'dev-0123456789abcdef0123456789abcdef01234567\ndev-0123456789abcdef0123456789abcdef01234567-ubuntu-sandbox' \
+  "$(docker_publish_version_tags dev "${VERSION}" "${UPSTREAM_SHA}")" \
+  "development version tags name the upstream commit without the source identity"
+assert_equals $'1.2.3\n1.2.3-ubuntu-sandbox' \
+  "$(docker_publish_version_tags prerelease "${VERSION}" "${UPSTREAM_SHA}")" \
+  "prerelease version tags name the release version"
+assert_equals $'1.2.3\n1.2.3-ubuntu-sandbox' \
+  "$(docker_publish_version_tags release "${VERSION}" "${UPSTREAM_SHA}")" \
+  "release version tags name the release version"
+
+readonly DOCKER_ONLY_SHA="e7f8a9b"
+assert_equals "$(docker_publish_source_tags "${IMAGE_BASE}" dev latest "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
+  "$(docker_publish_docker_only_tags "${IMAGE_BASE}" dev "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
+  "Docker-only development builds keep the development tags"
+assert_equals $'ghcr.io/example/paseo:prerelease-e7f8a9b\nghcr.io/example/paseo:1.2.3-e7f8a9b' \
+  "$(docker_publish_docker_only_tags "${IMAGE_BASE}" prerelease "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
+  "Docker-only prerelease default tags carry the source SHA and move no shared tag"
+assert_equals $'ghcr.io/example/paseo:prerelease-e7f8a9b-ubuntu-sandbox\nghcr.io/example/paseo:1.2.3-e7f8a9b-ubuntu-sandbox' \
+  "$(docker_publish_docker_only_tags "${IMAGE_BASE}" prerelease "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" ubuntu-sandbox)" \
+  "Docker-only prerelease Ubuntu tags carry the source SHA and move no shared tag"
+if docker_publish_docker_only_tags "${IMAGE_BASE}" release "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '' >/dev/null 2>&1; then
+  printf 'release images must not be built from the Docker patches alone\n' >&2
+  exit 1
+fi
+
+# A Docker-only tree has a different source SHA from the full tree of the same upstream commit,
+# so none of its tags may be one that marks a full-series image as already published.
+for mode in dev prerelease; do
+  mapfile -t full_immutable_tags < <(docker_publish_immutable_tags "${mode}" "${VERSION}" "${PRE_SANITIZATION_SHA}" "${UPSTREAM_SHA}")
+  for variant in '' ubuntu-sandbox; do
+    while IFS= read -r tag; do
+      for full_tag in "${full_immutable_tags[@]}"; do
+        if [[ "${tag}" == "${IMAGE_BASE}:${full_tag}" ]]; then
+          printf 'Docker-only %s tag %s would mark the full-series image as published\n' "${mode}" "${tag}" >&2
+          exit 1
+        fi
+      done
+    done < <(docker_publish_docker_only_tags "${IMAGE_BASE}" "${mode}" "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" "${variant}")
+  done
+done
+
 mapfile -t prerelease_immutable_tags < <(docker_publish_immutable_tags prerelease "${VERSION}" "${PRE_SANITIZATION_SHA}" "${UPSTREAM_SHA}")
 existing_version_tags=$'1.2.3\n1.2.3-ubuntu-sandbox'
 prerelease_default_tag_exists=false

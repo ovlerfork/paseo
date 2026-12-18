@@ -24,6 +24,32 @@ docker_publish_source_tags() {
   fi
 }
 
+# Tags for an image built from the Docker patches alone, which lacks the app, desktop and
+# server patches. Development builds keep the development tags. Prerelease builds get only
+# the tags that carry their own source SHA and never move :prerelease or the version tag.
+# Release images always need the full series.
+docker_publish_docker_only_tags() {
+  local image_base="$1"
+  local publish_mode="$2"
+  local resolved_version="$3"
+  local source_sha="$4"
+  local upstream_sha="$5"
+  local variant="$6"
+  local suffix=""
+
+  if [[ -n "${variant}" ]]; then
+    suffix="-${variant}"
+  fi
+  if [[ "${publish_mode}" == "dev" ]]; then
+    docker_publish_source_tags "${image_base}" dev "" "${resolved_version}" "${source_sha}" "${upstream_sha}" "${variant}"
+  elif [[ "${publish_mode}" == "prerelease" ]]; then
+    printf '%s\n%s\n' "${image_base}:prerelease-${source_sha}${suffix}" "${image_base}:${resolved_version}-${source_sha}${suffix}"
+  else
+    printf 'Release images need the full patch series.\n' >&2
+    return 1
+  fi
+}
+
 docker_publish_source_images_needed() {
   local default_tag_exists="$1"
   local ubuntu_tag_exists="$2"
@@ -45,6 +71,21 @@ docker_publish_immutable_tags() {
     printf 'dev-%s-source-%s\ndev-%s-source-%s-ubuntu-sandbox\n' "${upstream_sha}" "${source_sha}" "${upstream_sha}" "${source_sha}"
   elif [[ "${publish_mode}" == "prerelease" ]]; then
     printf 'prerelease-%s\nprerelease-%s-ubuntu-sandbox\n' "${source_sha}" "${source_sha}"
+  else
+    printf '%s\n%s-ubuntu-sandbox\n' "${resolved_version}" "${resolved_version}"
+  fi
+}
+
+# Tags that name the upstream version or commit an image was built from. A build from the
+# Docker patches alone is published only when these are missing, so it never replaces an
+# image built from the full series.
+docker_publish_version_tags() {
+  local publish_mode="$1"
+  local resolved_version="$2"
+  local upstream_sha="$3"
+
+  if [[ "${publish_mode}" == "dev" ]]; then
+    printf 'dev-%s\ndev-%s-ubuntu-sandbox\n' "${upstream_sha}" "${upstream_sha}"
   else
     printf '%s\n%s-ubuntu-sandbox\n' "${resolved_version}" "${resolved_version}"
   fi

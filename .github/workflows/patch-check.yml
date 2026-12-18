@@ -59,51 +59,20 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config rerere.enabled true
 
-          series=patches/cur
-          if [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx ]]; then
-            series=patches/main
-          elif ! grep -qs 'function resolveDescriptorProjectFields' packages/server/src/server/workspace-directory.ts; then
-            series=patches/pre-0.20.3
+          if PATCH_ARTIFACTS_DIR=/tmp/patch-artifacts bash ../patchset/scripts/apply-series.sh ../patchset; then
+            exit 0
           fi
-          echo "Patch series: ${series}"
-
-          shopt -s nullglob
-          PATCHES=("../patchset/${series}"/*.patch)
-          FAILED=""
-          APPLIED=0
-          for patch in "${PATCHES[@]}"; do
-            NAME=$(basename "$patch")
-            echo "==== Applying: $NAME ===="
-            if ! git am --3way --committer-date-is-author-date "$patch"; then
-              FAILED="$NAME"
-              break
-            fi
-            APPLIED=$((APPLIED + 1))
-          done
-
-          echo "applied=$APPLIED" >> "$GITHUB_OUTPUT"
-
-          if [ -n "$FAILED" ]; then
-            echo "failed_patch=$FAILED" >> "$GITHUB_OUTPUT"
-            echo "status=conflict" >> "$GITHUB_OUTPUT"
-            mkdir -p /tmp/patch-artifacts
-            git am --show-current-patch > /tmp/patch-artifacts/failed-patch.patch 2>/dev/null || true
-            git diff --name-only --diff-filter=U > /tmp/patch-artifacts/conflict-files.txt 2>/dev/null || true
-            git status --short > /tmp/patch-artifacts/git-status.txt
-            git am --abort || true
-          else
-            echo "status=ok" >> "$GITHUB_OUTPUT"
-          fi
+          echo "scope=none" >> "$GITHUB_OUTPUT"
 
       - name: Upload conflict artifacts
-        if: steps.apply.outputs.status == 'conflict'
+        if: steps.apply.outputs.scope != 'full'
         uses: actions/upload-artifact@v4
         with:
           name: patch-conflict
           path: /tmp/patch-artifacts/
 
       - name: Run patchset sanitizer
-        if: steps.apply.outputs.status == 'ok'
+        if: steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
@@ -112,23 +81,25 @@ jobs:
           PATCH_DIR=patches/pre-0.20.3 bash scripts/check-no-upstream-refs.sh
 
       - name: Validate shell scripts
-        if: steps.apply.outputs.status == 'ok'
+        if: steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
           bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh tests/*.sh
 
       - name: Run publish policy tests
-        if: steps.apply.outputs.status == 'ok'
+        if: steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
           bash tests/auto-docker-publish-policy.test.sh
           bash tests/auto-docker-publish-layout.test.sh
           bash tests/check-no-upstream-refs.test.sh
+          bash tests/apply-series.test.sh
 
       - name: Dispatch development image publish
-        if: steps.apply.outputs.status == 'ok' && inputs.publish_dev == true
+        # Docker images do not wait for the app and desktop patches: a Docker-only series still publishes.
+        if: steps.apply.outputs.scope != 'none' && inputs.publish_dev == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
@@ -143,5 +114,14 @@ jobs:
             -f publish_mode=dev
 
       - name: Fail on patch conflict
-        if: steps.apply.outputs.status != 'ok'
-        run: exit 1
+        if: steps.apply.outputs.scope != 'full'
+        env:
+          FAILED_PATCH: ${{ steps.apply.outputs.failed_patch }}
+          SCOPE: ${{ steps.apply.outputs.scope }}
+        run: |
+          if [[ "${SCOPE}" == "docker" ]]; then
+            echo "::error::${FAILED_PATCH} does not apply. The Docker patches apply on their own, so Docker images can be built without the app, desktop and server patches; clients cannot be built."
+          else
+            echo "::error::${FAILED_PATCH} does not apply."
+          fi
+          exit 1

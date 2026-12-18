@@ -152,7 +152,7 @@ if ! grep -Fqx '        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHU
   exit 1
 fi
 
-assert_prepare_contains '            git am --3way --committer-date-is-author-date "$patch"'
+assert_prepare_contains '          bash ../patchset/scripts/apply-series.sh ../patchset'
 assert_prepare_contains '              commit_date="$(git show -s --format=%aI HEAD)"'
 assert_prepare_contains '              GIT_AUTHOR_DATE="${commit_date}" GIT_COMMITTER_DATE="${commit_date}" \'
 
@@ -240,7 +240,7 @@ if ! grep -Fqx '          NODE_OPTIONS: --max-old-space-size=4096' <<<"${macos_j
   printf 'macOS desktop build must raise the observed V8 old-space ceiling\n' >&2
   exit 1
 fi
-if ! sed -n '/^  build-macos:/,/^  build-macos-dmg:/p' "${workflow_file}" | grep -Fqx '    runs-on: ubuntu-24.04'; then
+if ! grep -Fqx '    runs-on: ubuntu-24.04' <<<"$(sed -n '/^  build-macos:/,/^  build-macos-dmg:/p' "${workflow_file}")"; then
   printf 'the macOS app and its updater feed must be built without a macOS runner\n' >&2
   exit 1
 fi
@@ -256,7 +256,7 @@ for requirement in \
     exit 1
   fi
 done
-if ! sed -n '/^  build-macos-dmg:/,$p' "${workflow_file}" | grep -Fq -- '--platform macos_dmg --artifacts'; then
+if ! grep -Fq -- '--platform macos_dmg --artifacts' <<<"$(sed -n '/^  build-macos-dmg:/,$p' "${workflow_file}")"; then
   printf 'macOS disk image job must publish only the disk image assets\n' >&2
   exit 1
 fi
@@ -389,48 +389,205 @@ for lock in "${workflow_lock}" "${prepare_lock}"; do
   fi
 done
 
-assert_prepare_contains "        if: steps.publish.outputs.value == 'true' && steps.upstream_ref.outputs.publish_clients == 'true'"
 
-# Each apply step picks the patch series from the upstream tree it checked out.
 patch_check_file="$(dirname "${workflow_file}")/patch-check.yml"
-series_root="${metadata_source}/series"
-for series in cur main pre-0.20.3; do
-  mkdir -p "${series_root}/patchset/patches/${series}"
-  : >"${series_root}/patchset/patches/${series}/0001-${series}.patch"
-done
-mkdir -p "${series_root}/release-tree/packages/server/src/server" "${series_root}/older-release-tree" \
-  "${series_root}/main-tree/packages/app/src/components/sidebar"
-printf 'function resolveDescriptorProjectFields(\n' \
-  >"${series_root}/release-tree/packages/server/src/server/workspace-directory.ts"
-: >"${series_root}/main-tree/packages/app/src/components/sidebar/workspaces-section-header.tsx"
-for file in "${workflow_file}" "${patch_check_file}"; do
-  apply_script="$(awk '
-    $0 == "      - name: Apply patches" { in_step = 1; next }
+repo_root="$(cd "$(dirname "${workflow_file}")/../.." && pwd)"
+
+step_script() {
+  awk -v name="      - name: $2" '
+    $0 == name { in_step = 1; next }
     in_step && $0 == "        run: |" { in_run = 1; next }
     in_run && (/^          / || /^$/) { sub(/^          /, ""); print; next }
     in_run { exit }
-  ' "${file}")"
-  for case in release-tree:cur older-release-tree:pre-0.20.3 main-tree:main; do
-    tree="${case%:*}"
-    series="${case#*:}"
-    applied="$(
-      cd "${series_root}/${tree}"
-      git() { if [[ "$1" == am ]]; then printf 'git am %s\n' "${!#}"; fi; }
-      export -f git
-      GITHUB_OUTPUT="${metadata_output}" bash -c "${apply_script}"
-    )"
-    if ! grep -Fqx "Patch series: patches/${series}" <<<"${applied}" \
-      || ! grep -Fqx "git am ../patchset/patches/${series}/0001-${series}.patch" <<<"${applied}" \
-      || [[ "$(grep -c '^git am ' <<<"${applied}")" != 1 ]]; then
-      printf '%s must apply patches/%s to the %s\n' "$(basename "${file}")" "${series}" "${tree}" >&2
+  ' "$1"
+}
+
+step_condition() {
+  awk -v name="      - name: $2" '
+    $0 == name { in_step = 1; next }
+    in_step && /^      - name: / { exit }
+    in_step && /^        if: / { sub(/^        if: /, ""); print; exit }
+  ' "$1"
+}
+
+step_line() {
+  grep -nFx -m1 "      - name: $2" "$1" | cut -d: -f1
+}
+
+# Both workflows apply the series through the shared script. A Docker patch that does not
+# apply fails the release build before any image; Patch Check records that nothing applied.
+wiring_root="${metadata_source}/wiring"
+mkdir -p "${wiring_root}/patchset/scripts" "${wiring_root}/source" "${wiring_root}/bin"
+git -C "${wiring_root}/source" init --quiet
+cat >"${wiring_root}/patchset/scripts/apply-series.sh" <<'STUB'
+printf 'failed_patch=%s\n' "${STUB_FAILED_PATCH}" >>"${GITHUB_OUTPUT}"
+if [[ "${STUB_SCOPE}" == none ]]; then exit 1; fi
+printf 'scope=%s\n' "${STUB_SCOPE}" >>"${GITHUB_OUTPUT}"
+STUB
+run_apply() {
+  local file="$1"
+  local scope="$2"
+  local script
+  script="$(step_script "${file}" 'Apply patches')"
+  : >"${metadata_output}"
+  (
+    cd "${wiring_root}/source"
+    GITHUB_OUTPUT="${metadata_output}" STUB_SCOPE="${scope}" STUB_FAILED_PATCH=0003-docker.patch \
+      bash -c "${script}"
+  ) >/dev/null 2>&1
+}
+if run_apply "${workflow_file}" none; then
+  printf 'the release build must stop when a Docker patch does not apply\n' >&2
+  exit 1
+fi
+run_apply "${workflow_file}" docker
+assert_equals 'scope=docker' "$(grep '^scope=' "${metadata_output}")" 'release build passes the applied scope on'
+run_apply "${patch_check_file}" none
+assert_equals 'scope=none' "$(grep '^scope=' "${metadata_output}")" 'patch check records that nothing applied'
+run_apply "${patch_check_file}" docker
+assert_equals 'scope=docker' "$(grep '^scope=' "${metadata_output}")" 'patch check keeps a Docker-only scope'
+
+# Clients are published only from the full series; release images have no Docker-only fallback.
+assert_prepare_contains '      publish_clients: ${{ steps.clients.outputs.value }}'
+assert_prepare_contains '      scope: ${{ steps.apply.outputs.scope }}'
+assert_prepare_contains '      failed_patch: ${{ steps.apply.outputs.failed_patch }}'
+for step in 'Create immutable release source tag' 'Check fork release status'; do
+  assert_equals "steps.publish.outputs.value == 'true' && steps.clients.outputs.value == 'true'" \
+    "$(step_condition "${workflow_file}" "${step}")" "${step} follows the resolved client publishing"
+done
+if (( $(step_line "${workflow_file}" 'Resolve client publishing') > $(step_line "${workflow_file}" 'Update patched branch') )); then
+  printf 'client publishing must be resolved before the patched branch is pushed\n' >&2
+  exit 1
+fi
+clients_script="$(step_script "${workflow_file}" 'Resolve client publishing')"
+run_clients() {
+  : >"${metadata_output}"
+  GITHUB_OUTPUT="${metadata_output}" FAILED_PATCH=0014-feat-sidebar.patch \
+    SCOPE="$1" PUBLISH_MODE="$2" CLIENTS_ONLY="$3" PUBLISH_CLIENTS="$4" bash -c "${clients_script}"
+}
+run_clients full prerelease false false >/dev/null
+assert_equals 'value=false' "$(grep '^value=' "${metadata_output}")" 'full series keeps the scheduled client choice'
+run_clients full dev false true >/dev/null
+assert_equals 'value=true' "$(grep '^value=' "${metadata_output}")" 'full series publishes clients'
+for mode in dev prerelease; do
+  annotation="$(run_clients docker "${mode}" false true)"
+  assert_equals 'value=false' "$(grep '^value=' "${metadata_output}")" "Docker-only ${mode} build skips clients"
+  for part in '0014-feat-sidebar.patch does not apply' 'app, desktop and server patches' 'skipping clients'; do
+    if [[ "${annotation}" != *"${part}"* ]]; then
+      printf 'Docker-only %s warning is missing: %s\n' "${mode}" "${part}" >&2
       exit 1
     fi
   done
 done
+if run_clients docker release false true >/dev/null 2>&1; then
+  printf 'release builds must fail when any patch does not apply\n' >&2
+  exit 1
+fi
+if run_clients docker prerelease true true >/dev/null 2>&1; then
+  printf 'client-only builds must fail when any patch does not apply\n' >&2
+  exit 1
+fi
+
+# A Docker-only image is skipped once an image of the same upstream commit or version exists.
+mkdir -p "${wiring_root}/workspace"
+ln -s "${repo_root}" "${wiring_root}/workspace/patchset"
+ln -s "${repo_root}" "${wiring_root}/workspace/policy"
+cat >"${wiring_root}/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$2" in
+  users/*/packages/*) printf '%s\n' "${MOCK_TAGS}" ;;
+  users/*) printf 'User\n' ;;
+esac
+GH
+chmod +x "${wiring_root}/bin/gh"
+status_script="$(step_script "${workflow_file}" 'Check source image status')"
+run_status() {
+  : >"${metadata_output}"
+  PATH="${wiring_root}/bin:${PATH}" GITHUB_OUTPUT="${metadata_output}" GITHUB_WORKSPACE="${wiring_root}/workspace" \
+    REPO_OWNER=example RESOLVED_VERSION=1.2.3 SOURCE_SHA=e7f8a9b UPSTREAM_SHA=upstream \
+    SCOPE="$1" PUBLISH_MODE="$2" MOCK_TAGS="$3" bash -c "${status_script}" >/dev/null
+  grep '^publish_source_images=' "${metadata_output}"
+}
+assert_equals 'publish_source_images=false' "$(run_status docker dev $'dev-upstream\ndev-upstream-ubuntu-sandbox')" \
+  'Docker-only development build skips an upstream commit that has images'
+assert_equals 'publish_source_images=false' "$(run_status docker dev 'dev-upstream')" \
+  'Docker-only development build skips an upstream commit when either variant already has images'
+assert_equals 'publish_source_images=true' "$(run_status full dev $'dev-upstream\ndev-upstream-ubuntu-sandbox')" \
+  'full development build replaces a Docker-only image of the same upstream commit'
+assert_equals 'publish_source_images=false' "$(run_status docker prerelease $'1.2.3\n1.2.3-ubuntu-sandbox')" \
+  'Docker-only prerelease build skips a version that has full images'
+assert_equals 'publish_source_images=false' "$(run_status docker prerelease $'prerelease-e7f8a9b\nprerelease-e7f8a9b-ubuntu-sandbox')" \
+  'Docker-only prerelease build skips its own published source'
+assert_equals 'publish_source_images=true' "$(run_status docker prerelease '')" \
+  'Docker-only prerelease build publishes a new version'
+
+# The image job takes its tags from the scope the source was built with.
+tags_script="$(step_script "${workflow_file}" 'Compute tags')"
+run_tags() {
+  : >"${metadata_output}"
+  GITHUB_OUTPUT="${metadata_output}" GITHUB_WORKSPACE="${wiring_root}/workspace" IMAGE_BASE=ghcr.io/example/paseo \
+    RELEASE_MOVING_TAG=latest RESOLVED_VERSION=1.2.3 SOURCE_SHA=e7f8a9b UPSTREAM_SHA=upstream VARIANT='' \
+    SCOPE="$1" PUBLISH_MODE="$2" bash -c "${tags_script}"
+}
+run_tags docker prerelease
+if grep -Fqx 'ghcr.io/example/paseo:prerelease' "${metadata_output}" \
+  || grep -Fqx 'ghcr.io/example/paseo:1.2.3' "${metadata_output}" \
+  || ! grep -Fqx 'ghcr.io/example/paseo:prerelease-e7f8a9b' "${metadata_output}"; then
+  printf 'Docker-only prerelease images must get only their source tags\n' >&2
+  exit 1
+fi
+run_tags full prerelease
+if ! grep -Fqx 'ghcr.io/example/paseo:prerelease' "${metadata_output}"; then
+  printf 'full prerelease images must keep the shared prerelease tag\n' >&2
+  exit 1
+fi
+
+# A Docker-only run ends red and names the patch that was left out.
+report_condition="$(job_condition report-docker-only)"
+for requirement in '!cancelled()' "needs.prepare.result == 'success'" "needs.prepare.outputs.scope == 'docker'"; do
+  if [[ "${report_condition}" != *"${requirement}"* ]]; then
+    printf 'Docker-only report is missing guard: %s\n' "${requirement}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fqx '    needs: [prepare, publish-source-image]' <<<"$(sed -n '/^  report-docker-only:/,/^  [a-z].*:/p' "${workflow_file}")"; then
+  printf 'Docker-only report must wait for the image job\n' >&2
+  exit 1
+fi
+if report="$(FAILED_PATCH=0014-feat-sidebar.patch IMAGE_RESULT=success \
+  bash -c "$(step_script "${workflow_file}" 'Report the patches left out')")"; then
+  printf 'Docker-only report must fail the run\n' >&2
+  exit 1
+fi
+for part in '::error::0014-feat-sidebar.patch does not apply' 'app, desktop and server patches' 'clients were skipped'; do
+  if [[ "${report}" != *"${part}"* ]]; then
+    printf 'Docker-only report is missing: %s\n' "${part}" >&2
+    exit 1
+  fi
+done
+
+# Patch Check dispatches development images from a Docker-only series and still fails.
+assert_equals "steps.apply.outputs.scope != 'none' && inputs.publish_dev == true" \
+  "$(step_condition "${patch_check_file}" 'Dispatch development image publish')" 'patch check development dispatch'
+assert_equals "steps.apply.outputs.scope != 'full'" \
+  "$(step_condition "${patch_check_file}" 'Fail on patch conflict')" 'patch check failure'
+if (( $(step_line "${patch_check_file}" 'Dispatch development image publish') > $(step_line "${patch_check_file}" 'Fail on patch conflict') )); then
+  printf 'patch check must dispatch development images before it fails\n' >&2
+  exit 1
+fi
+if conflict="$(FAILED_PATCH=0014-feat-sidebar.patch SCOPE=docker \
+  bash -c "$(step_script "${patch_check_file}" 'Fail on patch conflict')")"; then
+  printf 'patch check must fail on a Docker-only series\n' >&2
+  exit 1
+fi
+if [[ "${conflict}" != *'::error::0014-feat-sidebar.patch does not apply'* ]]; then
+  printf 'patch check failure must name the patch\n' >&2
+  exit 1
+fi
 for series in cur main pre-0.20.3; do
   if ! grep -Fqx "          PATCH_DIR=patches/${series} bash scripts/check-no-upstream-refs.sh" "${patch_check_file}"; then
     printf 'patch check must sanitize patches/%s\n' "${series}" >&2
     exit 1
   fi
 done
-printf 'patch series selection tests passed\n'
+printf 'patch scope wiring tests passed\n'
