@@ -166,6 +166,7 @@ export default function ProjectSettingsScreen({
             {
               serverId: shownTarget.selectedHost.serverId,
               projectId: shownTarget.selectedHost.projectId,
+              extraProjectIds: shownTarget.selectedHost.extraProjectIds,
             },
           ]
         : [],
