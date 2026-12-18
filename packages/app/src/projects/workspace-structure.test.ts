@@ -80,7 +80,7 @@ describe("buildWorkspaceStructureProjects", () => {
     });
   });
 
-  test("keeps two clones with the same key on one host separate", () => {
+  test("groups two clones with the same key on one host", () => {
     const key = "remote:github.com/acme/app";
     const result = buildWorkspaceStructureProjects({
       sessions: [
@@ -98,16 +98,17 @@ describe("buildWorkspaceStructureProjects", () => {
       ],
     });
 
-    expect(result).toHaveLength(2);
-    expect(result.map((item) => item.projectKey)).toEqual([key, key]);
-    expect(result.map((item) => item.hosts[0]?.projectId).sort()).toEqual(["prj_one", "prj_two"]);
-    expect(result.map((item) => item.workspaceKeys[0]).sort()).toEqual([
+    expect(result).toHaveLength(1);
+    expect(result[0]?.projectKey).toBe(key);
+    expect(result[0]?.hosts[0]?.projectId).toBe("prj_one");
+    expect(result[0]?.hosts[0]?.extraProjectIds).toEqual(["prj_two"]);
+    expect([...(result[0]?.workspaceKeys ?? [])].sort()).toEqual([
       "host-a:ws-one",
       "host-a:ws-two",
     ]);
   });
 
-  test("does not let project order choose which same-host clone groups with another host", () => {
+  test("groups same-host clones with another host whatever the project order", () => {
     const key = "remote:github.com/acme/app";
     const hostAProjects = [
       project({ id: "prj_one", key, root: "/repos/one" }),
@@ -135,9 +136,12 @@ describe("buildWorkspaceStructureProjects", () => {
     const forward = build(hostAProjects);
     const reversed = build(hostAProjects.toReversed());
 
-    expect(forward).toHaveLength(3);
+    expect(forward).toHaveLength(1);
     expect(identitiesByProjectId(forward)).toEqual(identitiesByProjectId(reversed));
-    expect(new Set(Object.values(identitiesByProjectId(forward))).size).toBe(3);
+    expect(forward[0]?.hosts.map((host) => host.projectId).sort()).toEqual([
+      "prj_one",
+      "prj_remote",
+    ]);
   });
 
   test("keeps projects without persisted keys scoped to their host", () => {

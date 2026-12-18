@@ -3,6 +3,7 @@ import {
   type ProjectDescriptor,
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
+import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
 import type { HostProjectListItem } from "@/projects/host-project-model";
 import {
   buildWorkspaceStructure,
@@ -29,6 +30,8 @@ export interface ProjectHostEntry {
   worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
   serverId: string;
   projectId: string;
+  /** Other projects on this host merged into this one (same repository, another checkout). */
+  extraProjectIds?: string[];
   projectName: string;
   projectCustomName: string | null;
   serverName: string;
@@ -104,6 +107,7 @@ interface HostGroup {
   worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
   serverId: string;
   projectId: string;
+  extraProjectIds?: string[];
   projectName: string;
   projectCustomName: string | null;
   serverName: string;
@@ -149,10 +153,13 @@ function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
 }
 
 function resolveHostRepoRoot(input: {
+  projectId: string;
   projectRoot: string;
   workspaces: readonly WorkspaceDescriptor[];
 }): string {
-  return input.workspaces[0]?.projectRootPath || input.projectRoot;
+  // Merged checkouts of the same repository contribute workspaces; settings and icons stay with the primary project.
+  const own = input.workspaces.find((workspace) => workspace.projectId === input.projectId);
+  return (own ?? input.workspaces[0])?.projectRootPath || input.projectRoot;
 }
 
 /**
@@ -187,11 +194,16 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
 function toHostEntry(group: HostGroup): ProjectHostEntry {
   const repoRoot = resolveHostRepoRoot(group);
   const canonical =
+    group.workspaces.find(
+      (workspace) =>
+        workspace.projectId === group.projectId && workspace.projectRootPath === repoRoot,
+    ) ??
     group.workspaces.find((workspace) => workspace.projectRootPath === repoRoot) ??
     group.workspaces[0];
   return {
     serverId: group.serverId,
     projectId: group.projectId,
+    ...(group.extraProjectIds?.length ? { extraProjectIds: group.extraProjectIds } : {}),
     projectName: group.projectName,
     projectCustomName: group.projectCustomName,
     serverName: group.serverName,
@@ -261,6 +273,7 @@ function addHostProjects(
       group.hostsByServerId.set(host.serverId, {
         serverId: host.serverId,
         projectId,
+        extraProjectIds: placement.extraProjectIds,
         projectName: customName?.displayName ?? hostProject.projectName,
         projectCustomName: customName?.customName ?? null,
         serverName: host.serverName,
@@ -284,7 +297,9 @@ function attachHostWorkspaces(
     hostProjects.flatMap((project) =>
       project.hosts
         .filter((placement) => placement.serverId === host.serverId && placement.projectId)
-        .map((placement) => [placement.projectId!, project.viewKey] as const),
+        .flatMap((placement) =>
+          allProjectIdsOfPlacement(placement).map((id) => [id, project.viewKey] as const),
+        ),
     ),
   );
 
