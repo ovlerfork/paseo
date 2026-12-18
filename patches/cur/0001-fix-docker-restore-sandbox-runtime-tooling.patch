@@ -5,18 +5,18 @@ Subject: [PATCH] fix(docker): restore sandbox runtime tooling
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index d0e436df3..d0c52aa31 100644
+index 5610cb29e1..237f80c264 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
 @@ -1,4 +1,5 @@
  # syntax=docker/dockerfile:1
 +ARG RUNTIME_IMAGE=node:24.16.0-bookworm-slim
  
- ARG NODE_IMAGE=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
- FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS source-pack
-@@ -27,7 +28,15 @@ RUN set -eux; \
-     npm pack --workspace=@getpaseo/server --pack-destination /tmp/paseo-packs; \
-     npm pack --workspace=@getpaseo/cli --pack-destination /tmp/paseo-packs
+ ARG NODE_IMAGE=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ # Build the workspace packages once, on the build host. The output is plain JS and is
+@@ -55,7 +56,15 @@ RUN set -eux; \
+     cp package.json /opt/paseo/; \
+     cp -r packages/server/dist/server/web-ui /opt/paseo/packages/server/dist/server/
  
 -FROM ${NODE_IMAGE}
 +FROM ${RUNTIME_IMAGE}
@@ -31,7 +31,7 @@ index d0e436df3..d0c52aa31 100644
  
  ENV HOME=/home/paseo \
      PASEO_HOME=/home/paseo/.paseo \
-@@ -41,25 +50,83 @@ ENV HOME=/home/paseo \
+@@ -69,20 +78,78 @@ ENV HOME=/home/paseo \
      XDG_DATA_HOME=/home/paseo/.local/share \
      XDG_STATE_HOME=/home/paseo/.local/state \
      XDG_CACHE_HOME=/home/paseo/.cache \
@@ -113,22 +113,16 @@ index d0e436df3..d0c52aa31 100644
 +    uv --version; \
      rm -rf /var/lib/apt/lists/*
  
- COPY --from=source-pack /tmp/paseo-packs /tmp/paseo-packs
- RUN set -eux; \
--	npm install -g /tmp/paseo-packs/*.tgz; \
-+    npm install -g --omit=optional /tmp/paseo-packs/*.tgz; \
-     rm -rf /tmp/paseo-packs; \
-     npm cache clean --force; \
-     server_entry="$(npm root -g)/@getpaseo/server/dist/scripts/supervisor-entrypoint.js"; \
-@@ -68,6 +135,7 @@ RUN set -eux; \
-     node --check "$server_entry"
+ COPY --from=closure /opt/paseo /opt/paseo
+@@ -95,6 +162,7 @@ RUN set -eux; \
+     paseo --version
  
  RUN set -eux; \
 +    case "${PASEO_RUNTIME_USER}" in paseo|root) ;; *) echo "Unsupported PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}" >&2; exit 1 ;; esac; \
      existing_group="$(getent group 1000 | cut -d: -f1 || true)"; \
      if [ -n "$existing_group" ] && [ "$existing_group" != "paseo" ]; then \
        groupmod --new-name paseo "$existing_group"; \
-@@ -80,16 +148,26 @@ RUN set -eux; \
+@@ -107,16 +175,26 @@ RUN set -eux; \
      elif [ -z "$existing_user" ]; then \
        useradd --uid 1000 --gid paseo --create-home --home-dir /home/paseo --shell /bin/bash paseo; \
      fi; \
@@ -164,7 +158,7 @@ index d0e436df3..d0c52aa31 100644
  COPY docker/base/rootfs/ /
  RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
 diff --git a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
-index 2dedd71de..a9138d41f 100644
+index 2dedd71de0..a9138d41f4 100644
 --- a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 +++ b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 @@ -2,21 +2,46 @@

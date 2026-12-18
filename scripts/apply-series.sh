@@ -16,10 +16,16 @@ set -euo pipefail
 patchset="${1:?usage: apply-series.sh <patchset-dir>}"
 output="${GITHUB_OUTPUT:-/dev/null}"
 
+# Upstream main replaced the sidebar header file with a workspaces/ directory: main series.
+# Releases that still have the header file use the release series; trees without
+# resolveDescriptorProjectFields (before v0.20.3) use the pre-0.20.3 series.
+# v0.20.x trees (neither sidebar layout, resolver present) have no series of their own;
+# they get the release series and fall back to the Docker-only run when it does not apply.
 series=patches/cur
-if [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx \
-  || -d packages/app/src/components/sidebar/workspaces ]]; then
+if [[ -d packages/app/src/components/sidebar/workspaces ]]; then
   series=patches/main
+elif [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx ]]; then
+  series=patches/cur
 elif ! grep -qs 'function resolveDescriptorProjectFields' packages/server/src/server/workspace-directory.ts; then
   series=patches/pre-0.20.3
 fi

@@ -112,7 +112,7 @@ index 99f83d1b7..761620a07 100644
    const dom = new JSDOM("<!doctype html><html><body></body></html>");
    vi.stubGlobal("window", dom.window);
    vi.stubGlobal("document", dom.window.document);
-@@ -148,6 +193,7 @@ const project = {
+@@ -150,6 +195,7 @@ const project = {
      {
        serverId: "host",
        projectId: "project",
@@ -120,7 +120,7 @@ index 99f83d1b7..761620a07 100644
        iconWorkingDir: "/repo",
        worktreeSupport: "supported" as const,
      },
-@@ -193,7 +239,11 @@ it("keeps an in-progress selection when project descriptors update", () => {
+@@ -195,7 +241,11 @@ it("keeps an in-progress selection when project descriptors update", () => {
  
  it("clears the final membership when saving an existing group", async () => {
    const onClose = vi.fn();
@@ -133,7 +133,7 @@ index 99f83d1b7..761620a07 100644
    const view = render(
      <ProjectGroupsSheet
        visible
-@@ -212,13 +262,17 @@ it("clears the final membership when saving an existing group", async () => {
+@@ -214,13 +264,17 @@ it("clears the final membership when saving an existing group", async () => {
  });
  
  it("keeps selected projects when the editor filters them from view", async () => {
@@ -153,7 +153,7 @@ index 99f83d1b7..761620a07 100644
    };
    const view = render(
      <ProjectGroupsSheet
-@@ -239,3 +293,210 @@ it("keeps selected projects when the editor filters them from view", async () =>
+@@ -241,3 +295,210 @@ it("keeps selected projects when the editor filters them from view", async () =>
    fireEvent.click(view.getByText("Save"));
    await waitFor(() => expect(setProjectGroup).toHaveBeenCalledWith("project-two", "Clients"));
  });
@@ -381,7 +381,7 @@ index 3bd36c1d8..aa98a84aa 100644
  import { Field, FormTextInput } from "@/components/ui/form-field";
  import { SearchField } from "@/components/ui/search-field";
  import { confirmDialog } from "@/utils/confirm-dialog";
-@@ -26,6 +27,18 @@ export interface ProjectGroupsSheetProps {
+@@ -22,6 +23,18 @@ export interface ProjectGroupsSheetProps {
    onClose: () => void;
  }
  
@@ -400,7 +400,7 @@ index 3bd36c1d8..aa98a84aa 100644
  /** Edits one named group at a time; persistence stays with each owning host project. */
  export function ProjectGroupsSheet({
    visible,
-@@ -40,7 +53,9 @@ export function ProjectGroupsSheet({
+@@ -36,7 +49,9 @@ export function ProjectGroupsSheet({
          initialGroupName === null
            ? []
            : projects
@@ -411,7 +411,7 @@ index 3bd36c1d8..aa98a84aa 100644
                .map((project) => project.viewKey),
        ),
      [initialGroupName, projects],
-@@ -49,6 +64,8 @@ export function ProjectGroupsSheet({
+@@ -45,6 +60,8 @@ export function ProjectGroupsSheet({
    const [members, setMembers] = useState(initialMembers);
    const [error, setError] = useState<string | null>(null);
    const [saving, setSaving] = useState(false);
@@ -420,7 +420,7 @@ index 3bd36c1d8..aa98a84aa 100644
    const [search, setSearch] = useState("");
    const [includeOtherGroups, setIncludeOtherGroups] = useState(false);
    const initializedEditorKey = useRef<string | null>(null);
-@@ -64,27 +81,39 @@ export function ProjectGroupsSheet({
+@@ -60,27 +77,39 @@ export function ProjectGroupsSheet({
      setName(initialGroupName ?? "");
      setMembers(initialMembers);
      setError(null);
@@ -464,7 +464,7 @@ index 3bd36c1d8..aa98a84aa 100644
        const isVisibleByGroup =
          includeOtherGroups ||
          project.groupName === null ||
-@@ -103,8 +132,8 @@ export function ProjectGroupsSheet({
+@@ -99,8 +128,8 @@ export function ProjectGroupsSheet({
      [],
    );
    const includeOtherGroupsAccessibilityState = useMemo(
@@ -475,7 +475,7 @@ index 3bd36c1d8..aa98a84aa 100644
    );
    const header = useMemo<SheetHeader>(
      () => ({ title: initialGroupName ? "Edit project group" : "New project group" }),
-@@ -120,7 +149,50 @@ export function ProjectGroupsSheet({
+@@ -116,7 +145,50 @@ export function ProjectGroupsSheet({
      });
    }, []);
  
@@ -526,7 +526,7 @@ index 3bd36c1d8..aa98a84aa 100644
      const trimmedName = name.trim();
      if (!trimmedName) {
        setError("Enter a group name.");
-@@ -130,61 +202,42 @@ export function ProjectGroupsSheet({
+@@ -126,61 +198,42 @@ export function ProjectGroupsSheet({
        setError("Select at least one project.");
        return;
      }
@@ -613,7 +613,7 @@ index 3bd36c1d8..aa98a84aa 100644
        return;
      }
      const confirmed = await confirmDialog({
-@@ -195,40 +248,18 @@ export function ProjectGroupsSheet({
+@@ -191,40 +244,18 @@ export function ProjectGroupsSheet({
        destructive: true,
      });
      if (!confirmed) return;
@@ -665,7 +665,7 @@ index 3bd36c1d8..aa98a84aa 100644
  
    const handleRemove = useCallback(() => {
      void remove();
-@@ -236,6 +267,9 @@ export function ProjectGroupsSheet({
+@@ -232,6 +263,9 @@ export function ProjectGroupsSheet({
    const handleSave = useCallback(() => {
      void save();
    }, [save]);
@@ -675,7 +675,7 @@ index 3bd36c1d8..aa98a84aa 100644
    const footer = useMemo(
      () => (
        <View style={styles.footer}>
-@@ -244,27 +278,33 @@ export function ProjectGroupsSheet({
+@@ -240,27 +274,33 @@ export function ProjectGroupsSheet({
              variant="outline"
              size="md"
              onPress={handleRemove}
@@ -714,7 +714,7 @@ index 3bd36c1d8..aa98a84aa 100644
        header={header}
        footer={footer}
        desktopMaxWidth={440}
-@@ -275,7 +315,7 @@ export function ProjectGroupsSheet({
+@@ -271,7 +311,7 @@ export function ProjectGroupsSheet({
            testID="project-group-name"
            initialValue={name}
            onChangeText={setName}
@@ -723,7 +723,7 @@ index 3bd36c1d8..aa98a84aa 100644
            placeholder="Projects"
          />
        </Field>
-@@ -290,11 +330,11 @@ export function ProjectGroupsSheet({
+@@ -286,11 +326,11 @@ export function ProjectGroupsSheet({
            testID="project-group-search"
            clearTestID="project-group-search-clear"
          />
@@ -737,7 +737,7 @@ index 3bd36c1d8..aa98a84aa 100644
            onPress={toggleIncludeOtherGroups}
            style={styles.includeOtherGroups}
            testID="project-group-include-other-groups"
-@@ -305,7 +345,7 @@ export function ProjectGroupsSheet({
+@@ -301,7 +341,7 @@ export function ProjectGroupsSheet({
              ) : null}
            </View>
            <Text style={styles.includeOtherGroupsLabel}>Include projects in other groups</Text>
@@ -746,7 +746,7 @@ index 3bd36c1d8..aa98a84aa 100644
        </View>
        <ScrollView style={styles.projects} contentContainerStyle={styles.projectsContent}>
          {visibleProjects.length > 0 ? (
-@@ -315,7 +355,7 @@ export function ProjectGroupsSheet({
+@@ -311,7 +351,7 @@ export function ProjectGroupsSheet({
                project={project}
                enabled={editable(project)}
                selected={members.has(project.viewKey)}
@@ -755,7 +755,7 @@ index 3bd36c1d8..aa98a84aa 100644
                onToggle={toggleMember}
              />
            ))
-@@ -348,7 +388,7 @@ function ProjectGroupMemberRow({
+@@ -344,7 +384,7 @@ function ProjectGroupMemberRow({
      [enabled, saving, selected],
    );
    return (
@@ -764,7 +764,7 @@ index 3bd36c1d8..aa98a84aa 100644
        testID={`project-group-project-${project.viewKey}`}
        accessibilityRole="checkbox"
        accessibilityState={accessibilityState}
-@@ -362,7 +402,7 @@ function ProjectGroupMemberRow({
+@@ -358,7 +398,7 @@ function ProjectGroupMemberRow({
        <Text style={[styles.projectName, !enabled && styles.projectNameDisabled]} numberOfLines={1}>
          {project.projectName}
        </Text>
