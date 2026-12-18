@@ -444,6 +444,7 @@ function isStoredWorkspaceIdentity(raw: Record<string, unknown>): boolean {
     isNullableString(raw.projectDisplayName) &&
     isNullableString(raw.projectCustomName) &&
     isNullableString(raw.projectCustomIconRevision) &&
+    (raw.projectGroupName === undefined || isNullableString(raw.projectGroupName)) &&
     isNullableString(raw.projectRootPath) &&
     (raw.parentWorkspaceId === undefined || typeof raw.parentWorkspaceId === "string") &&
     typeof raw.workspaceDirectory === "string" &&
@@ -542,6 +543,7 @@ function parseStoredProject(payload: string, expectedId: string): StoredProject 
     typeof raw.projectDisplayName !== "string" ||
     !isNullableString(raw.projectCustomName) ||
     !isNullableString(raw.projectCustomIconRevision) ||
+    (raw.projectGroupName !== undefined && !isNullableString(raw.projectGroupName)) ||
     typeof raw.projectRootPath !== "string" ||
     typeof raw.projectKind !== "string" ||
     !PROJECT_KINDS.has(raw.projectKind)
@@ -989,6 +991,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,
     projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
+    projectGroupName: workspace.projectGroupName ?? null,
     projectRootPath: workspace.projectRootPath,
     workspaceDirectory: workspace.workspaceDirectory,
     worktreeSlug: workspace.worktreeSlug,
@@ -1036,6 +1039,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
     projectDisplayName: project.projectDisplayName,
     projectCustomName: project.projectCustomName,
     projectCustomIconRevision: project.projectCustomIconRevision ?? null,
+    projectGroupName: project.projectGroupName ?? null,
     projectIconRevision: project.projectIconRevision,
     projectRootPath: project.projectRootPath,
     projectKind: project.projectKind,
