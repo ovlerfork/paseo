@@ -55,6 +55,7 @@ import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useSidebarModelStores } from "./model-provider";
+import { NewProjectGroupAction, ProjectGroupHeaderActions } from "./project-groups-view";
 import { resolveNoProjectCreateServerId } from "./projection";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
@@ -114,7 +115,12 @@ function DisplayMenuAction() {
 }
 
 // One element for every render, so SidebarSectionHeader's `actions` prop keeps its identity.
-const displayMenuAction = <DisplayMenuAction />;
+const displayMenuAction = (
+  <>
+    <NewProjectGroupAction />
+    <DisplayMenuAction />
+  </>
+);
 
 function navigateToCreateTarget(
   target: CreateTarget,
@@ -517,7 +523,7 @@ function GroupHeaderBody({
     header.chevron === "afterTitle" || (header.chevron === "adaptive" && isTouchSizing);
   const showTrailingChevron =
     header.chevron === "trailing" || (header.chevron === "adaptive" && !isTouchSizing);
-  const hasTrailingActions = create !== null || showTrailingChevron;
+  const hasTrailingActions = create !== null || showTrailingChevron || !!header.projectGroup;
 
   let createAccessibilityLabel = "";
   if (create) {
@@ -552,6 +558,7 @@ function GroupHeaderBody({
       </View>
       {hasTrailingActions ? (
         <View style={sidebarGroupStyles.trailingActions}>
+          {header.projectGroup ? <ProjectGroupHeaderActions group={header.projectGroup} /> : null}
           {create ? (
             <SidebarGroupNewWorkspaceButton
               accessibilityLabel={createAccessibilityLabel}
