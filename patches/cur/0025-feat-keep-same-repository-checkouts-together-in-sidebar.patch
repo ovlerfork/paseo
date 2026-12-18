@@ -1,0 +1,641 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Keep checkouts and worktrees of one repository together in
+ the sidebar
+
+Projects on the same host that share a project key are shown as one
+project. One of them is the primary placement; the others are carried
+as extra project ids so removal, new-workspace routing and the project
+lists still reach all of them.
+
+diff --git a/packages/app/src/projects/host-project-model.ts b/packages/app/src/projects/host-project-model.ts
+index ec7e64cc57..eb945ec09a 100644
+--- a/packages/app/src/projects/host-project-model.ts
++++ b/packages/app/src/projects/host-project-model.ts
+@@ -5,6 +5,7 @@ import type {
+ } from "@/projects/workspace-structure";
+ import { createProjectViewKey } from "@/projects/workspace-structure";
+ import { compareNames, compareText } from "@/utils/collation";
++import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
+ 
+ export type HostProjectListItem = WorkspaceStructureProject;
+ 
+@@ -166,9 +167,10 @@ export function resolveExactHostProjectCandidate(input: {
+ }): HostProjectListItem | null {
+   const candidatePlacement = getHostProjectId(input.candidate, input.serverId);
+   if (candidatePlacement) {
+-    const exactPlacement = input.projects.find(
+-      (project) => getHostProjectId(project, input.serverId) === candidatePlacement,
+-    );
++    const exactPlacement = input.projects.find((project) => {
++      const placement = getHostProjectPlacement(project, input.serverId);
++      return placement ? allProjectIdsOfPlacement(placement).includes(candidatePlacement) : false;
++    });
+     if (exactPlacement) return exactPlacement;
+   }
+ 
+diff --git a/packages/app/src/projects/same-host-projects.test.ts b/packages/app/src/projects/same-host-projects.test.ts
+new file mode 100644
+index 0000000000..13ad8747ca
+--- /dev/null
++++ b/packages/app/src/projects/same-host-projects.test.ts
+@@ -0,0 +1,211 @@
++import { describe, expect, test } from "vitest";
++import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
++import { expandSameHostTargets, mergeSameHostProjects } from "./same-host-projects";
++import { buildWorkspaceStructureProjects } from "./workspace-structure";
++import { resolveExactHostProjectCandidate, type HostProjectListItem } from "./host-project-model";
++import { getProjectRemoveReadiness } from "./project-remove";
++import { buildProjects } from "@/utils/projects";
++
++const KEY = "remote:github.com/acme/app";
++
++function project(id: string, root: string, custom: string | null = null, key: string | null = KEY) {
++  return {
++    projectId: id,
++    projectKey: key,
++    projectDisplayName: "acme/app",
++    projectCustomName: custom,
++    projectRootPath: root,
++    projectKind: "git",
++  } as ProjectDescriptor;
++}
++
++function workspace(id: string, projectId: string, root: string, archivingAt: string | null = null) {
++  return {
++    createdAt: null,
++    lastUserMessageAt: null,
++    id,
++    projectId,
++    projectDisplayName: "acme/app",
++    projectCustomName: null,
++    projectRootPath: root,
++    workspaceDirectory: root,
++    projectKind: "git",
++    workspaceKind: "local_checkout",
++    name: id,
++    status: "done",
++    statusEnteredAt: null,
++    archivingAt,
++    diffStat: null,
++    scripts: [],
++  } as WorkspaceDescriptor;
++}
++
++describe("same-host project merge", () => {
++  const projects = [project("p-a", "/a"), project("p-b", "/b"), project("p-c", "/c", "Mine")];
++
++  test("prefers a project with live workspaces, then a custom name, then the lowest id", () => {
++    const withWorkspaces = mergeSameHostProjects({
++      projects,
++      workspaces: [workspace("w", "p-b", "/b")],
++    });
++    expect(withWorkspaces.projects.map((p) => p.projectId)).toEqual(["p-b"]);
++    expect(withWorkspaces.extraProjectIdsByPrimary.get("p-b")).toEqual(["p-a", "p-c"]);
++
++    const archivedOnly = mergeSameHostProjects({
++      projects,
++      workspaces: [workspace("w", "p-b", "/b", "2026-01-01")],
++    });
++    expect(archivedOnly.projects[0]?.projectId).toBe("p-c");
++
++    const none = mergeSameHostProjects({
++      projects: projects.slice(0, 2),
++      workspaces: [],
++    });
++    expect(none.projects[0]?.projectId).toBe("p-a");
++  });
++
++  test("keeps projects without a shared key separate", () => {
++    const merged = mergeSameHostProjects({
++      projects: [project("p-a", "/a", null, null), project("p-b", "/b", null, null)],
++      workspaces: [],
++    });
++    expect(merged.projects).toHaveLength(2);
++  });
++
++  test("a custom name on a non-primary project still names the merged project", () => {
++    const merged = mergeSameHostProjects({
++      projects,
++      workspaces: [workspace("w", "p-a", "/a")],
++    });
++    expect(merged.projects[0]).toMatchObject({
++      projectId: "p-a",
++      projectCustomName: "Mine",
++    });
++  });
++
++  test("expands placements into one target per project id without repeats", () => {
++    expect(
++      expandSameHostTargets([
++        { serverId: "h", projectId: "p-a", extraProjectIds: ["p-b", "p-a"] },
++        { serverId: "g", projectId: "p-a" },
++      ]),
++    ).toEqual([
++      { serverId: "h", projectId: "p-a" },
++      { serverId: "h", projectId: "p-b" },
++      { serverId: "g", projectId: "p-a" },
++    ]);
++  });
++});
++
++describe("same-host projects in the structure", () => {
++  const session = {
++    serverId: "host-a",
++    projects: [project("p-a", "/a"), project("p-b", "/b")],
++    workspaces: [workspace("w-a", "p-a", "/a"), workspace("w-b", "p-b", "/b")],
++  };
++
++  test("shows one entry under the shared key holding every workspace", () => {
++    const [entry, ...rest] = buildWorkspaceStructureProjects({
++      sessions: [session],
++    });
++    expect(rest).toEqual([]);
++    expect(entry?.viewKey).toBe(KEY);
++    expect(entry?.workspaceKeys.sort()).toEqual(["host-a:w-a", "host-a:w-b"]);
++    expect(entry?.hosts).toHaveLength(1);
++    expect(entry?.hosts[0]).toMatchObject({
++      projectId: "p-a",
++      extraProjectIds: ["p-b"],
++    });
++  });
++
++  test("merges across hosts too and leaves a single-project host without extras", () => {
++    const [entry] = buildWorkspaceStructureProjects({
++      sessions: [
++        session,
++        {
++          serverId: "host-b",
++          projects: [project("p-z", "/z")],
++          workspaces: [workspace("w-z", "p-z", "/z")],
++        },
++      ],
++    });
++    expect(entry?.hosts.map((host) => host.extraProjectIds)).toEqual([["p-b"], undefined]);
++  });
++
++  test("removal reaches every merged project id", () => {
++    const [entry] = buildWorkspaceStructureProjects({ sessions: [session] });
++    const readiness = getProjectRemoveReadiness({
++      project: { hosts: expandSameHostTargets(entry!.hosts) },
++      supportsProjectRemove: () => true,
++    });
++    expect(readiness).toEqual({
++      kind: "ready",
++      targets: [
++        { serverId: "host-a", projectId: "p-a" },
++        { serverId: "host-a", projectId: "p-b" },
++      ],
++    });
++  });
++
++  test("a route to a merged project id resolves to the merged entry", () => {
++    const [entry] = buildWorkspaceStructureProjects({ sessions: [session] });
++    const candidate = {
++      viewKey: "route",
++      projectKey: null,
++      projectName: "x",
++      projectKind: "git",
++      iconWorkingDir: "/b",
++      hosts: [
++        {
++          serverId: "host-a",
++          projectId: "p-b",
++          iconWorkingDir: "/b",
++          worktreeSupport: "unknown",
++        },
++      ],
++      workspaceKeys: [],
++    } as HostProjectListItem;
++    expect(
++      resolveExactHostProjectCandidate({
++        candidate,
++        projects: [entry!],
++        serverId: "host-a",
++      }),
++    ).toBe(entry);
++  });
++
++  test("buildProjects lists the workspaces of merged projects under one entry", () => {
++    const result = buildProjects({
++      hosts: [
++        {
++          serverId: "host-a",
++          serverName: "A",
++          isOnline: true,
++          projects: session.projects,
++          workspaces: session.workspaces,
++        },
++      ],
++    } as never);
++    expect(result.projects).toHaveLength(1);
++    expect(result.projects[0]?.totalWorkspaceCount).toBe(2);
++  });
++
++  test("the host entry carries the merged ids and keeps the primary's checkout as repo root", () => {
++    const result = buildProjects({
++      hosts: [
++        {
++          serverId: "host-a",
++          serverName: "A",
++          isOnline: true,
++          projects: session.projects,
++          workspaces: [session.workspaces[1], session.workspaces[0]],
++        },
++      ],
++    } as never);
++    expect(result.projects[0]?.hosts[0]).toMatchObject({
++      projectId: "p-a",
++      extraProjectIds: ["p-b"],
++      repoRoot: "/a",
++    });
++  });
++});
+diff --git a/packages/app/src/projects/same-host-projects.ts b/packages/app/src/projects/same-host-projects.ts
+new file mode 100644
+index 0000000000..1c5ca038ee
+--- /dev/null
++++ b/packages/app/src/projects/same-host-projects.ts
+@@ -0,0 +1,109 @@
++import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
++import { compareText } from "@/utils/collation";
++
++/**
++ * A host can hold several projects that share one project key: another checkout or worktree of
++ * a repository the sidebar already shows. They display as one project; one of them is the
++ * primary and the rest travel as `extraProjectIds` on its host placement.
++ */
++export interface SameHostProjectMerge {
++  /** One descriptor per merged group (and every project without a shared key), primary first. */
++  projects: ProjectDescriptor[];
++  /** Primary project id -> ids of the other projects merged into it. */
++  extraProjectIdsByPrimary: Map<string, string[]>;
++}
++
++function pickPrimary(
++  candidates: ProjectDescriptor[],
++  activeWorkspaceCounts: Map<string, number>,
++): ProjectDescriptor {
++  const ranked = [...candidates].sort(
++    (left, right) =>
++      Number((activeWorkspaceCounts.get(right.projectId) ?? 0) > 0) -
++        Number((activeWorkspaceCounts.get(left.projectId) ?? 0) > 0) ||
++      Number(Boolean(right.projectCustomName)) - Number(Boolean(left.projectCustomName)) ||
++      compareText(left.projectId, right.projectId),
++  );
++  return ranked[0] as ProjectDescriptor;
++}
++
++export function mergeSameHostProjects(input: {
++  projects: readonly ProjectDescriptor[];
++  workspaces: ReadonlyArray<
++    Pick<WorkspaceDescriptor, "archivingAt"> & { projectId: string | null }
++  >;
++}): SameHostProjectMerge {
++  const activeWorkspaceCounts = new Map<string, number>();
++  for (const workspace of input.workspaces) {
++    if (workspace.archivingAt != null || workspace.projectId === null) continue;
++    activeWorkspaceCounts.set(
++      workspace.projectId,
++      (activeWorkspaceCounts.get(workspace.projectId) ?? 0) + 1,
++    );
++  }
++
++  const byKey = new Map<string, ProjectDescriptor[]>();
++  for (const project of input.projects) {
++    if (!project.projectKey) continue;
++    const group = byKey.get(project.projectKey);
++    if (group) group.push(project);
++    else byKey.set(project.projectKey, [project]);
++  }
++
++  const projects: ProjectDescriptor[] = [];
++  const extraProjectIdsByPrimary = new Map<string, string[]>();
++  const emitted = new Set<string>();
++  for (const project of input.projects) {
++    const group = project.projectKey ? byKey.get(project.projectKey) : undefined;
++    if (!group || group.length < 2) {
++      projects.push(project);
++      continue;
++    }
++    if (emitted.has(project.projectKey as string)) continue;
++    emitted.add(project.projectKey as string);
++    const primary = pickPrimary(group, activeWorkspaceCounts);
++    const others = group.filter((entry) => entry !== primary);
++    const customName =
++      primary.projectCustomName ??
++      others
++        .filter((entry) => entry.projectCustomName)
++        .sort((left, right) => compareText(left.projectId, right.projectId))[0]
++        ?.projectCustomName ??
++      null;
++    projects.push({ ...primary, projectCustomName: customName });
++    extraProjectIdsByPrimary.set(
++      primary.projectId,
++      others.map((entry) => entry.projectId).sort(compareText),
++    );
++  }
++  return { projects, extraProjectIdsByPrimary };
++}
++
++/** Every project id behind a host placement: the primary first, then the merged ones. */
++export function allProjectIdsOfPlacement(placement: {
++  projectId: string;
++  extraProjectIds?: readonly string[];
++}): string[] {
++  return [placement.projectId, ...(placement.extraProjectIds ?? [])];
++}
++
++/** Expands placements into one target per project id, for actions that must reach all of them. */
++export function expandSameHostTargets<
++  T extends {
++    serverId: string;
++    projectId: string;
++    extraProjectIds?: readonly string[];
++  },
++>(hosts: readonly T[]): Array<{ serverId: string; projectId: string }> {
++  const seen = new Set<string>();
++  const targets: Array<{ serverId: string; projectId: string }> = [];
++  for (const host of hosts) {
++    for (const projectId of allProjectIdsOfPlacement(host)) {
++      const key = JSON.stringify([host.serverId, projectId]);
++      if (seen.has(key)) continue;
++      seen.add(key);
++      targets.push({ serverId: host.serverId, projectId });
++    }
++  }
++  return targets;
++}
+diff --git a/packages/app/src/projects/use-remove-project.ts b/packages/app/src/projects/use-remove-project.ts
+index 58e61de918..67adf471f2 100644
+--- a/packages/app/src/projects/use-remove-project.ts
++++ b/packages/app/src/projects/use-remove-project.ts
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useRef, useState } from "react";
++import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { useTranslation } from "react-i18next";
+ import type { TFunction } from "i18next";
+ import { useToast } from "@/contexts/toast-context";
+@@ -7,6 +7,7 @@ import {
+   removeProjectFromHosts,
+   type ProjectRemoveTarget,
+ } from "@/projects/project-remove";
++import { expandSameHostTargets } from "@/projects/same-host-projects";
+ import { getHostRuntimeStore } from "@/runtime/host-runtime";
+ import { confirmDialog } from "@/utils/confirm-dialog";
+ import {
+@@ -66,11 +67,12 @@ export function formatProjectRemoveConfirmationMessage(
+  */
+ export function useRemoveProject(input: {
+   displayName: string;
+-  hosts: readonly ProjectRemoveTarget[];
++  hosts: ReadonlyArray<ProjectRemoveTarget & { extraProjectIds?: readonly string[] }>;
+   targetKey?: string;
+   onRemoved?: () => void;
+ }) {
+-  const { displayName, hosts, targetKey, onRemoved } = input;
++  const { displayName, targetKey, onRemoved } = input;
++  const hosts = useMemo(() => expandSameHostTargets(input.hosts), [input.hosts]);
+   const { t } = useTranslation();
+   const toast = useToast();
+   const [isRemoving, setIsRemoving] = useState(false);
+diff --git a/packages/app/src/projects/workspace-structure.test.ts b/packages/app/src/projects/workspace-structure.test.ts
+index ba8bc1431f..4794d5ded6 100644
+--- a/packages/app/src/projects/workspace-structure.test.ts
++++ b/packages/app/src/projects/workspace-structure.test.ts
+@@ -69,7 +69,7 @@ describe("buildWorkspaceStructureProjects", () => {
+     });
+   });
+ 
+-  test("keeps two clones with the same key on one host separate", () => {
++  test("groups two clones with the same key on one host", () => {
+     const key = "remote:github.com/acme/app";
+     const result = buildWorkspaceStructureProjects({
+       sessions: [
+@@ -87,16 +87,17 @@ describe("buildWorkspaceStructureProjects", () => {
+       ],
+     });
+ 
+-    expect(result).toHaveLength(2);
+-    expect(result.map((item) => item.projectKey)).toEqual([key, key]);
+-    expect(result.map((item) => item.hosts[0]?.projectId).sort()).toEqual(["prj_one", "prj_two"]);
+-    expect(result.map((item) => item.workspaceKeys[0]).sort()).toEqual([
++    expect(result).toHaveLength(1);
++    expect(result[0]?.projectKey).toBe(key);
++    expect(result[0]?.hosts[0]?.projectId).toBe("prj_one");
++    expect(result[0]?.hosts[0]?.extraProjectIds).toEqual(["prj_two"]);
++    expect([...(result[0]?.workspaceKeys ?? [])].sort()).toEqual([
+       "host-a:ws-one",
+       "host-a:ws-two",
+     ]);
+   });
+ 
+-  test("does not let project order choose which same-host clone groups with another host", () => {
++  test("groups same-host clones with another host whatever the project order", () => {
+     const key = "remote:github.com/acme/app";
+     const hostAProjects = [
+       project({ id: "prj_one", key, root: "/repos/one" }),
+@@ -124,9 +125,12 @@ describe("buildWorkspaceStructureProjects", () => {
+     const forward = build(hostAProjects);
+     const reversed = build(hostAProjects.toReversed());
+ 
+-    expect(forward).toHaveLength(3);
++    expect(forward).toHaveLength(1);
+     expect(identitiesByProjectId(forward)).toEqual(identitiesByProjectId(reversed));
+-    expect(new Set(Object.values(identitiesByProjectId(forward))).size).toBe(3);
++    expect(forward[0]?.hosts.map((host) => host.projectId).sort()).toEqual([
++      "prj_one",
++      "prj_remote",
++    ]);
+   });
+ 
+   test("keeps projects without persisted keys scoped to their host", () => {
+diff --git a/packages/app/src/projects/workspace-structure.ts b/packages/app/src/projects/workspace-structure.ts
+index 5f6829fd06..1618bb3219 100644
+--- a/packages/app/src/projects/workspace-structure.ts
++++ b/packages/app/src/projects/workspace-structure.ts
+@@ -1,6 +1,7 @@
+ import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+ import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
+ import { compareNames, compareText } from "@/utils/collation";
++import { mergeSameHostProjects } from "@/projects/same-host-projects";
+ 
+ export interface WorkspaceStructureHostPlacement {
+   serverId: string;
+@@ -9,6 +10,8 @@ export interface WorkspaceStructureHostPlacement {
+   worktreeSupport: "supported" | "unsupported" | "unknown";
+   customIconRevision?: string | null;
+   iconRevision?: string;
++  /** Other projects on this host that are another checkout or worktree of the same repository. */
++  extraProjectIds?: string[];
+ }
+ 
+ export interface WorkspaceStructureProject {
+@@ -60,8 +63,17 @@ export function buildWorkspaceStructureProjects(input: {
+   const keyCountsByServer = new Map<string, Map<string, number>>();
+   const viewKeyByServerProjectId = new Map<string, Map<string, string>>();
+ 
+-  for (const session of input.sessions) {
+-    for (const project of session.projects) {
++  const extraProjectIdsByServer = new Map<string, Map<string, string[]>>();
++  const sessions = input.sessions.map((session) => ({
++    ...session,
++    projects: Array.from(session.projects),
++    workspaces: Array.from(session.workspaces),
++  }));
++
++  for (const session of sessions) {
++    const merged = mergeSameHostProjects(session);
++    extraProjectIdsByServer.set(session.serverId, merged.extraProjectIdsByPrimary);
++    for (const project of merged.projects) {
+       projectEntries.push({ serverId: session.serverId, project });
+       const sharedKey = project.projectKey ?? null;
+       if (sharedKey) {
+@@ -82,14 +94,18 @@ export function buildWorkspaceStructureProjects(input: {
+       allocatedViewKeys,
+       serverId,
+       project,
++      extraProjectIds: extraProjectIdsByServer.get(serverId)?.get(project.projectId),
+     });
+-    getOrCreate(viewKeyByServerProjectId, serverId, () => new Map()).set(
++    const viewKeys = getOrCreate(viewKeyByServerProjectId, serverId, () => new Map());
++    for (const projectId of [
+       project.projectId,
+-      viewKey,
+-    );
++      ...(extraProjectIdsByServer.get(serverId)?.get(project.projectId) ?? []),
++    ]) {
++      viewKeys.set(projectId, viewKey);
++    }
+   }
+ 
+-  for (const session of input.sessions) {
++  for (const session of sessions) {
+     for (const workspace of session.workspaces) {
+       const viewKey = viewKeyByServerProjectId.get(session.serverId)?.get(workspace.projectId);
+       if (!viewKey) continue;
+@@ -155,6 +171,7 @@ function addProjectToView(input: {
+   allocatedViewKeys: Set<string>;
+   serverId: string;
+   project: ProjectDescriptor;
++  extraProjectIds?: string[];
+ }): string {
+   const { byProject, keyCountsByServer, serverId, project } = input;
+   const sharedKey = project.projectKey ?? null;
+@@ -170,6 +187,7 @@ function addProjectToView(input: {
+     worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
+     customIconRevision: project.projectCustomIconRevision,
+     iconRevision: project.projectIconRevision,
++    ...(input.extraProjectIds?.length ? { extraProjectIds: input.extraProjectIds } : {}),
+   };
+   const draft = byProject.get(viewKey);
+   if (!draft) {
+diff --git a/packages/app/src/screens/new-workspace/project-selection.ts b/packages/app/src/screens/new-workspace/project-selection.ts
+index d3af9c9701..bd17345725 100644
+--- a/packages/app/src/screens/new-workspace/project-selection.ts
++++ b/packages/app/src/screens/new-workspace/project-selection.ts
+@@ -1,3 +1,4 @@
++import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
+ import {
+   getHostProjectId,
+   resolveEquivalentHostProjectCandidate,
+@@ -76,7 +77,7 @@ export function resolveInitialProjectSelectionSource(input: {
+         (host) =>
+           host.serverId === routeHost.serverId &&
+           Boolean(host.projectId) &&
+-          host.projectId === routeHost.projectId,
++          allProjectIdsOfPlacement(host).includes(routeHost.projectId),
+       ),
+     )
+   ) {
+diff --git a/packages/app/src/screens/project-settings-screen.tsx b/packages/app/src/screens/project-settings-screen.tsx
+index 550d9dc611..59f4f9522b 100644
+--- a/packages/app/src/screens/project-settings-screen.tsx
++++ b/packages/app/src/screens/project-settings-screen.tsx
+@@ -153,6 +153,7 @@ export default function ProjectSettingsScreen({
+             {
+               serverId: shownTarget.selectedHost.serverId,
+               projectId: shownTarget.selectedHost.projectId,
++              extraProjectIds: shownTarget.selectedHost.extraProjectIds,
+             },
+           ]
+         : [],
+diff --git a/packages/app/src/utils/projects.ts b/packages/app/src/utils/projects.ts
+index 3136476b74..c7068ed103 100644
+--- a/packages/app/src/utils/projects.ts
++++ b/packages/app/src/utils/projects.ts
+@@ -1,4 +1,5 @@
+ import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
++import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
+ import type { HostProjectListItem } from "@/projects/host-project-model";
+ import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+ import { selectPrHintFromStatus } from "@/git/pr-hint";
+@@ -21,6 +22,8 @@ export interface WorkspaceSummary {
+ export interface ProjectHostEntry {
+   serverId: string;
+   projectId: string;
++  /** Other projects on this host merged into this one (same repository, another checkout). */
++  extraProjectIds?: string[];
+   projectName: string;
+   projectCustomName: string | null;
+   serverName: string;
+@@ -88,6 +91,7 @@ export function getProjectHostEntry(
+ interface HostGroup {
+   serverId: string;
+   projectId: string;
++  extraProjectIds?: string[];
+   projectName: string;
+   projectCustomName: string | null;
+   serverName: string;
+@@ -133,10 +137,13 @@ function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
+ }
+ 
+ function resolveHostRepoRoot(input: {
++  projectId: string;
+   projectRoot: string;
+   workspaces: readonly WorkspaceDescriptor[];
+ }): string {
+-  return input.workspaces[0]?.projectRootPath || input.projectRoot;
++  // Merged checkouts of the same repository contribute workspaces; settings and icons stay with the primary project.
++  const own = input.workspaces.find((workspace) => workspace.projectId === input.projectId);
++  return (own ?? input.workspaces[0])?.projectRootPath || input.projectRoot;
+ }
+ 
+ /**
+@@ -172,11 +179,16 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
+ function toHostEntry(group: HostGroup): ProjectHostEntry {
+   const repoRoot = resolveHostRepoRoot(group);
+   const canonical =
++    group.workspaces.find(
++      (workspace) =>
++        workspace.projectId === group.projectId && workspace.projectRootPath === repoRoot,
++    ) ??
+     group.workspaces.find((workspace) => workspace.projectRootPath === repoRoot) ??
+     group.workspaces[0];
+   return {
+     serverId: group.serverId,
+     projectId: group.projectId,
++    ...(group.extraProjectIds?.length ? { extraProjectIds: group.extraProjectIds } : {}),
+     projectName: group.projectName,
+     projectCustomName: group.projectCustomName,
+     serverName: group.serverName,
+@@ -246,6 +258,7 @@ function addHostProjects(
+       group.hostsByServerId.set(host.serverId, {
+         serverId: host.serverId,
+         projectId,
++        extraProjectIds: placement.extraProjectIds,
+         projectName: customName?.displayName ?? hostProject.projectName,
+         projectCustomName: customName?.customName ?? null,
+         serverName: host.serverName,
+@@ -268,7 +281,9 @@ function attachHostWorkspaces(
+     hostProjects.flatMap((project) =>
+       project.hosts
+         .filter((placement) => placement.serverId === host.serverId && placement.projectId)
+-        .map((placement) => [placement.projectId!, project.viewKey] as const),
++        .flatMap((placement) =>
++          allProjectIdsOfPlacement(placement).map((id) => [id, project.viewKey] as const),
++        ),
+     ),
+   );
+ 

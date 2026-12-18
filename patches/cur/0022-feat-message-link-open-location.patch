@@ -5,7 +5,7 @@ Subject: [PATCH] Choose where AI message links open
 
 
 diff --git a/packages/app/src/assistant-file-links/provider.tsx b/packages/app/src/assistant-file-links/provider.tsx
-index 53eb86798..1cbc2a036 100644
+index 488e0dce5c..fe1f1398bc 100644
 --- a/packages/app/src/assistant-file-links/provider.tsx
 +++ b/packages/app/src/assistant-file-links/provider.tsx
 @@ -30,6 +30,7 @@ export interface AssistantFileLinkResolverConfig {
@@ -37,10 +37,10 @@ index 53eb86798..1cbc2a036 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 57d5521f9..9ddc0e7a1 100644
+index c649bab852..d924a7d923 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
-@@ -66,6 +66,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
+@@ -108,6 +108,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
    muted?: boolean;
    selectable?: boolean;
    streaming?: boolean;
@@ -49,7 +49,7 @@ index 57d5521f9..9ddc0e7a1 100644
    agentCommands?: boolean;
    /**
     * Which link and image destinations are allowed.
-@@ -183,6 +185,7 @@ const MarkdownPart = memo(function MarkdownPart({
+@@ -236,6 +238,7 @@ const MarkdownPart = memo(function MarkdownPart({
    selectable = true,
    streaming = false,
    preStabilized = false,
@@ -57,7 +57,7 @@ index 57d5521f9..9ddc0e7a1 100644
    agentCommands: _agentCommands,
    destinations = "host",
    forgeShorthand = true,
-@@ -239,7 +242,8 @@ const MarkdownPart = memo(function MarkdownPart({
+@@ -294,7 +297,8 @@ const MarkdownPart = memo(function MarkdownPart({
      } else if (link.kind === "command") {
        commandHints?.insert(link.command);
      } else if (link.kind === "source") {
@@ -68,10 +68,10 @@ index 57d5521f9..9ddc0e7a1 100644
    });
    const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index ab1b35f69..afff6115b 100644
+index a117f50ee1..9fc2743f52 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
-@@ -133,6 +133,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps)
+@@ -239,6 +239,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
        {...copyAnchorProps}
        href={resolvedHref}
        style={anchorStyle}
@@ -82,7 +82,7 @@ index ab1b35f69..afff6115b 100644
        onMouseLeave={handleMouseLeave}
        onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index 38337173e..338eb781f 100644
+index 38337173e1..338eb781f7 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
 @@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
@@ -135,10 +135,10 @@ index 38337173e..338eb781f 100644
          occurrenceKey={occurrenceKey}
          itemTimestampMs={phase === "complete" ? timestamp : undefined}
 diff --git a/packages/app/src/hooks/use-settings/storage.test.ts b/packages/app/src/hooks/use-settings/storage.test.ts
-index f2deafd20..3cb599051 100644
+index 7843fe3bbc..12ec73a4b8 100644
 --- a/packages/app/src/hooks/use-settings/storage.test.ts
 +++ b/packages/app/src/hooks/use-settings/storage.test.ts
-@@ -81,6 +81,24 @@ describe("loadAppSettingsFromStorage", () => {
+@@ -101,6 +101,24 @@ describe("loadAppSettingsFromStorage", () => {
      expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("steer");
    });
  
@@ -164,10 +164,10 @@ index f2deafd20..3cb599051 100644
      const stored = {
        theme: "dark",
 diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
-index b78312325..14a3cb24c 100644
+index 99041b4599..db276675e1 100644
 --- a/packages/app/src/hooks/use-settings/storage.ts
 +++ b/packages/app/src/hooks/use-settings/storage.ts
-@@ -98,6 +98,7 @@ export interface AppSettings {
+@@ -101,6 +101,7 @@ export interface AppSettings {
    language: AppLanguage;
    sendBehavior: SendBehavior;
    serviceUrlBehavior: ServiceUrlBehavior;
@@ -175,7 +175,7 @@ index b78312325..14a3cb24c 100644
    terminalScrollbackLines: number;
    uiFontFamily: string; // "" = platform default UI stack
    monoFontFamily: string; // "" = platform default mono stack
-@@ -162,6 +163,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
+@@ -166,6 +167,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
    language: "system",
    sendBehavior: "steer",
    serviceUrlBehavior: "ask",
@@ -183,7 +183,7 @@ index b78312325..14a3cb24c 100644
    terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
    uiFontFamily: "",
    monoFontFamily: "",
-@@ -246,6 +248,7 @@ const StoredAppSettingsSchema = z
+@@ -251,6 +253,7 @@ const StoredAppSettingsSchema = z
        .catch("system"),
      sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
      serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
@@ -192,10 +192,10 @@ index b78312325..14a3cb24c 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index 108a5192b..59fb958c8 100644
+index fd99447d85..425e0d23b0 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -2785,6 +2785,11 @@ export const en = {
+@@ -2783,6 +2783,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -208,10 +208,10 @@ index 108a5192b..59fb958c8 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index fe3eb7200..2cbc1ee67 100644
+index 645718f64a..d0a73578f6 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -2772,6 +2772,7 @@ export const ko: TranslationResources = {
+@@ -2781,6 +2781,7 @@ export const ko: TranslationResources = {
            side: "사이드 패널",
            explorer: "탐색기 사이드바",
          },
@@ -220,10 +220,10 @@ index fe3eb7200..2cbc1ee67 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 82f3a95c4..1a25ee946 100644
+index 7523d563cc..7e639eb0e7 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2717,7 +2717,17 @@ export const zhCN: TranslationResources = {
+@@ -2714,7 +2714,17 @@ export const zhCN: TranslationResources = {
        addRoute: "添加路径",
        activeRoute: "当前使用",
      },
@@ -243,7 +243,7 @@ index 82f3a95c4..1a25ee946 100644
        title: "编辑器",
        vimKeybindings: "Vim 键位",
 diff --git a/packages/app/src/screens/settings/open-location/open-location-section.tsx b/packages/app/src/screens/settings/open-location/open-location-section.tsx
-index fddc3e1f4..2b75cfbea 100644
+index fddc3e1f4b..2b75cfbeae 100644
 --- a/packages/app/src/screens/settings/open-location/open-location-section.tsx
 +++ b/packages/app/src/screens/settings/open-location/open-location-section.tsx
 @@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
@@ -300,10 +300,10 @@ index fddc3e1f4..2b75cfbea 100644
      </SettingsSection>
    );
 diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
-index 5a8d37685..2b41886cb 100644
+index bfd682ba54..712e4200fe 100644
 --- a/packages/app/src/screens/workspace/workspace-screen.tsx
 +++ b/packages/app/src/screens/workspace/workspace-screen.tsx
-@@ -3516,6 +3516,7 @@ function WorkspaceScreenContent({
+@@ -3628,6 +3628,7 @@ function WorkspaceScreenContent({
          onOpenWorkspaceFile={openMarkdownPath}
          onOpenBrowserUrl={handleOpenUrlInBrowserTab}
          toast={toast}

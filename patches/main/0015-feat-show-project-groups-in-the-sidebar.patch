@@ -1,0 +1,1988 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:36:46 +0000
+Subject: [PATCH] feat: show project groups in the sidebar
+
+Projects that share a group name sit together in a collapsible folder
+above the ungrouped projects. Each folder header shows how many of its
+workspaces await review, need input or are working, and how many
+projects it holds, and has an edit button. "New project group" in the
+Workspaces header opens the same editor.
+
+The editor searches the project list, can include projects from other
+groups, and writes the group to every host that holds a selected
+project. Writes that fail stay pending so Retry finishes the change.
+
+A project on several hosts belongs to a group only when every host
+names the same group. Folders are a level of the sidebar projection:
+they fold like the other groups, keep the selected workspace visible
+when folded, and number their workspaces for the 1-9 shortcuts in the
+order they are shown. The folder model, header actions and editor live
+in their own files; the projection, header and list only call them.
+
+diff --git a/packages/app/src/components/project-groups-sheet.test.tsx b/packages/app/src/components/project-groups-sheet.test.tsx
+new file mode 100644
+index 0000000000..993f8780c3
+--- /dev/null
++++ b/packages/app/src/components/project-groups-sheet.test.tsx
+@@ -0,0 +1,504 @@
++import { JSDOM } from "jsdom";
++import React from "react";
++import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++interface ButtonMockProps {
++  children?: React.ReactNode;
++  onPress?: () => void;
++  disabled?: boolean;
++  testID?: string;
++}
++
++interface AdaptiveModalSheetMockProps {
++  visible: boolean;
++  children?: React.ReactNode;
++  footer?: React.ReactNode;
++  onClose: () => void;
++}
++
++interface AdaptiveTextInputMockProps {
++  initialValue: string;
++  testID?: string;
++  editable?: boolean;
++  onChangeText?: (value: string) => void;
++}
++
++interface FieldMockProps {
++  children?: React.ReactNode;
++  error?: string | null;
++}
++
++function PressableMock({ children, onPress, disabled, testID }: ButtonMockProps) {
++  return (
++    <button type="button" data-testid={testID} disabled={disabled} onClick={onPress}>
++      {children}
++    </button>
++  );
++}
++
++function AdaptiveModalSheetMock({
++  visible,
++  children,
++  footer,
++  onClose,
++}: AdaptiveModalSheetMockProps) {
++  return visible ? (
++    <div>
++      {children}
++      {footer}
++      <button type="button" data-testid="project-group-dismiss" onClick={onClose}>
++        Dismiss
++      </button>
++    </div>
++  ) : null;
++}
++
++function AdaptiveTextInputMock({
++  initialValue,
++  testID,
++  editable,
++  onChangeText,
++}: AdaptiveTextInputMockProps) {
++  const handleChange = React.useCallback(
++    (event: React.FormEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value),
++    [onChangeText],
++  );
++  return (
++    <input
++      data-testid={testID}
++      defaultValue={initialValue}
++      disabled={editable === false}
++      onInput={handleChange}
++    />
++  );
++}
++
++function ButtonMock({ children, onPress, disabled }: ButtonMockProps) {
++  return (
++    <button type="button" disabled={disabled} onClick={onPress}>
++      {children}
++    </button>
++  );
++}
++
++function FieldMock({ children, error }: FieldMockProps) {
++  return (
++    <div>
++      {children}
++      {error ? <span>{error}</span> : null}
++    </div>
++  );
++}
++
++function SearchFieldMock({
++  value,
++  onChangeText,
++  testID,
++}: {
++  value: string;
++  onChangeText: (value: string) => void;
++  testID?: string;
++}) {
++  const handleSearchClients = React.useCallback(() => onChangeText("clients"), [onChangeText]);
++
++  return (
++    <>
++      <input data-testid={testID} value={value} readOnly />
++      <button type="button" data-testid={`${testID}-search-clients`} onClick={handleSearchClients}>
++        Search clients
++      </button>
++    </>
++  );
++}
++
++vi.mock("lucide-react-native/icons/check", () => ({ default: () => null }));
++vi.mock("react-native", () => ({
++  View: "div",
++  Text: "span",
++  ScrollView: "div",
++  Pressable: PressableMock,
++}));
++vi.mock("react-native-unistyles", () => ({
++  withUnistyles: <T,>(component: T) => component,
++  StyleSheet: {
++    create: (factory: (theme: object) => object) =>
++      factory({
++        spacing: { 1: 4, 2: 8, 3: 12 },
++        colors: {
++          foreground: "#000",
++          foregroundMuted: "#666",
++          border: "#ccc",
++          accent: "#06f",
++          accentForeground: "#fff",
++        },
++        fontSize: { sm: 12, base: 14 },
++      }),
++  },
++}));
++vi.mock("@/components/adaptive-modal-sheet", () => ({
++  AdaptiveModalSheet: AdaptiveModalSheetMock,
++}));
++vi.mock("@/components/ui/button", () => ({ Button: ButtonMock }));
++vi.mock("@/components/ui/press-highlight", () => ({ PressHighlight: PressableMock }));
++vi.mock("@/components/ui/form-field", () => ({
++  Field: FieldMock,
++  FormTextInput: AdaptiveTextInputMock,
++}));
++vi.mock("@/components/ui/search-field", () => ({ SearchField: SearchFieldMock }));
++vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
++const { setProjectGroup, hostClients } = vi.hoisted(() => ({
++  setProjectGroup: vi.fn(),
++  hostClients: new Map<
++    string,
++    { setProjectGroup: (projectId: string, groupName: string | null) => Promise<void> } | null
++  >(),
++}));
++
++vi.mock("@/runtime/host-runtime", () => ({
++  getHostRuntimeStore: () => ({
++    getClient: (serverId: string) => hostClients.get(serverId) ?? null,
++    getHosts: () => [
++      { serverId: "host", label: "Local" },
++      { serverId: "remote", label: "Remote" },
++    ],
++  }),
++}));
++
++import { confirmDialog } from "@/utils/confirm-dialog";
++import { ProjectGroupsSheet } from "./project-groups-sheet";
++
++beforeEach(() => {
++  setProjectGroup.mockReset();
++  hostClients.clear();
++  hostClients.set("host", { setProjectGroup });
++  vi.mocked(confirmDialog).mockReset();
++  vi.mocked(confirmDialog).mockResolvedValue(true);
++  const dom = new JSDOM("<!doctype html><html><body></body></html>");
++  vi.stubGlobal("window", dom.window);
++  vi.stubGlobal("document", dom.window.document);
++  vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
++  vi.stubGlobal("Node", dom.window.Node);
++  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++});
++
++afterEach(() => {
++  cleanup();
++  vi.unstubAllGlobals();
++});
++
++const project = {
++  viewKey: "one",
++  projectName: "One",
++  groupName: null,
++  hosts: [
++    {
++      serverId: "host",
++      projectId: "project",
++      groupName: null as string | null,
++      iconWorkingDir: "/repo",
++      worktreeSupport: "supported" as const,
++    },
++  ],
++  workspaces: [],
++  projectKind: "git" as const,
++  iconWorkingDir: "/repo",
++};
++
++describe("ProjectGroupsSheet", () => {
++  it("starts a new group without selecting existing ungrouped projects", () => {
++    const view = render(
++      <ProjectGroupsSheet
++        visible
++        projects={[project]}
++        capableHosts={new Map([["host", true]])}
++        initialGroupName={null}
++        onClose={vi.fn()}
++      />,
++    );
++    expect(view.getByTestId("project-group-project-one").textContent).not.toContain("✓");
++  });
++});
++
++it("keeps an in-progress selection when project descriptors update", () => {
++  const props = {
++    visible: true,
++    capableHosts: new Map([["host", true]]),
++    initialGroupName: null,
++    onClose: vi.fn(),
++  };
++  const view = render(<ProjectGroupsSheet {...props} projects={[project]} />);
++  const member = view.getByTestId("project-group-project-one");
++  fireEvent.click(member);
++  expect(member.textContent).toContain("✓");
++
++  view.rerender(
++    <ProjectGroupsSheet {...props} projects={[{ ...project, projectName: "One updated" }]} />,
++  );
++
++  expect(view.getByTestId("project-group-project-one").textContent).toContain("✓");
++});
++
++it("clears the final membership when saving an existing group", async () => {
++  const onClose = vi.fn();
++  const groupedProject = {
++    ...project,
++    groupName: "Clients",
++    hosts: [{ ...project.hosts[0], groupName: "Clients" }],
++  };
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[groupedProject]}
++      capableHosts={new Map([["host", true]])}
++      initialGroupName="Clients"
++      onClose={onClose}
++    />,
++  );
++
++  fireEvent.click(view.getByTestId("project-group-project-one"));
++  fireEvent.click(view.getByText("Save"));
++
++  await waitFor(() => expect(setProjectGroup).toHaveBeenCalledWith("project", null));
++  expect(onClose).toHaveBeenCalledOnce();
++});
++
++it("keeps selected projects when the editor filters them from view", async () => {
++  const currentGroupProject = {
++    ...project,
++    groupName: "Clients",
++    hosts: [{ ...project.hosts[0], groupName: "Clients" }],
++  };
++  const otherGroupProject = {
++    ...project,
++    viewKey: "two",
++    projectName: "Other client",
++    groupName: "Other",
++    hosts: [{ ...project.hosts[0], projectId: "project-two", groupName: "Other" }],
++  };
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[currentGroupProject, otherGroupProject]}
++      capableHosts={new Map([["host", true]])}
++      initialGroupName="Clients"
++      onClose={vi.fn()}
++    />,
++  );
++
++  expect(view.queryByTestId("project-group-project-two")).toBeNull();
++  fireEvent.click(view.getByTestId("project-group-include-other-groups"));
++  fireEvent.click(view.getByTestId("project-group-project-two"));
++  fireEvent.click(view.getByTestId("project-group-search-search-clients"));
++  expect(view.queryByTestId("project-group-project-two")).toBeNull();
++
++  fireEvent.click(view.getByText("Save"));
++  await waitFor(() => expect(setProjectGroup).toHaveBeenCalledWith("project-two", "Clients"));
++});
++
++function connectHost(serverId: string, groups: Map<string, string | null>) {
++  const client = {
++    setProjectGroup: vi.fn(async (projectId: string, groupName: string | null) => {
++      if (!groups.has(projectId)) throw new Error(`Unknown project: ${projectId}`);
++      groups.set(projectId, groupName);
++    }),
++  };
++  hostClients.set(serverId, client);
++  return client;
++}
++
++const multiHostProject = {
++  ...project,
++  hosts: [
++    { ...project.hosts[0], groupName: "Clients" },
++    {
++      ...project.hosts[0],
++      serverId: "remote",
++      projectId: "remote-project",
++      groupName: "Clients",
++    },
++  ],
++};
++
++it("creates a group only for selected host placements and leaves unchecked hosts unchanged", async () => {
++  const localGroups = new Map<string, string | null>([["project", null]]);
++  const remoteGroups = new Map<string, string | null>([["remote-project", null]]);
++  connectHost("host", localGroups);
++  connectHost("remote", remoteGroups);
++  const onClose = vi.fn();
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[
++        project,
++        {
++          ...project,
++          viewKey: "unchecked",
++          projectName: "Unchecked",
++          hosts: [{ ...project.hosts[0], serverId: "remote", projectId: "remote-project" }],
++        },
++      ]}
++      capableHosts={new Map([["host", true]])}
++      initialGroupName={null}
++      onClose={onClose}
++    />,
++  );
++  fireEvent.input(view.getByTestId("project-group-name"), { target: { value: "New group" } });
++  fireEvent.click(view.getByTestId("project-group-project-one"));
++  fireEvent.click(view.getByText("Save"));
++  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
++  expect(localGroups.get("project")).toBe("New group");
++  expect(remoteGroups.get("remote-project")).toBeNull();
++});
++
++it("retains a partial rename and retries the failed project on the reconnected host", async () => {
++  const localGroups = new Map<string, string | null>([["project", "Clients"]]);
++  const remoteGroups = new Map<string, string | null>([["remote-project", "Clients"]]);
++  const localClient = connectHost("host", localGroups);
++  hostClients.set("remote", {
++    setProjectGroup: async () => {
++      throw new Error("Connection closed");
++    },
++  });
++  const onClose = vi.fn();
++  const props = {
++    visible: true,
++    capableHosts: new Map([
++      ["host", true],
++      ["remote", true],
++    ]),
++    initialGroupName: "Clients",
++    onClose,
++  };
++  const view = render(<ProjectGroupsSheet {...props} projects={[multiHostProject]} />);
++  expect(view.getByTestId("project-group-project-one").textContent).toContain("✓");
++  fireEvent.input(view.getByTestId("project-group-name"), { target: { value: "Renamed" } });
++  fireEvent.click(view.getByText("Save"));
++  await view.findByText("One (Remote): Connection closed. Retry to finish the change.");
++  expect(localGroups.get("project")).toBe("Renamed");
++  expect(remoteGroups.get("remote-project")).toBe("Clients");
++  expect(onClose).not.toHaveBeenCalled();
++  expect(view.getByDisplayValue("Renamed").getAttribute("disabled")).toBe("");
++  expect(view.getByText("Delete").getAttribute("disabled")).toBe("");
++  expect(view.getByText("Cancel").getAttribute("disabled")).toBeNull();
++  expect(view.getByTestId("project-group-project-one").getAttribute("disabled")).toBe("");
++
++  connectHost("remote", remoteGroups);
++  // A successful host can disappear from the refreshed project list while the failed target remains.
++  view.rerender(
++    <ProjectGroupsSheet
++      {...props}
++      projects={[
++        { ...multiHostProject, hosts: [{ ...multiHostProject.hosts[1], groupName: "Clients" }] },
++      ]}
++    />,
++  );
++  fireEvent.click(view.getByText("Save"));
++  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
++  expect(localGroups.get("project")).toBe("Renamed");
++  expect(remoteGroups.get("remote-project")).toBe("Renamed");
++  expect(localClient.setProjectGroup).toHaveBeenCalledOnce();
++});
++
++it.each(["Save", "Delete"])(
++  "retries a partial %s clearing only placements in the edited group",
++  async (action) => {
++    const localGroups = new Map<string, string | null>([["project", "Clients"]]);
++    const remoteGroups = new Map<string, string | null>([
++      ["remote-project", "Clients"],
++      ["other-project", "Other"],
++    ]);
++    const localClient = connectHost("host", localGroups);
++    hostClients.set("remote", null);
++    const mixedProject = {
++      ...multiHostProject,
++      hosts: [
++        ...multiHostProject.hosts,
++        {
++          ...multiHostProject.hosts[1],
++          serverId: "other",
++          projectId: "other-project",
++          groupName: "Other",
++        },
++      ],
++    };
++    const onClose = vi.fn();
++    const props = {
++      visible: true,
++      capableHosts: new Map([
++        ["host", true],
++        ["remote", true],
++      ]),
++      initialGroupName: "Clients",
++      onClose,
++    };
++    const view = render(<ProjectGroupsSheet {...props} projects={[mixedProject]} />);
++    expect(view.getByTestId("project-group-project-one").textContent).toContain("✓");
++    if (action === "Save") fireEvent.click(view.getByTestId("project-group-project-one"));
++    fireEvent.click(view.getByText(action));
++    await view.findByText("One (Remote): Host is disconnected. Retry to finish the change.");
++    expect(localGroups.get("project")).toBeNull();
++    expect(remoteGroups.get("remote-project")).toBe("Clients");
++    expect(remoteGroups.get("other-project")).toBe("Other");
++    expect(onClose).not.toHaveBeenCalled();
++    expect(view.getByTestId("project-group-project-one").textContent?.includes("✓")).toBe(
++      action === "Delete",
++    );
++    expect(view.getByDisplayValue("Clients").getAttribute("disabled")).toBe("");
++    expect(view.getByText(action === "Save" ? "Delete" : "Save").getAttribute("disabled")).toBe("");
++    expect(view.getByText("Cancel").getAttribute("disabled")).toBeNull();
++
++    connectHost("remote", remoteGroups);
++    view.rerender(
++      <ProjectGroupsSheet
++        {...props}
++        projects={[
++          {
++            ...mixedProject,
++            hosts: [{ ...mixedProject.hosts[0], groupName: null }, ...mixedProject.hosts.slice(1)],
++          },
++        ]}
++      />,
++    );
++    fireEvent.click(view.getByText(action));
++    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
++    expect(localGroups.get("project")).toBeNull();
++    expect(remoteGroups.get("remote-project")).toBeNull();
++    expect(remoteGroups.get("other-project")).toBe("Other");
++    expect(localClient.setProjectGroup).toHaveBeenCalledOnce();
++  },
++);
++
++it("blocks closing during an active write and allows Cancel after the write fails", async () => {
++  let rejectWrite!: (reason: Error) => void;
++  const write = new Promise<void>((_resolve, reject) => {
++    rejectWrite = reject;
++  });
++  setProjectGroup.mockReturnValue(write);
++  const onClose = vi.fn();
++  const view = render(
++    <ProjectGroupsSheet
++      visible
++      projects={[multiHostProject]}
++      capableHosts={
++        new Map([
++          ["host", true],
++          ["remote", true],
++        ])
++      }
++      initialGroupName="Clients"
++      onClose={onClose}
++    />,
++  );
++  fireEvent.click(view.getByText("Save"));
++  expect(view.getByText("Cancel").getAttribute("disabled")).toBe("");
++  fireEvent.click(view.getByText("Cancel"));
++  fireEvent.click(view.getByTestId("project-group-dismiss"));
++  expect(onClose).not.toHaveBeenCalled();
++
++  rejectWrite(new Error("Connection closed"));
++  await view.findByText(/One \(Local\): Connection closed.*Retry to finish the change\./);
++  expect(view.getByText("Cancel").getAttribute("disabled")).toBeNull();
++  fireEvent.click(view.getByText("Cancel"));
++  expect(onClose).toHaveBeenCalledOnce();
++});
+diff --git a/packages/app/src/components/project-groups-sheet.tsx b/packages/app/src/components/project-groups-sheet.tsx
+new file mode 100644
+index 0000000000..f2f33e7c58
+--- /dev/null
++++ b/packages/app/src/components/project-groups-sheet.tsx
+@@ -0,0 +1,462 @@
++import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
++import { ScrollView, Text, View } from "react-native";
++import Check from "lucide-react-native/icons/check";
++import { StyleSheet, withUnistyles } from "react-native-unistyles";
++import type { Theme } from "@/styles/theme";
++import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
++import { Button } from "@/components/ui/button";
++import { PressHighlight } from "@/components/ui/press-highlight";
++import { Field, FormTextInput } from "@/components/ui/form-field";
++import { SearchField } from "@/components/ui/search-field";
++import { confirmDialog } from "@/utils/confirm-dialog";
++import { getHostRuntimeStore } from "@/runtime/host-runtime";
++
++const ThemedCheck = withUnistyles(Check);
++const accentForegroundCheckColor = (theme: Theme) => ({ color: theme.colors.accentForeground });
++
++/** A sidebar project with the group each of its host placements is saved in. */
++export interface ProjectGroupProject {
++  viewKey: string;
++  projectName: string;
++  iconWorkingDir: string;
++  /** The group every host placement shares, or null when they differ or none is set. */
++  groupName?: string | null;
++  hosts: readonly { serverId: string; projectId: string; groupName?: string | null }[];
++}
++
++export interface ProjectGroupsSheetProps {
++  visible: boolean;
++  projects: readonly ProjectGroupProject[];
++  capableHosts: ReadonlyMap<string, boolean>;
++  initialGroupName: string | null;
++  onClose: () => void;
++}
++
++interface GroupWrite {
++  serverId: string;
++  projectId: string;
++  projectName: string;
++  groupName: string | null;
++}
++
++interface PendingGroupOperation {
++  action: "save" | "delete";
++  targets: GroupWrite[];
++}
++
++/** Edits one named group at a time; persistence stays with each owning host project. */
++export function ProjectGroupsSheet({
++  visible,
++  projects,
++  capableHosts,
++  initialGroupName,
++  onClose,
++}: ProjectGroupsSheetProps) {
++  const initialMembers = useMemo(
++    () =>
++      new Set(
++        initialGroupName === null
++          ? []
++          : projects
++              .filter((project) =>
++                project.hosts.some((host) => host.groupName === initialGroupName),
++              )
++              .map((project) => project.viewKey),
++      ),
++    [initialGroupName, projects],
++  );
++  const [name, setName] = useState(initialGroupName ?? "");
++  const [members, setMembers] = useState(initialMembers);
++  const [error, setError] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [pending, setPending] = useState<PendingGroupOperation | null>(null);
++  const draftLocked = saving || pending !== null;
++  const [search, setSearch] = useState("");
++  const [includeOtherGroups, setIncludeOtherGroups] = useState(false);
++  const initializedEditorKey = useRef<string | null>(null);
++
++  useEffect(() => {
++    if (!visible) {
++      initializedEditorKey.current = null;
++      return;
++    }
++    const editorKey = initialGroupName ?? "new";
++    if (initializedEditorKey.current === editorKey) return;
++    initializedEditorKey.current = editorKey;
++    setName(initialGroupName ?? "");
++    setMembers(initialMembers);
++    setError(null);
++    setPending(null);
++    setSearch("");
++    setIncludeOtherGroups(false);
++  }, [initialGroupName, initialMembers, visible]);
++
++  const editable = useCallback(
++    (project: ProjectGroupProject) =>
++      project.hosts.every(
++        (host) =>
++          (members.has(project.viewKey) && host.groupName !== initialGroupName) ||
++          capableHosts.get(host.serverId) === true,
++      ),
++    [capableHosts, initialGroupName, members],
++  );
++  const selectedProjects = useMemo(
++    () => projects.filter((project) => members.has(project.viewKey)),
++    [members, projects],
++  );
++  const existingMembers = useMemo(
++    () =>
++      projects.filter(
++        (project) =>
++          initialGroupName !== null &&
++          project.hosts.some((host) => host.groupName === initialGroupName),
++      ),
++    [initialGroupName, projects],
++  );
++  const visibleProjects = useMemo(() => {
++    const normalizedSearch = search.trim().toLocaleLowerCase();
++    return projects.filter((project) => {
++      const belongsToCurrentGroup =
++        initialGroupName !== null &&
++        project.hosts.some((host) => host.groupName === initialGroupName);
++      const isVisibleByGroup =
++        includeOtherGroups ||
++        project.groupName === null ||
++        project.groupName === undefined ||
++        belongsToCurrentGroup;
++      if (!isVisibleByGroup) return false;
++      return (
++        normalizedSearch.length === 0 ||
++        project.projectName.toLocaleLowerCase().includes(normalizedSearch) ||
++        project.iconWorkingDir.toLocaleLowerCase().includes(normalizedSearch)
++      );
++    });
++  }, [includeOtherGroups, initialGroupName, projects, search]);
++  const toggleIncludeOtherGroups = useCallback(
++    () => setIncludeOtherGroups((current) => !current),
++    [],
++  );
++  const includeOtherGroupsAccessibilityState = useMemo(
++    () => ({ checked: includeOtherGroups, disabled: draftLocked }),
++    [draftLocked, includeOtherGroups],
++  );
++  const header = useMemo<SheetHeader>(
++    () => ({ title: initialGroupName ? "Edit project group" : "New project group" }),
++    [initialGroupName],
++  );
++
++  const toggleMember = useCallback((project: ProjectGroupProject) => {
++    setMembers((current) => {
++      const next = new Set(current);
++      if (next.has(project.viewKey)) next.delete(project.viewKey);
++      else next.add(project.viewKey);
++      return next;
++    });
++  }, []);
++
++  const runOperation = useCallback(
++    async (operation: PendingGroupOperation) => {
++      setSaving(true);
++      setError(null);
++      const failures: GroupWrite[] = [];
++      const messages: string[] = [];
++      const runtime = getHostRuntimeStore();
++      await Promise.all(
++        operation.targets.map(async (target) => {
++          try {
++            if (capableHosts.get(target.serverId) !== true) {
++              throw new Error("Update this host before changing project groups");
++            }
++            const client = runtime.getClient(target.serverId);
++            if (!client) throw new Error("Host is disconnected");
++            await client.setProjectGroup(target.projectId, target.groupName);
++          } catch (cause) {
++            failures.push(target);
++            const serverLabel =
++              runtime.getHosts().find((host) => host.serverId === target.serverId)?.label ??
++              target.serverId;
++            const detail = cause instanceof Error ? cause.message : String(cause);
++            messages.push(`${target.projectName} (${serverLabel}): ${detail}`);
++          }
++        }),
++      );
++      setSaving(false);
++      if (failures.length > 0) {
++        setPending({ action: operation.action, targets: failures });
++        setError(`${messages.join("; ")}. Retry to finish the change.`);
++        return;
++      }
++      setPending(null);
++      onClose();
++    },
++    [capableHosts, onClose],
++  );
++
++  const save = useCallback(async () => {
++    if (saving || pending?.action === "delete") return;
++    if (pending) {
++      await runOperation(pending);
++      return;
++    }
++    const trimmedName = name.trim();
++    if (!trimmedName) {
++      setError("Enter a group name.");
++      return;
++    }
++    if (initialGroupName === null && selectedProjects.length === 0) {
++      setError("Select at least one project.");
++      return;
++    }
++    const targets: GroupWrite[] = selectedProjects.flatMap((project) =>
++      project.hosts.map((host) => ({
++        serverId: host.serverId,
++        projectId: host.projectId,
++        projectName: project.projectName,
++        groupName: trimmedName,
++      })),
++    );
++    for (const project of existingMembers) {
++      if (members.has(project.viewKey)) continue;
++      for (const host of project.hosts) {
++        if (host.groupName !== initialGroupName) continue;
++        targets.push({
++          serverId: host.serverId,
++          projectId: host.projectId,
++          projectName: project.projectName,
++          groupName: null,
++        });
++      }
++    }
++    await runOperation({ action: "save", targets });
++  }, [
++    existingMembers,
++    initialGroupName,
++    members,
++    name,
++    pending,
++    runOperation,
++    saving,
++    selectedProjects,
++  ]);
++
++  const remove = useCallback(async () => {
++    if (saving || pending?.action === "save") return;
++    if (pending) {
++      await runOperation(pending);
++      return;
++    }
++    const confirmed = await confirmDialog({
++      title: "Delete project group?",
++      message: `Projects will remain available outside ${initialGroupName}.`,
++      confirmLabel: "Delete group",
++      cancelLabel: "Cancel",
++      destructive: true,
++    });
++    if (!confirmed) return;
++    const targets: GroupWrite[] = existingMembers.flatMap((project) =>
++      project.hosts
++        .filter((host) => host.groupName === initialGroupName)
++        .map((host) => ({
++          serverId: host.serverId,
++          projectId: host.projectId,
++          projectName: project.projectName,
++          groupName: null,
++        })),
++    );
++    await runOperation({ action: "delete", targets });
++  }, [existingMembers, initialGroupName, pending, runOperation, saving]);
++
++  const handleRemove = useCallback(() => {
++    void remove();
++  }, [remove]);
++  const handleSave = useCallback(() => {
++    void save();
++  }, [save]);
++  const handleClose = useCallback(() => {
++    if (!saving) onClose();
++  }, [onClose, saving]);
++  const footer = useMemo(
++    () => (
++      <View style={styles.footer}>
++        {initialGroupName ? (
++          <Button
++            variant="outline"
++            size="md"
++            onPress={handleRemove}
++            disabled={saving || pending?.action === "save"}
++          >
++            Delete
++          </Button>
++        ) : null}
++        <View style={styles.footerSpacer} />
++        <Button variant="secondary" size="md" onPress={handleClose} disabled={saving}>
++          Cancel
++        </Button>
++        <Button
++          variant="default"
++          size="md"
++          onPress={handleSave}
++          loading={saving}
++          disabled={saving || pending?.action === "delete"}
++        >
++          Save
++        </Button>
++      </View>
++    ),
++    [handleClose, handleRemove, handleSave, initialGroupName, pending, saving],
++  );
++
++  return (
++    <AdaptiveModalSheet
++      visible={visible}
++      onClose={handleClose}
++      header={header}
++      footer={footer}
++      desktopMaxWidth={440}
++      testID="project-groups-sheet"
++    >
++      <Field label="Group name" error={error}>
++        <FormTextInput
++          testID="project-group-name"
++          initialValue={name}
++          onChangeText={setName}
++          editable={!draftLocked}
++          placeholder="Projects"
++        />
++      </Field>
++      <Text style={styles.label}>Projects</Text>
++      <View style={styles.projectFilters}>
++        <SearchField
++          key={`${initialGroupName ?? "new"}-${visible ? "open" : "closed"}`}
++          value={search}
++          onChangeText={setSearch}
++          placeholder="Search projects"
++          clearAccessibilityLabel="Clear project search"
++          testID="project-group-search"
++          clearTestID="project-group-search-clear"
++        />
++        <PressHighlight
++          accessibilityRole="checkbox"
++          accessibilityLabel="Include projects in other groups"
++          accessibilityState={includeOtherGroupsAccessibilityState}
++          disabled={draftLocked}
++          onPress={toggleIncludeOtherGroups}
++          style={styles.includeOtherGroups}
++          testID="project-group-include-other-groups"
++        >
++          <View style={[styles.checkbox, includeOtherGroups && styles.checkboxSelected]}>
++            {includeOtherGroups ? (
++              <ThemedCheck size={14} uniProps={accentForegroundCheckColor} />
++            ) : null}
++          </View>
++          <Text style={styles.includeOtherGroupsLabel}>Include projects in other groups</Text>
++        </PressHighlight>
++      </View>
++      <ScrollView style={styles.projects} contentContainerStyle={styles.projectsContent}>
++        {visibleProjects.length > 0 ? (
++          visibleProjects.map((project) => (
++            <ProjectGroupMemberRow
++              key={project.viewKey}
++              project={project}
++              enabled={editable(project)}
++              selected={members.has(project.viewKey)}
++              saving={draftLocked}
++              onToggle={toggleMember}
++            />
++          ))
++        ) : (
++          <Text style={styles.emptyProjects}>
++            {search.trim() ? "No projects match your search" : "No projects available"}
++          </Text>
++        )}
++      </ScrollView>
++    </AdaptiveModalSheet>
++  );
++}
++
++function ProjectGroupMemberRow({
++  project,
++  enabled,
++  selected,
++  saving,
++  onToggle,
++}: {
++  project: ProjectGroupProject;
++  enabled: boolean;
++  selected: boolean;
++  saving: boolean;
++  onToggle: (project: ProjectGroupProject) => void;
++}) {
++  const handlePress = useCallback(() => onToggle(project), [onToggle, project]);
++  const accessibilityState = useMemo(
++    () => ({ checked: selected, disabled: !enabled || saving }),
++    [enabled, saving, selected],
++  );
++  return (
++    <PressHighlight
++      testID={`project-group-project-${project.viewKey}`}
++      accessibilityRole="checkbox"
++      accessibilityState={accessibilityState}
++      disabled={!enabled || saving}
++      onPress={handlePress}
++      style={styles.projectRow}
++    >
++      <View style={[styles.checkbox, selected && styles.checkboxSelected]}>
++        {selected ? <Text style={styles.checkmark}>✓</Text> : null}
++      </View>
++      <Text style={[styles.projectName, !enabled && styles.projectNameDisabled]} numberOfLines={1}>
++        {project.projectName}
++      </Text>
++    </PressHighlight>
++  );
++}
++
++const styles = StyleSheet.create((theme) => ({
++  footer: { flexDirection: "row", gap: theme.spacing[2], alignItems: "center" },
++  footerSpacer: { flex: 1 },
++  label: {
++    color: theme.colors.foreground,
++    fontSize: theme.fontSize.base,
++    fontWeight: "500",
++    marginTop: theme.spacing[3],
++    marginBottom: theme.spacing[2],
++  },
++  projectFilters: { gap: theme.spacing[2], marginBottom: theme.spacing[2] },
++  includeOtherGroups: {
++    minHeight: 32,
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[2],
++    paddingHorizontal: theme.spacing[2],
++  },
++  includeOtherGroupsLabel: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
++  projects: { maxHeight: 300 },
++  projectsContent: { gap: theme.spacing[1] },
++  emptyProjects: {
++    color: theme.colors.foregroundMuted,
++    fontSize: theme.fontSize.base,
++    paddingHorizontal: theme.spacing[2],
++    paddingVertical: theme.spacing[3],
++  },
++  projectRow: {
++    minHeight: 40,
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[2],
++    paddingHorizontal: theme.spacing[2],
++    borderRadius: 6,
++  },
++  checkbox: {
++    width: 20,
++    height: 20,
++    borderWidth: 1,
++    borderColor: theme.colors.border,
++    borderRadius: 4,
++    alignItems: "center",
++    justifyContent: "center",
++  },
++  checkboxSelected: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
++  checkmark: { color: theme.colors.accentForeground, fontWeight: "700" },
++  projectName: { color: theme.colors.foreground, fontSize: theme.fontSize.base, flex: 1 },
++  projectNameDisabled: { color: theme.colors.foregroundMuted },
++}));
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
+index 53c070ae68..266de578e2 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
+@@ -62,6 +62,7 @@ import {
+   buildSidebarShortcutsProjection,
+   resolveEffectiveSidebarSelection,
+ } from "./projection";
++import { useProjectGroupNames } from "./project-group-names";
+ import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
+ 
+ const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
+@@ -459,6 +460,7 @@ function useSidebarFilteredData(options: {
+     (state) => state.collapsedWorkspaces,
+   );
+   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
++  const projectGroupNames = useProjectGroupNames(list.projects);
+ 
+   const hasActiveHostFilter = hostFilters.length > 0;
+   const resolvedProjectFilters = useMemo(
+@@ -598,6 +600,7 @@ function useSidebarFilteredData(options: {
+     filteredProjects,
+     filteredUnownedWorkspaces,
+     pinnedKeys,
++    projectGroupNames,
+   };
+ }
+ 
+@@ -802,6 +805,7 @@ function SidebarVisualProducerCore({
+           workspacesCollapsed: data.workspacesCollapsed,
+           collapsedProjectKeys: data.collapsedProjectKeys,
+           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
++          projectGroupNames: data.projectGroupNames,
+           t,
+           expanded: effectiveExpanded,
+           badges,
+@@ -833,6 +837,7 @@ function SidebarVisualProducerCore({
+       data.pinnedCollapsed,
+       data.pinnedKeys,
+       data.pinnedWorkspaceOrder,
++      data.projectGroupNames,
+       data.workspaceSort,
+       data.workspacesCollapsed,
+       effectiveExpanded,
+@@ -922,6 +927,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
+           workspacesCollapsed: data.workspacesCollapsed,
+           collapsedProjectKeys: data.collapsedProjectKeys,
+           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
++          projectGroupNames: data.projectGroupNames,
+           t,
+         },
+         stores.shortcutStore.getSnapshot().shortcutModel,
+@@ -938,6 +944,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
+       data.pinnedCollapsed,
+       data.pinnedKeys,
+       data.pinnedWorkspaceOrder,
++      data.projectGroupNames,
+       data.workspaceSort,
+       data.workspacesCollapsed,
+       stores.shortcutStore,
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-group-names.ts b/packages/app/src/components/sidebar/workspaces/internal/project-group-names.ts
+new file mode 100644
+index 0000000000..80fe934048
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/project-group-names.ts
+@@ -0,0 +1,39 @@
++import { useMemo } from "react";
++import { useShallow } from "zustand/shallow";
++import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
++import { useSessionStore } from "@/stores/session-store";
++import { placementKey, projectGroupNameForHosts } from "./project-groups";
++
++/** The group each host saved on its project record, keyed by `placementKey`. */
++export function usePlacementGroupNames(
++  projects: readonly SidebarProjectEntry[],
++): ReadonlyMap<string, string | null> {
++  const placements = useMemo(() => projects.flatMap((project) => project.hosts), [projects]);
++  const names = useSessionStore(
++    useShallow((state) =>
++      placements.map(
++        (host) =>
++          state.sessions[host.serverId]?.projects.get(host.projectId)?.projectGroupName ?? null,
++      ),
++    ),
++  );
++  return useMemo(
++    () => new Map(placements.map((host, index) => [placementKey(host), names[index] ?? null])),
++    [names, placements],
++  );
++}
++
++/** The group of each grouped project, keyed by view key. */
++export function useProjectGroupNames(
++  projects: readonly SidebarProjectEntry[],
++): ReadonlyMap<string, string> {
++  const groupNameByPlacement = usePlacementGroupNames(projects);
++  return useMemo(() => {
++    const groupNames = new Map<string, string>();
++    for (const project of projects) {
++      const groupName = projectGroupNameForHosts(project.hosts, groupNameByPlacement);
++      if (groupName) groupNames.set(project.viewKey, groupName);
++    }
++    return groupNames;
++  }, [groupNameByPlacement, projects]);
++}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
+new file mode 100644
+index 0000000000..469876aaca
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
+@@ -0,0 +1,193 @@
++import { useCallback, useMemo } from "react";
++import { Text, View, type GestureResponderEvent } from "react-native";
++import { StyleSheet, withUnistyles } from "react-native-unistyles";
++import { create } from "zustand";
++import FolderPlus from "lucide-react-native/icons/folder-plus";
++import Pencil from "lucide-react-native/icons/pencil";
++import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
++import { PressHighlight } from "@/components/ui/press-highlight";
++import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
++import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
++import { useHostFeatureMap } from "@/runtime/host-features";
++import { useSidebarViewStore } from "@/stores/sidebar-view-store";
++import type { Theme } from "@/styles/theme";
++import { useSidebarDisplayModel } from "./model-provider";
++import { usePlacementGroupNames } from "./project-group-names";
++import { placementKey, projectGroupNameForHosts, type ProjectGroupHeader } from "./project-groups";
++
++const ThemedFolderPlus = withUnistyles(FolderPlus);
++const ThemedPencil = withUnistyles(Pencil);
++const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
++
++interface ProjectGroupsEditorState {
++  /** Undefined while the editor is closed; null for a new group. */
++  editingGroupName: string | null | undefined;
++  open: (groupName: string | null) => void;
++  close: () => void;
++}
++
++const useProjectGroupsEditorStore = create<ProjectGroupsEditorState>()((set) => ({
++  editingGroupName: undefined,
++  open: (groupName) => set({ editingGroupName: groupName }),
++  close: () => set({ editingGroupName: undefined }),
++}));
++
++/** Which hosts of the listed projects can save groups. */
++function useGroupCapableHosts(projects: readonly SidebarProjectEntry[]) {
++  const serverIds = useMemo(
++    () =>
++      Array.from(
++        new Set(projects.flatMap((project) => project.hosts.map((host) => host.serverId))),
++      ),
++    [projects],
++  );
++  return useHostFeatureMap(serverIds, "projectGroups");
++}
++
++/** The group editor, opened from the Workspaces header or a group folder header. */
++export function ProjectGroupsEditor() {
++  const editingGroupName = useProjectGroupsEditorStore((state) => state.editingGroupName);
++  const close = useProjectGroupsEditorStore((state) => state.close);
++  const { allProjects } = useSidebarDisplayModel();
++  const groupNameByPlacement = usePlacementGroupNames(allProjects);
++  const capableHosts = useGroupCapableHosts(allProjects);
++  const editorProjects = useMemo(
++    () =>
++      allProjects.map((project) => ({
++        viewKey: project.viewKey,
++        projectName: project.projectName,
++        iconWorkingDir: project.iconWorkingDir,
++        groupName: projectGroupNameForHosts(project.hosts, groupNameByPlacement),
++        hosts: project.hosts.map((host) => ({
++          serverId: host.serverId,
++          projectId: host.projectId,
++          groupName: groupNameByPlacement.get(placementKey(host)) ?? null,
++        })),
++      })),
++    [allProjects, groupNameByPlacement],
++  );
++
++  return (
++    <ProjectGroupsSheet
++      visible={editingGroupName !== undefined}
++      initialGroupName={editingGroupName ?? null}
++      projects={editorProjects}
++      capableHosts={capableHosts}
++      onClose={close}
++    />
++  );
++}
++
++/** "New project group" in the Workspaces header, while projects are grouped by project. */
++export function NewProjectGroupAction() {
++  const open = useProjectGroupsEditorStore((state) => state.open);
++  const projectMode = useSidebarViewStore((state) => state.groupMode === "project");
++  const { allProjects } = useSidebarDisplayModel();
++  const capableHosts = useGroupCapableHosts(allProjects);
++  const canCreateGroup = Array.from(capableHosts.values()).some(Boolean);
++  const handlePress = useCallback(() => open(null), [open]);
++  if (!projectMode || !canCreateGroup) return null;
++  return (
++    <Tooltip delayDuration={300}>
++      <TooltipTrigger asChild>
++        <PressHighlight
++          accessibilityRole="button"
++          accessibilityLabel="New project group"
++          hitSlop={6}
++          onPress={handlePress}
++          style={styles.iconButton}
++          testID="sidebar-create-project-group"
++        >
++          <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />
++        </PressHighlight>
++      </TooltipTrigger>
++      <TooltipContent side="bottom" align="center" offset={8}>
++        <Text style={styles.tooltipText}>New project group</Text>
++      </TooltipContent>
++    </Tooltip>
++  );
++}
++
++/** A group folder header's workspace counts and edit button. */
++export function ProjectGroupHeaderActions({ group }: { group: ProjectGroupHeader }) {
++  const open = useProjectGroupsEditorStore((state) => state.open);
++  const { name, counts } = group;
++  const handleEdit = useCallback(
++    (event: GestureResponderEvent) => {
++      // The header behind it folds the group.
++      event.stopPropagation();
++      open(name);
++    },
++    [name, open],
++  );
++
++  return (
++    <View style={styles.row}>
++      <Text
++        style={styles.count}
++        accessibilityLabel={`${counts.attention} awaiting review, ${counts.needsInput} need input, ${counts.running} working, ${counts.projects} repositories`}
++      >
++        {counts.attention > 0 ? (
++          <>
++            <Text style={styles.attentionCount}>{counts.attention}</Text>/
++          </>
++        ) : null}
++        {counts.needsInput > 0 ? (
++          <>
++            <Text style={styles.needsInputCount}>{counts.needsInput}</Text>/
++          </>
++        ) : null}
++        {counts.running > 0 ? (
++          <>
++            <Text style={styles.runningCount}>{counts.running}</Text>/
++          </>
++        ) : null}
++        {counts.projects}
++      </Text>
++      <Tooltip delayDuration={300}>
++        <TooltipTrigger asChild>
++          <PressHighlight
++            accessibilityRole="button"
++            accessibilityLabel={`Edit ${name}`}
++            hitSlop={6}
++            onPress={handleEdit}
++            style={styles.iconButton}
++            testID={`sidebar-edit-project-group-${name}`}
++          >
++            <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />
++          </PressHighlight>
++        </TooltipTrigger>
++        <TooltipContent side="top" align="center" offset={8}>
++          <Text style={styles.tooltipText}>Edit group</Text>
++        </TooltipContent>
++      </Tooltip>
++    </View>
++  );
++}
++
++const styles = StyleSheet.create((theme) => ({
++  row: {
++    flexDirection: "row",
++    alignItems: "center",
++    gap: theme.spacing[1],
++    flexShrink: 0,
++  },
++  count: {
++    color: theme.colors.foregroundMuted,
++    fontSize: theme.fontSize.sm,
++  },
++  attentionCount: { color: theme.colors.statusDotSuccess },
++  needsInputCount: { color: theme.colors.statusDotWarning },
++  runningCount: { color: theme.colors.statusDotRunning },
++  iconButton: {
++    width: 28,
++    height: 28,
++    alignItems: "center",
++    justifyContent: "center",
++    borderRadius: theme.borderRadius.lg,
++  },
++  tooltipText: {
++    fontSize: theme.fontSize.base,
++    color: theme.colors.popoverForeground,
++  },
++}));
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups.test.ts b/packages/app/src/components/sidebar/workspaces/internal/project-groups.test.ts
+new file mode 100644
+index 0000000000..978e419ad9
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups.test.ts
+@@ -0,0 +1,208 @@
++import { describe, expect, it } from "vitest";
++import type {
++  SidebarProjectEntry,
++  SidebarWorkspaceEntry,
++  SidebarWorkspacePlacement,
++} from "@/hooks/use-sidebar-workspaces-list";
++import { i18n } from "@/i18n/i18next";
++import { placementKey, projectGroupFoldKey, projectGroupNameForHosts } from "./project-groups";
++import { buildSidebarProjection } from "./projection";
++import type { ProjectionInput, SidebarSection } from "./types";
++
++function workspace(
++  id: string,
++  projectViewKey: string,
++  statusBucket: SidebarWorkspaceEntry["statusBucket"],
++) {
++  const placement: SidebarWorkspacePlacement = {
++    workspaceKey: `srv:${id}`,
++    serverId: "srv",
++    workspaceId: id,
++    projectViewKey,
++    projectName: projectViewKey,
++    projectKind: "git",
++    workspaceKind: "worktree",
++    name: id,
++  };
++  const entry: SidebarWorkspaceEntry = {
++    ...placement,
++    workspaceDirectory: `/repo/${projectViewKey}/${id}`,
++    workspaceDirectoryLabel: id,
++    title: null,
++    currentBranch: null,
++    statusBucket,
++    statusEnteredAt: null,
++    waitingOn: 0,
++    heartbeatCount: 0,
++    createdAt: null,
++    lastUserMessageAt: null,
++    archivingAt: null,
++    diffStat: null,
++    prHint: null,
++    archiveHasUncommittedChanges: null,
++    archiveUnpushedCommitCount: null,
++    scripts: [],
++    hasRunningScripts: false,
++    labels: [],
++  };
++  return { placement, entry };
++}
++
++function project(viewKey: string, workspaces: ReturnType<typeof workspace>[]): SidebarProjectEntry {
++  return {
++    viewKey,
++    projectName: viewKey,
++    projectKind: "git",
++    iconWorkingDir: `/repo/${viewKey}`,
++    hosts: [
++      {
++        serverId: "srv",
++        projectId: viewKey,
++        iconWorkingDir: `/repo/${viewKey}`,
++        worktreeSupport: "supported",
++      },
++    ],
++    workspaces: workspaces.map((ws) => ws.placement),
++  };
++}
++
++// Two grouped projects listed after an ungrouped one; "api-pinned" is pinned.
++function groupedInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
++  const loose = workspace("loose", "loose", "running");
++  const apiPinned = workspace("api-pinned", "api", "running");
++  const apiReview = workspace("api-review", "api", "attention");
++  const webInput = workspace("web-input", "web", "needs_input");
++  const all = [loose, apiPinned, apiReview, webInput];
++  return {
++    projects: [
++      project("loose", [loose]),
++      project("api", [apiPinned, apiReview]),
++      project("web", [webInput]),
++    ],
++    unownedWorkspaces: [],
++    pinnedKeys: {
++      pinnedWorkspaceKeys: [apiPinned.placement.workspaceKey],
++      pinnedAtByKey: { [apiPinned.placement.workspaceKey]: "2026-12-01T00:00:00.000Z" },
++    },
++    pinnedWorkspaceOrder: [],
++    workspaceEntriesByKey: new Map(all.map((ws) => [ws.entry.workspaceKey, ws.entry])),
++    projectNamesByViewKey: new Map(),
++    groupMode: "project",
++    workspaceSort: "created",
++    workspaceSortSupported: true,
++    pinnedCollapsed: false,
++    workspacesCollapsed: false,
++    collapsedProjectKeys: new Set(),
++    collapsedWorkspaceGroupKeys: new Set(),
++    projectGroupNames: new Map([
++      ["api", "Clients"],
++      ["web", "Clients"],
++    ]),
++    t: i18n.t,
++    expanded: new Set(),
++    badges: new Map(),
++    icons: new Map(),
++    pinning: new Set(["srv"]),
++    allServerIds: ["srv"],
++    connected: new Set(["srv"]),
++    capabilities: new Map([["srv", { workspaceMultiplicity: true, projectlessWorkspaces: true }]]),
++    hasActiveFilter: false,
++    sidebarFilterEmpty: false,
++    isInitialLoad: false,
++    ...overrides,
++  };
++}
++
++function workspacesBody(sections: readonly SidebarSection[]) {
++  const workspaces = sections.find((section) => section.key === "section:workspaces");
++  return (workspaces?.body ?? []).flatMap((block) =>
++    block.kind === "sections"
++      ? [{ testID: block.testID, keys: block.items.map((s) => s.key) }]
++      : [],
++  );
++}
++
++function folder(sections: readonly SidebarSection[]): SidebarSection | undefined {
++  const workspaces = sections.find((section) => section.key === "section:workspaces");
++  for (const block of workspaces?.body ?? []) {
++    if (block.kind !== "sections") continue;
++    const match = block.items.find((s) => s.key === projectGroupFoldKey("Clients"));
++    if (match) return match;
++  }
++  return undefined;
++}
++
++function childKeys(section: SidebarSection | undefined): string[] {
++  const keys: string[] = [];
++  for (const block of section?.body ?? []) {
++    if (block.kind === "sections") keys.push(...block.items.map((child) => child.key));
++  }
++  return keys;
++}
++
++describe("projectGroupNameForHosts", () => {
++  it("keeps a named group only when every host placement agrees", () => {
++    const names = new Map([
++      [placementKey({ serverId: "host-a", projectId: "prj_a" }), "Clients"],
++      [placementKey({ serverId: "host-b", projectId: "prj_b" }), "Clients"],
++      [placementKey({ serverId: "host-a", projectId: "prj_c" }), "Clients"],
++      [placementKey({ serverId: "host-b", projectId: "prj_d" }), null],
++    ]);
++    const agreed = [
++      { serverId: "host-a", projectId: "prj_a" },
++      { serverId: "host-b", projectId: "prj_b" },
++    ];
++    const split = [
++      { serverId: "host-a", projectId: "prj_c" },
++      { serverId: "host-b", projectId: "prj_d" },
++    ];
++    expect(projectGroupNameForHosts(agreed, names)).toBe("Clients");
++    expect(projectGroupNameForHosts(split, names)).toBeNull();
++  });
++});
++
++describe("project group folders in the sidebar projection", () => {
++  it("puts grouped projects in a folder above the ungrouped list, counting pinned workspaces", () => {
++    const { sections } = buildSidebarProjection(groupedInput());
++
++    expect(workspacesBody(sections)).toEqual([
++      { testID: "sidebar-project-group-list", keys: [projectGroupFoldKey("Clients")] },
++      { testID: "sidebar-project-list", keys: ["project:loose"] },
++    ]);
++    const clients = folder(sections);
++    expect(clients?.header?.projectGroup).toEqual({
++      name: "Clients",
++      counts: { attention: 1, needsInput: 1, running: 1, projects: 2 },
++    });
++    expect(childKeys(clients)).toEqual(["project:api", "project:web"]);
++  });
++
++  it("numbers folder workspaces first and drops them from shortcuts when the folder is folded", () => {
++    const open = buildSidebarProjection(groupedInput());
++    expect(open.shortcuts.shortcutTargets.map((target) => target.workspaceId)).toEqual([
++      "api-pinned",
++      "api-review",
++      "web-input",
++      "loose",
++    ]);
++
++    const folded = buildSidebarProjection(
++      groupedInput({ collapsedWorkspaceGroupKeys: new Set([projectGroupFoldKey("Clients")]) }),
++    );
++    expect(folded.shortcuts.shortcutTargets.map((target) => target.workspaceId)).toEqual([
++      "api-pinned",
++      "loose",
++    ]);
++    const clients = folder(folded.sections);
++    expect(clients?.header?.collapsed).toBe(true);
++    expect(clients?.body).toEqual([]);
++    expect(clients?.rows?.kind).toBe("collapsed");
++  });
++
++  it("leaves the project list as it is without groups", () => {
++    const { sections } = buildSidebarProjection(groupedInput({ projectGroupNames: new Map() }));
++    expect(workspacesBody(sections)).toEqual([
++      { testID: "sidebar-project-list", keys: ["project:loose", "project:api", "project:web"] },
++    ]);
++  });
++});
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups.ts b/packages/app/src/components/sidebar/workspaces/internal/project-groups.ts
+new file mode 100644
+index 0000000000..e174d7546a
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups.ts
+@@ -0,0 +1,213 @@
++import {
++  partitionSidebarGroupRows,
++  type SidebarGroupVisibilityPolicy,
++} from "@/components/sidebar/sidebar-group-visibility";
++import type {
++  SidebarProjectEntry,
++  SidebarWorkspacePlacement,
++} from "@/hooks/use-sidebar-workspaces-list";
++import {
++  countProjectGroupWorkspaces,
++  type ProjectGroupCounts,
++} from "@/utils/sidebar-project-group-counts";
++import type { SidebarShortcutSection } from "@/utils/sidebar-shortcuts";
++import type {
++  Block,
++  ProjectionInput,
++  SidebarProjectionInput,
++  SidebarRowPlacement,
++  SidebarSection,
++} from "./types";
++
++interface HostPlacement {
++  serverId: string;
++  projectId: string;
++}
++
++/** What a project group folder's header shows beside its title. */
++export interface ProjectGroupHeader {
++  name: string;
++  counts: ProjectGroupCounts;
++}
++
++export interface ProjectGroupFolder {
++  groupName: string;
++  /** The folder's projects, pinned workspaces removed. */
++  projects: SidebarProjectEntry[];
++  /** The same projects with every listed workspace, for the header counts. */
++  countedProjects: SidebarProjectEntry[];
++}
++
++export function placementKey(host: HostPlacement): string {
++  return `${host.serverId}\u0000${host.projectId}`;
++}
++
++/** A project that lives on several hosts is in a group only when every placement names it. */
++export function projectGroupNameForHosts(
++  hosts: readonly HostPlacement[],
++  groupNameByPlacement: ReadonlyMap<string, string | null>,
++): string | null {
++  const names = new Set(hosts.map((host) => groupNameByPlacement.get(placementKey(host)) ?? null));
++  return names.size === 1 ? (names.values().next().value ?? null) : null;
++}
++
++/** Fold key of a group folder, namespaced away from the status and No project group keys. */
++export function projectGroupFoldKey(groupName: string): string {
++  return `project-group:${groupName}`;
++}
++
++/** Splits the unpinned projects into group folders, in list order, and the ungrouped rest. */
++export function groupSidebarProjects(
++  input: Pick<SidebarProjectionInput, "projects" | "projectGroupNames">,
++  unpinnedProjects: SidebarProjectEntry[],
++): { folders: ProjectGroupFolder[]; ungrouped: SidebarProjectEntry[] } {
++  const groupNames = input.projectGroupNames;
++  if (!groupNames || groupNames.size === 0) {
++    return { folders: [], ungrouped: unpinnedProjects };
++  }
++  const countedByGroup = new Map<string, SidebarProjectEntry[]>();
++  for (const project of input.projects) {
++    const groupName = groupNames.get(project.viewKey);
++    if (groupName) appendTo(countedByGroup, groupName, project);
++  }
++  const shownByGroup = new Map<string, SidebarProjectEntry[]>();
++  const ungrouped: SidebarProjectEntry[] = [];
++  for (const project of unpinnedProjects) {
++    const groupName = groupNames.get(project.viewKey);
++    if (groupName) appendTo(shownByGroup, groupName, project);
++    else ungrouped.push(project);
++  }
++  return {
++    folders: Array.from(shownByGroup, ([groupName, shown]) => ({
++      groupName,
++      projects: shown,
++      countedProjects: countedByGroup.get(groupName) ?? shown,
++    })),
++    ungrouped,
++  };
++}
++
++/** Shortcut sections for the project list in display order: group folders first. */
++export function projectShortcutSections(
++  input: SidebarProjectionInput,
++  unpinnedProjects: SidebarProjectEntry[],
++): SidebarShortcutSection[] {
++  const { folders, ungrouped } = groupSidebarProjects(input, unpinnedProjects);
++  const sections: SidebarShortcutSection[] = [];
++  for (const folder of folders) {
++    const folderCollapsed = input.collapsedWorkspaceGroupKeys.has(
++      projectGroupFoldKey(folder.groupName),
++    );
++    for (const project of folder.projects) {
++      sections.push({
++        workspaces: project.workspaces,
++        collapsed: folderCollapsed || input.collapsedProjectKeys.has(project.viewKey),
++      });
++    }
++  }
++  for (const project of ungrouped) {
++    sections.push({
++      workspaces: project.workspaces,
++      collapsed: input.collapsedProjectKeys.has(project.viewKey),
++    });
++  }
++  return sections;
++}
++
++type RowBuilder = (
++  sectionKey: string,
++  placement: SidebarWorkspacePlacement,
++  projectSource: "placement",
++) => SidebarRowPlacement | null;
++
++/** The group folders, as one block above the ungrouped project list; none without groups. */
++export function buildProjectGroupBlocks(args: {
++  folders: readonly ProjectGroupFolder[];
++  input: ProjectionInput;
++  policy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
++  toRow: RowBuilder;
++  buildProjectSection: (project: SidebarProjectEntry) => SidebarSection;
++  reuseSection: (section: SidebarSection) => SidebarSection;
++}): Block[] {
++  if (args.folders.length === 0) return [];
++  const items = args.folders.map((folder) =>
++    args.reuseSection(buildProjectGroupSection({ ...args, folder })),
++  );
++  return [{ kind: "sections", items, order: null, testID: "sidebar-project-group-list" }];
++}
++
++/** A group folder: its header, and either its project sections or, folded, a peek row. */
++function buildProjectGroupSection(args: {
++  folder: ProjectGroupFolder;
++  input: ProjectionInput;
++  policy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
++  toRow: RowBuilder;
++  buildProjectSection: (project: SidebarProjectEntry) => SidebarSection;
++}): SidebarSection {
++  const { folder, input, policy, toRow, buildProjectSection } = args;
++  const foldKey = projectGroupFoldKey(folder.groupName);
++  const collapsed = input.collapsedWorkspaceGroupKeys.has(foldKey);
++  const testID = `sidebar-project-group-${folder.groupName}`;
++  return {
++    key: foldKey,
++    orderKey: null,
++    expandKey: null,
++    layout: "group",
++    accessibilityLabel: folder.groupName,
++    testID,
++    header: {
++      level: "group",
++      title: folder.groupName,
++      label: folder.groupName,
++      mark: null,
++      fold: { kind: "group", key: foldKey },
++      collapsed,
++      chevron: "adaptive",
++      displayMenu: false,
++      create: null,
++      menu: null,
++      testID: `${testID}-header`,
++      projectGroup: {
++        name: folder.groupName,
++        counts: countProjectGroupWorkspaces(folder.countedProjects, input.workspaceEntriesByKey),
++      },
++    },
++    rows: collapsed
++      ? partitionSidebarGroupRows({
++          items: folder.projects.flatMap((project) => project.workspaces),
++          collapsed: true,
++          expanded: false,
++          policy,
++          toRow: (item) => toRow(foldKey, item, "placement"),
++          order: null,
++          listTestID: `${testID}-rows`,
++          moreTestID: `${testID}-show-more`,
++          leadingListTestID: `${testID}-rows`,
++        })
++      : null,
++    body: collapsed
++      ? []
++      : [{ kind: "sections", items: folder.projects.map(buildProjectSection), order: null }],
++  };
++}
++
++export function areProjectGroupHeadersEqual(
++  a: ProjectGroupHeader | undefined,
++  b: ProjectGroupHeader | undefined,
++): boolean {
++  if (a === b) return true;
++  if (!a || !b) return false;
++  return (
++    a.name === b.name &&
++    a.counts.attention === b.counts.attention &&
++    a.counts.needsInput === b.counts.needsInput &&
++    a.counts.running === b.counts.running &&
++    a.counts.projects === b.counts.projects
++  );
++}
++
++function appendTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
++  const values = map.get(key);
++  if (values) values.push(value);
++  else map.set(key, [value]);
++}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/projection.ts b/packages/app/src/components/sidebar/workspaces/internal/projection.ts
+index 4912eb83ed..27802bfb2a 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/projection.ts
++++ b/packages/app/src/components/sidebar/workspaces/internal/projection.ts
+@@ -30,6 +30,12 @@ import {
+   type SidebarShortcutModel,
+   type SidebarShortcutSection,
+ } from "@/utils/sidebar-shortcuts";
++import {
++  areProjectGroupHeadersEqual,
++  buildProjectGroupBlocks,
++  groupSidebarProjects,
++  projectShortcutSections,
++} from "./project-groups";
+ import type {
+   Block,
+   CreateTarget,
+@@ -214,7 +220,8 @@ function reuseHeader(prev: Header | null | undefined, next: Header | null): Head
+     areFoldsEqual(prev.fold, next.fold) &&
+     areMarksEqual(prev.mark, next.mark) &&
+     areCreateTargetsEqual(prev.create, next.create) &&
+-    areMenusEqual(prev.menu, next.menu)
++    areMenusEqual(prev.menu, next.menu) &&
++    areProjectGroupHeadersEqual(prev.projectGroup, next.projectGroup)
+   ) {
+     return prev;
+   }
+@@ -469,12 +476,7 @@ function computeShortcutModel(
+             collapsed: input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
+           });
+         }
+-        for (const project of pinnedGroups.unpinnedProjects) {
+-          sections.push({
+-            workspaces: project.workspaces,
+-            collapsed: input.collapsedProjectKeys.has(project.viewKey),
+-          });
+-        }
++        sections.push(...projectShortcutSections(input, pinnedGroups.unpinnedProjects));
+         break;
+       }
+       case "status": {
+@@ -1089,7 +1091,7 @@ function buildProjectModeBody(args: {
+   }
+ 
+   // Draggable sibling project sections.
+-  const projectSections: SidebarSection[] = unpinnedProjects.map((project) => {
++  const buildProjectSection = (project: SidebarProjectEntry): SidebarSection => {
+     const projectKey = `project:${project.viewKey}`;
+     const collapsed = input.collapsedProjectKeys.has(project.viewKey);
+     const projectExpanded = input.expanded.has(project.viewKey);
+@@ -1171,7 +1173,20 @@ function buildProjectModeBody(args: {
+       rows: projectRows,
+       body,
+     });
+-  });
++  };
++
++  const projectGroups = groupSidebarProjects(input, unpinnedProjects);
++  blocks.push(
++    ...buildProjectGroupBlocks({
++      folders: projectGroups.folders,
++      input,
++      policy: workspacePolicy,
++      toRow: makeRowFromPlacement,
++      buildProjectSection,
++      reuseSection: (section) => reuseSection(reuse, section),
++    }),
++  );
++  const projectSections = projectGroups.ungrouped.map(buildProjectSection);
+ 
+   blocks.push({
+     kind: "sections",
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
+index 8beeb67a2d..bb5527ba6e 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
+@@ -55,6 +55,7 @@ import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
+ import { getStatusDotColor } from "@/utils/status-dot-color";
+ import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
+ import { useSidebarModelStores } from "./model-provider";
++import { NewProjectGroupAction, ProjectGroupHeaderActions } from "./project-groups-view";
+ import { resolveNoProjectCreateServerId } from "./projection";
+ import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
+ 
+@@ -114,7 +115,12 @@ function DisplayMenuAction() {
+ }
+ 
+ // One element for every render, so SidebarSectionHeader's `actions` prop keeps its identity.
+-const displayMenuAction = <DisplayMenuAction />;
++const displayMenuAction = (
++  <>
++    <NewProjectGroupAction />
++    <DisplayMenuAction />
++  </>
++);
+ 
+ function navigateToCreateTarget(
+   target: CreateTarget,
+@@ -517,7 +523,7 @@ function GroupHeaderBody({
+     header.chevron === "afterTitle" || (header.chevron === "adaptive" && isTouchSizing);
+   const showTrailingChevron =
+     header.chevron === "trailing" || (header.chevron === "adaptive" && !isTouchSizing);
+-  const hasTrailingActions = create !== null || showTrailingChevron;
++  const hasTrailingActions = create !== null || showTrailingChevron || !!header.projectGroup;
+ 
+   let createAccessibilityLabel = "";
+   if (create) {
+@@ -552,6 +558,7 @@ function GroupHeaderBody({
+       </View>
+       {hasTrailingActions ? (
+         <View style={sidebarGroupStyles.trailingActions}>
++          {header.projectGroup ? <ProjectGroupHeaderActions group={header.projectGroup} /> : null}
+           {create ? (
+             <SidebarGroupNewWorkspaceButton
+               accessibilityLabel={createAccessibilityLabel}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-list.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-list.tsx
+index 2b306aec6a..6cb5b57293 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/sidebar-list.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-list.tsx
+@@ -11,6 +11,7 @@ import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-
+ import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
+ import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
+ import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
++import { ProjectGroupsEditor } from "./project-groups-view";
+ import { collectVisibleKeys } from "./projection";
+ import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
+ import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
+@@ -119,6 +120,7 @@ export function SidebarWorkspaceList({
+         <View style={toastAreaStyle} pointerEvents="box-none">
+           <SidebarToastStage />
+         </View>
++        <ProjectGroupsEditor />
+       </View>
+     </SidebarWorkspaceSwitchProvider>
+   );
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/types.ts b/packages/app/src/components/sidebar/workspaces/internal/types.ts
+index 421d95b4a6..882b5769ff 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/types.ts
++++ b/packages/app/src/components/sidebar/workspaces/internal/types.ts
+@@ -17,6 +17,7 @@ import type { HostBadgeModel } from "@/hosts/appearance";
+ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+ import type { SidebarProjectHostTarget } from "@/utils/sidebar-project-row-model";
+ import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
++import type { ProjectGroupHeader } from "./project-groups";
+ 
+ export type WorkspaceRef = Pick<SidebarWorkspaceEntry, "serverId" | "workspaceId">;
+ 
+@@ -73,6 +74,7 @@ export interface Header {
+   menu: ProjectHeaderMenu | null;
+   testID: string;
+   inlineChevronTestID?: string;
++  projectGroup?: ProjectGroupHeader;
+ }
+ 
+ export interface SidebarRowPlacement {
+@@ -145,6 +147,8 @@ export interface SidebarProjectionInput {
+   workspacesCollapsed: boolean;
+   collapsedProjectKeys: ReadonlySet<string>;
+   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
++  /** Group name of each grouped project, by view key. */
++  projectGroupNames?: ReadonlyMap<string, string>;
+   t: TFunction;
+ }
+ 
+diff --git a/packages/app/src/utils/sidebar-project-group-counts.test.ts b/packages/app/src/utils/sidebar-project-group-counts.test.ts
+new file mode 100644
+index 0000000000..69f334f8de
+--- /dev/null
++++ b/packages/app/src/utils/sidebar-project-group-counts.test.ts
+@@ -0,0 +1,48 @@
++import { describe, expect, it } from "vitest";
++import type { SidebarWorkspacePlacement } from "@/hooks/sidebar-workspaces-view-model";
++import { countProjectGroupWorkspaces } from "./sidebar-project-group-counts";
++
++function workspace(workspaceKey: string): SidebarWorkspacePlacement {
++  return {
++    workspaceKey,
++    serverId: "host",
++    workspaceId: workspaceKey,
++    projectViewKey: "project",
++    projectName: "Project",
++    projectKind: "git",
++    workspaceKind: "worktree",
++    name: workspaceKey,
++  };
++}
++
++describe("countProjectGroupWorkspaces", () => {
++  it("counts workspace states across repositories independently of repository total", () => {
++    const projects = [
++      { workspaces: [workspace("review"), workspace("input"), workspace("working")] },
++      { workspaces: [workspace("working-two"), workspace("read"), workspace("failed")] },
++      { workspaces: [workspace("not-loaded")] },
++      { workspaces: [] },
++    ];
++    const entries = new Map([
++      ["review", { statusBucket: "attention" as const }],
++      ["input", { statusBucket: "needs_input" as const }],
++      ["working", { statusBucket: "running" as const }],
++      ["working-two", { statusBucket: "running" as const }],
++      ["read", { statusBucket: "done" as const }],
++      ["failed", { statusBucket: "failed" as const }],
++    ]);
++    expect(countProjectGroupWorkspaces(projects, entries)).toEqual({
++      attention: 1,
++      needsInput: 1,
++      running: 2,
++      projects: 4,
++    });
++    entries.set("working", { statusBucket: "attention" });
++    expect(countProjectGroupWorkspaces(projects, entries)).toEqual({
++      attention: 2,
++      needsInput: 1,
++      running: 1,
++      projects: 4,
++    });
++  });
++});
+diff --git a/packages/app/src/utils/sidebar-project-group-counts.ts b/packages/app/src/utils/sidebar-project-group-counts.ts
+new file mode 100644
+index 0000000000..4700377bc8
+--- /dev/null
++++ b/packages/app/src/utils/sidebar-project-group-counts.ts
+@@ -0,0 +1,27 @@
++import type {
++  SidebarProjectEntry,
++  SidebarWorkspaceEntry,
++} from "@/hooks/sidebar-workspaces-view-model";
++
++export interface ProjectGroupCounts {
++  attention: number;
++  needsInput: number;
++  running: number;
++  projects: number;
++}
++
++export function countProjectGroupWorkspaces(
++  projects: readonly Pick<SidebarProjectEntry, "workspaces">[],
++  workspaceEntriesByKey: ReadonlyMap<string, Pick<SidebarWorkspaceEntry, "statusBucket">>,
++): ProjectGroupCounts {
++  const counts = { attention: 0, needsInput: 0, running: 0, projects: projects.length };
++  for (const project of projects) {
++    for (const workspace of project.workspaces) {
++      const bucket = workspaceEntriesByKey.get(workspace.workspaceKey)?.statusBucket;
++      if (bucket === "attention") counts.attention += 1;
++      else if (bucket === "needs_input") counts.needsInput += 1;
++      else if (bucket === "running") counts.running += 1;
++    }
++  }
++  return counts;
++}

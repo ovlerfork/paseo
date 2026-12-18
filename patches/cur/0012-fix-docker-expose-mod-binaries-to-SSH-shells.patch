@@ -5,10 +5,10 @@ Subject: [PATCH] fix(docker): expose mod binaries to SSH shells
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index cc3184feb..13ef12a84 100644
+index a29470899e..442e8306e1 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -222,7 +222,10 @@ RUN set -eux; \
+@@ -249,7 +249,10 @@ RUN set -eux; \
      fi
  
  COPY docker/base/rootfs/ /
@@ -22,7 +22,7 @@ index cc3184feb..13ef12a84 100644
  
 diff --git a/docker/base/rootfs/etc/profile.d/paseo-path.sh b/docker/base/rootfs/etc/profile.d/paseo-path.sh
 new file mode 100644
-index 000000000..4d2343d80
+index 0000000000..4d2343d809
 --- /dev/null
 +++ b/docker/base/rootfs/etc/profile.d/paseo-path.sh
 @@ -0,0 +1,10 @@
@@ -37,7 +37,7 @@ index 000000000..4d2343d80
 +esac
 +export PATH
 diff --git a/docs/docker.md b/docs/docker.md
-index 0ad81a7a6..b5464e685 100644
+index 5315be3f4b..5419fe54ed 100644
 --- a/docs/docker.md
 +++ b/docs/docker.md
 @@ -145,6 +145,11 @@ alongside the daemon without blocking it. A start hook should exec a

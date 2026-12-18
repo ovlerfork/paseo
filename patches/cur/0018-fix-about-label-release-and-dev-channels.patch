@@ -5,10 +5,10 @@ Subject: [PATCH] Label About update channels Release and Dev
 
 
 diff --git a/packages/app/src/screens/settings-screen.tsx b/packages/app/src/screens/settings-screen.tsx
-index cb685e387..25e4d3101 100644
+index ee372f280b..09a30616c3 100644
 --- a/packages/app/src/screens/settings-screen.tsx
 +++ b/packages/app/src/screens/settings-screen.tsx
-@@ -600,10 +600,10 @@ function DesktopAppUpdateRow() {
+@@ -725,10 +725,10 @@ function DesktopAppUpdateRow() {
    );
    const releaseChannelOptions = useMemo(
      () => [
