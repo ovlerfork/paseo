@@ -11,6 +11,7 @@ import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
+import { ProjectGroupsEditor } from "./project-groups-view";
 import { collectVisibleKeys } from "./projection";
 import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
 import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
@@ -115,6 +116,7 @@ export function SidebarWorkspaceList({
         <View style={toastAreaStyle} pointerEvents="box-none">
           <SidebarToastStage />
         </View>
+        <ProjectGroupsEditor />
       </View>
     </SidebarWorkspaceSwitchProvider>
   );
