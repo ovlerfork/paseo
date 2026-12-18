@@ -17,6 +17,7 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type { SidebarProjectHostTarget } from "@/utils/sidebar-project-row-model";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
+import type { ProjectGroupHeader } from "./project-groups";
 
 export type WorkspaceRef = Pick<SidebarWorkspaceEntry, "serverId" | "workspaceId">;
 
@@ -73,6 +74,7 @@ export interface Header {
   menu: ProjectHeaderMenu | null;
   testID: string;
   inlineChevronTestID?: string;
+  projectGroup?: ProjectGroupHeader;
 }
 
 export interface SidebarRowPlacement {
@@ -145,6 +147,8 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  /** Group name of each grouped project, by view key. */
+  projectGroupNames?: ReadonlyMap<string, string>;
   t: TFunction;
 }
 
