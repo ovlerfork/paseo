@@ -1,6 +1,7 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 import { compareNames, compareText } from "@/utils/collation";
+import { mergeSameHostProjects } from "@/projects/same-host-projects";
 
 export interface WorkspaceStructureHostPlacement {
   serverId: string;
@@ -9,6 +10,8 @@ export interface WorkspaceStructureHostPlacement {
   worktreeSupport: "supported" | "unsupported" | "unknown";
   customIconRevision?: string | null;
   iconRevision?: string;
+  /** Other projects on this host that are another checkout or worktree of the same repository. */
+  extraProjectIds?: string[];
 }
 
 export interface WorkspaceStructureProject {
@@ -65,8 +68,17 @@ export function buildWorkspaceStructure(input: {
   const keyCountsByServer = new Map<string, Map<string, number>>();
   const viewKeyByServerProjectId = new Map<string, Map<string, string>>();
 
-  for (const session of input.sessions) {
-    for (const project of session.projects) {
+  const extraProjectIdsByServer = new Map<string, Map<string, string[]>>();
+  const sessions = input.sessions.map((session) => ({
+    ...session,
+    projects: Array.from(session.projects),
+    workspaces: Array.from(session.workspaces),
+  }));
+
+  for (const session of sessions) {
+    const merged = mergeSameHostProjects(session);
+    extraProjectIdsByServer.set(session.serverId, merged.extraProjectIdsByPrimary);
+    for (const project of merged.projects) {
       projectEntries.push({ serverId: session.serverId, project });
       const sharedKey = project.projectKey ?? null;
       if (sharedKey) {
@@ -87,15 +99,19 @@ export function buildWorkspaceStructure(input: {
       allocatedViewKeys,
       serverId,
       project,
+      extraProjectIds: extraProjectIdsByServer.get(serverId)?.get(project.projectId),
     });
-    getOrCreate(viewKeyByServerProjectId, serverId, () => new Map()).set(
+    const viewKeys = getOrCreate(viewKeyByServerProjectId, serverId, () => new Map());
+    for (const projectId of [
       project.projectId,
-      viewKey,
-    );
+      ...(extraProjectIdsByServer.get(serverId)?.get(project.projectId) ?? []),
+    ]) {
+      viewKeys.set(projectId, viewKey);
+    }
   }
 
   const unownedWorkspaces: WorkspaceSortItem[] = [];
-  for (const session of input.sessions) {
+  for (const session of sessions) {
     for (const workspace of session.workspaces) {
       const item: WorkspaceSortItem = {
         sortTime: workspaceSortTime(workspace, input.workspaceSort),
@@ -175,6 +191,7 @@ function addProjectToView(input: {
   allocatedViewKeys: Set<string>;
   serverId: string;
   project: ProjectDescriptor;
+  extraProjectIds?: string[];
 }): string {
   const { byProject, keyCountsByServer, serverId, project } = input;
   const sharedKey = project.projectKey ?? null;
@@ -190,6 +207,7 @@ function addProjectToView(input: {
     worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
     customIconRevision: project.projectCustomIconRevision,
     iconRevision: project.projectIconRevision,
+    ...(input.extraProjectIds?.length ? { extraProjectIds: input.extraProjectIds } : {}),
   };
   const draft = byProject.get(viewKey);
   if (!draft) {
