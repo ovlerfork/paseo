@@ -153,6 +153,7 @@ import type {
   WorkspaceGitSnapshotOptions,
 } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
+import { setProjectGroup } from "./project-groups.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
   normalizeClientRestartRpcReason,
@@ -4260,6 +4261,8 @@ export class Session {
         return this.handleWorkspaceLabelDelete(msg);
       case "workspace.label.delete.inspect.request":
         return this.handleWorkspaceLabelDeleteInspection(msg);
+      case "project.group.set.request":
+        return setProjectGroup(msg, this.projectRegistry, this, (reply) => this.emit(reply));
       default:
         return undefined;
     }
@@ -7667,6 +7670,7 @@ export class Session {
         : result.workspace.projectId,
       projectCustomName: projectRecord?.customName ?? null,
       projectCustomIconRevision: projectRecord?.customIconRevision ?? null,
+      projectGroupName: projectRecord?.groupName,
       projectRootPath: projectRecord?.rootPath ?? result.repoRoot,
       workspaceDirectory: result.workspace.cwd,
       setupStatus: this.workspaceSetupObservation.status(result.workspace),
@@ -7953,6 +7957,7 @@ export class Session {
       projectDisplayName: resolveProjectDisplayName(project),
       projectCustomName: project.customName ?? null,
       projectCustomIconRevision: project.customIconRevision ?? null,
+      projectGroupName: project.groupName,
       projectIconRevision: icon.revision,
       projectRootPath: project.rootPath,
       projectKind: project.kind,
