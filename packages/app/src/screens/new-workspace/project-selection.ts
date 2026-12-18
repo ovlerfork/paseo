@@ -1,3 +1,4 @@
+import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
 import {
   getHostProjectId,
   resolveEquivalentHostProjectCandidate,
@@ -76,7 +77,7 @@ export function resolveInitialProjectSelectionSource(input: {
         (host) =>
           host.serverId === routeHost.serverId &&
           Boolean(host.projectId) &&
-          host.projectId === routeHost.projectId,
+          allProjectIdsOfPlacement(host).includes(routeHost.projectId),
       ),
     )
   ) {
