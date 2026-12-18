@@ -13,7 +13,7 @@ index 0b74f8614..3f89c3d3c 100644
  
  USER root
 -RUN npm install -g \
-+RUN pnpm add -g \
++RUN pnpm add -g --allow-build=@anthropic-ai/claude-code --allow-build=opencode-ai \
    @anthropic-ai/claude-code \
    @openai/codex \
    opencode-ai
@@ -26,7 +26,7 @@ index 18092b2ee..233183e4b 100644
  
  USER root
 -RUN npm install -g @openai/codex @anthropic-ai/claude-code
-+RUN pnpm add -g @openai/codex @anthropic-ai/claude-code
++RUN pnpm add -g --allow-build=@anthropic-ai/claude-code @openai/codex @anthropic-ai/claude-code
  ```
  
  See [docs/docker.md](../docs/docker.md) for Compose, reverse proxy, security,
@@ -519,7 +519,7 @@ index fdd162da6..f74a19056 100644
 +FROM ghcr.io/ovlerfork/paseo:latest
 +
 +USER root
-+RUN pnpm add -g @openai/codex @anthropic-ai/claude-code opencode-ai
++RUN pnpm add -g --allow-build=@anthropic-ai/claude-code --allow-build=opencode-ai @openai/codex @anthropic-ai/claude-code opencode-ai
 +```
  
  You can also mount credentials from the host or run agent login once inside the

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if command -v opencode >/dev/null 2>&1; then
+# The opencode-ai launcher is a stub until its postinstall copies the platform
+# binary into place, so an opencode on PATH that cannot report its version is
+# reinstalled rather than kept.
+if opencode --version >/dev/null 2>&1; then
   echo "[mod:opencode] opencode already on PATH; skipping install."
   exit 0
 fi
@@ -16,5 +19,12 @@ if [[ -r "$version_file" ]]; then
 fi
 
 echo "[mod:opencode] installing ${package} with pnpm"
-paseo-mod-install node "$package"
+# pnpm skips dependency build scripts by default, and the opencode-ai
+# postinstall is what installs the platform binary.
+paseo-mod-install node --allow-build=opencode-ai "$package"
+
+opencode --version >/dev/null 2>&1 || {
+  echo "[mod:opencode] ERROR: ${package} installed, but 'opencode --version' fails." >&2
+  exit 1
+}
 echo "[mod:opencode] done ($(command -v opencode))"
