@@ -5,6 +5,7 @@ import type {
 } from "@/projects/workspace-structure";
 import { createProjectViewKey } from "@/projects/workspace-structure";
 import { compareNames, compareText } from "@/utils/collation";
+import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
 
 export type HostProjectListItem = WorkspaceStructureProject;
 
@@ -165,9 +166,10 @@ export function resolveExactHostProjectCandidate(input: {
 }): HostProjectListItem | null {
   const candidatePlacement = getHostProjectId(input.candidate, input.serverId);
   if (candidatePlacement) {
-    const exactPlacement = input.projects.find(
-      (project) => getHostProjectId(project, input.serverId) === candidatePlacement,
-    );
+    const exactPlacement = input.projects.find((project) => {
+      const placement = getHostProjectPlacement(project, input.serverId);
+      return placement ? allProjectIdsOfPlacement(placement).includes(candidatePlacement) : false;
+    });
     if (exactPlacement) return exactPlacement;
   }
 
