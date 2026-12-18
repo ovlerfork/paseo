@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
@@ -8,6 +8,7 @@ import {
   type ProjectRemoveBlockedHost,
   type ProjectRemoveTarget,
 } from "@/projects/project-remove";
+import { expandSameHostTargets } from "@/projects/same-host-projects";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -377,11 +378,12 @@ async function runProjectRemovalFlow(input: {
 
 export function useRemoveProject(input: {
   displayName: string;
-  hosts: readonly ProjectRemoveTarget[];
+  hosts: ReadonlyArray<ProjectRemoveTarget & { extraProjectIds?: readonly string[] }>;
   targetKey?: string;
   onRemoved?: () => void;
 }) {
-  const { displayName, hosts, targetKey, onRemoved } = input;
+  const { displayName, targetKey, onRemoved } = input;
+  const hosts = useMemo(() => expandSameHostTargets(input.hosts), [input.hosts]);
   const { t } = useTranslation();
   const toast = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
