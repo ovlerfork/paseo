@@ -1,14 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+From: "github-actions[bot]"
+ <41898282+github-actions[bot]@users.noreply.github.com>
 Date: Tue, 7 Jul 2026 14:46:54 +0000
 Subject: [PATCH] fix(docker): add extended runtime tools
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index 1c788ae6a..cc3184feb 100644
+index 16ad39dcb1..a29470899e 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -72,6 +72,7 @@ RUN set -eux; \
+@@ -100,6 +100,7 @@ RUN set -eux; \
      apt-get install -y --no-install-recommends \
        bash \
        bash-completion \
@@ -16,7 +17,7 @@ index 1c788ae6a..cc3184feb 100644
        bubblewrap \
        busybox-static \
        bzip2 \
-@@ -81,7 +82,9 @@ RUN set -eux; \
+@@ -109,7 +110,9 @@ RUN set -eux; \
        fish \
        gh \
        git \
@@ -26,7 +27,7 @@ index 1c788ae6a..cc3184feb 100644
        inotify-tools \
        iproute2 \
        iputils-ping \
-@@ -90,20 +93,30 @@ RUN set -eux; \
+@@ -118,20 +121,30 @@ RUN set -eux; \
        less \
        lsof \
        nano \
@@ -57,7 +58,7 @@ index 1c788ae6a..cc3184feb 100644
        zip; \
      if ! command -v node >/dev/null 2>&1; then \
        case "$(dpkg --print-architecture)" in amd64) node_arch=x64 ;; arm64) node_arch=arm64 ;; *) echo "Unsupported Node architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; esac; \
-@@ -141,11 +154,25 @@ RUN set -eux; \
+@@ -169,11 +182,25 @@ RUN set -eux; \
      gh --version | head -n 1; \
      busybox --help >/dev/null; \
      test -f /usr/share/bash-completion/bash_completion; \

@@ -5,7 +5,7 @@ Subject: [PATCH] feat: switch workspace tabs with the mouse wheel
 
 
 diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
-index 17cd98859..77d6a73ca 100644
+index 4e93b18bd1..a076a8f67c 100644
 --- a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
 +++ b/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
 @@ -61,6 +61,10 @@ import {
@@ -19,7 +19,7 @@ index 17cd98859..77d6a73ca 100644
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
  import {
    buildWorkspaceDesktopTabActions,
-@@ -1358,6 +1362,32 @@ function ResolvedWorkspaceDesktopTabsRow({
+@@ -1364,6 +1368,32 @@ function ResolvedWorkspaceDesktopTabsRow({
      }
    }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
  
@@ -52,7 +52,7 @@ index 17cd98859..77d6a73ca 100644
    const handleDragEnd = useCallback(
      (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
        onReorderTabs(nextTabs.map((tab) => tab.tab));
-@@ -1487,7 +1517,7 @@ function ResolvedWorkspaceDesktopTabsRow({
+@@ -1493,7 +1523,7 @@ function ResolvedWorkspaceDesktopTabsRow({
          ))}
        </View>
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
@@ -63,7 +63,7 @@ index 17cd98859..77d6a73ca 100644
            horizontal
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 new file mode 100644
-index 000000000..ccd229848
+index 0000000000..ccd229848d
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 @@ -0,0 +1,81 @@
@@ -150,7 +150,7 @@ index 000000000..ccd229848
 +});
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.ts
 new file mode 100644
-index 000000000..d572b8c4e
+index 0000000000..d572b8c4e7
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.ts
 @@ -0,0 +1,47 @@

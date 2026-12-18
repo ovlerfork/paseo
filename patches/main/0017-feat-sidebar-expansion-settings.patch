@@ -1,0 +1,1120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Sun, 4 Oct 2026 22:07:40 +0000
+Subject: [PATCH] Configure sidebar expansion around task activity
+
+Collapse idle sidebar sections and expand running task branches by default. Keep a manual fold until the branch's activity changes, and keep the branch being viewed open until navigation moves elsewhere, including while the sidebar is hidden. Expansion settings persist and are edited from the Workspaces header context menu.
+
+diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
+new file mode 100644
+index 0000000000..b31e55a860
+--- /dev/null
++++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
+@@ -0,0 +1,56 @@
++/** @vitest-environment jsdom */
++import React from "react";
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { Pressable, Text } from "react-native";
++import { SidebarExpansionMenu } from "./sidebar-expansion-menu";
++import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++
++vi.mock("@react-native-async-storage/async-storage", () => ({
++  default: {
++    getItem: vi.fn().mockResolvedValue(null),
++    setItem: vi.fn().mockResolvedValue(undefined),
++    removeItem: vi.fn(),
++  },
++}));
++vi.mock("react-i18next", () => ({
++  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
++}));
++vi.mock("@/actions", () => ({
++  useActionScope: () => null,
++  ActionScope: ({ children }: { children: React.ReactNode }) => children,
++}));
++
++beforeEach(() => {
++  vi.stubGlobal("React", React);
++  useSidebarExpansionStore
++    .getState()
++    .synchronize([{ kind: "project", key: "project", activity: 0 }]);
++  useSidebarExpansionStore.getState().resetSettings();
++});
++afterEach(cleanup);
++
++it("opens expansion settings with right click, applies choices without closing, and preserves left click", () => {
++  const onToggle = vi.fn();
++  render(
++    <SidebarExpansionMenu>
++      <Pressable onPress={onToggle} testID="workspaces-header">
++        <Text>Workspaces</Text>
++      </Pressable>
++    </SidebarExpansionMenu>,
++  );
++  fireEvent.click(screen.getByTestId("workspaces-header"));
++  expect(onToggle).toHaveBeenCalledTimes(1);
++  fireEvent.contextMenu(screen.getByTestId("workspaces-header"), { clientX: 100, clientY: 100 });
++  fireEvent.click(screen.getByTestId("sidebar-expansion-idle-expanded"));
++  expect(useSidebarCollapsedSectionsStore.getState().collapsedProjectKeys.size).toBe(0);
++  fireEvent.click(screen.getByTestId("sidebar-expansion-running"));
++  expect(useSidebarExpansionStore.getState().settings.running).toBe(false);
++  fireEvent.click(screen.getByTestId("sidebar-expansion-reset"));
++  expect(useSidebarExpansionStore.getState().settings.running).toBe(true);
++  expect(useSidebarCollapsedSectionsStore.getState().collapsedProjectKeys.has("project")).toBe(
++    true,
++  );
++  expect(onToggle).toHaveBeenCalledTimes(1);
++});
+diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
+new file mode 100644
+index 0000000000..dc5a2903d0
+--- /dev/null
++++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
+@@ -0,0 +1,112 @@
++import { useCallback, type ReactNode } from "react";
++import { useTranslation } from "react-i18next";
++import {
++  ContextMenu,
++  ContextMenuContent,
++  ContextMenuItem,
++  ContextMenuLabel,
++  ContextMenuSeparator,
++  ContextMenuTrigger,
++} from "@/components/ui/context-menu";
++import { isNative } from "@/constants/platform";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++
++// Kept out of the shared locale catalogs, which every locale must mirror key for key.
++// Locales without their own copy use English.
++const STRINGS = {
++  en: {
++    title: "Sidebar expansion",
++    idle: "Default behavior",
++    collapsed: "Collapse idle sections",
++    expanded: "Expand idle sections",
++    automatic: "Automatically expand when",
++    running: "Tasks are running",
++    needsInput: "Tasks need input",
++    attention: "Tasks need attention",
++    reset: "Restore defaults",
++  },
++  "zh-CN": {
++    title: "侧边栏展开设置",
++    idle: "默认行为",
++    collapsed: "收起空闲分区",
++    expanded: "展开空闲分区",
++    automatic: "自动展开条件",
++    running: "任务正在运行",
++    needsInput: "任务等待输入",
++    attention: "任务需要关注",
++    reset: "恢复默认设置",
++  },
++};
++
++type ExpansionOptionName = "collapsed" | "expanded" | "running" | "needsInput" | "attention";
++
++function useSidebarExpansionStrings() {
++  const { i18n } = useTranslation();
++  return i18n.language === "zh-CN" ? STRINGS["zh-CN"] : STRINGS.en;
++}
++
++/** Right click (long press on touch) on `children` opens the sidebar expansion settings. */
++export function SidebarExpansionMenu({ children }: { children: ReactNode }) {
++  const strings = useSidebarExpansionStrings();
++  return (
++    <ContextMenu>
++      <ContextMenuTrigger
++        contextOnly={!isNative}
++        accessibilityLabel={strings.title}
++        testID="sidebar-workspaces-expansion-settings"
++      >
++        {children}
++      </ContextMenuTrigger>
++      <SidebarExpansionMenuContent />
++    </ContextMenu>
++  );
++}
++
++export function SidebarExpansionMenuContent() {
++  const strings = useSidebarExpansionStrings();
++  const resetSettings = useSidebarExpansionStore((state) => state.resetSettings);
++  return (
++    <ContextMenuContent width={280} testID="sidebar-expansion-menu">
++      <ContextMenuLabel>{strings.title}</ContextMenuLabel>
++      <ContextMenuLabel>{strings.idle}</ContextMenuLabel>
++      {(["collapsed", "expanded"] as const).map((idle) => (
++        <ExpansionOption key={idle} option={idle} label={strings[idle]} />
++      ))}
++      <ContextMenuSeparator />
++      <ContextMenuLabel>{strings.automatic}</ContextMenuLabel>
++      {(["running", "needsInput", "attention"] as const).map((trigger) => (
++        <ExpansionOption key={trigger} option={trigger} label={strings[trigger]} />
++      ))}
++      <ContextMenuSeparator />
++      <ContextMenuItem
++        onSelect={resetSettings}
++        closeOnSelect={false}
++        testID="sidebar-expansion-reset"
++      >
++        {strings.reset}
++      </ContextMenuItem>
++    </ContextMenuContent>
++  );
++}
++
++function ExpansionOption({ option, label }: { option: ExpansionOptionName; label: string }) {
++  const settings = useSidebarExpansionStore((state) => state.settings);
++  const setSettings = useSidebarExpansionStore((state) => state.setSettings);
++  const isIdle = option === "collapsed" || option === "expanded";
++  const selected = isIdle ? settings.idle === option : settings[option];
++  const onSelect = useCallback(() => {
++    if (option === "collapsed" || option === "expanded") setSettings({ ...settings, idle: option });
++    else setSettings({ ...settings, [option]: !settings[option] });
++  }, [option, settings, setSettings]);
++  return (
++    <ContextMenuItem
++      selected={selected}
++      showSelectedCheck
++      closeOnSelect={false}
++      onSelect={onSelect}
++      testID={`sidebar-expansion-${isIdle ? "idle-" : ""}${option}`}
++    >
++      {label}
++    </ContextMenuItem>
++  );
++}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
+index 266de578e2..785b4552ff 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
+@@ -63,6 +63,7 @@ import {
+   resolveEffectiveSidebarSelection,
+ } from "./projection";
+ import { useProjectGroupNames } from "./project-group-names";
++import { SidebarExpansionSync } from "./sidebar-expansion-sync";
+ import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
+ 
+ const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
+@@ -1002,6 +1003,7 @@ export function SidebarModelProvider({
+         />
+       ) : null}
+       {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
++      <SidebarExpansionSync active={visualActive} stores={stores} />
+       {children}
+     </SidebarModelStoresContext.Provider>
+   );
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
+index 2dfdbcb4ab..d72317bb77 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
+@@ -6,12 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { act, cleanup, renderHook } from "@testing-library/react";
+ import { memo, type ReactNode } from "react";
+ import { useLocalSearchParams, usePathname } from "expo-router";
+-import { afterEach, describe, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
+ import { defaultHostAppearance } from "@/hosts/appearance";
+ import { getHostRuntimeStore } from "@/runtime/host-runtime";
+ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
+ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+ import { seedSessionWorkspaces } from "@/test/seed-session";
+@@ -94,6 +96,13 @@ function seedTwoProjects() {
+ }
+ 
+ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
++  // Folds that follow task activity are a structural change; these tests hold the folds still.
++  beforeEach(() => {
++    useSidebarExpansionStore
++      .getState()
++      .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
++  });
++
+   afterEach(() => {
+     cleanup();
+     vi.mocked(usePathname).mockReturnValue("/");
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx
+new file mode 100644
+index 0000000000..80414488a6
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx
+@@ -0,0 +1,213 @@
++/**
++ * @vitest-environment jsdom
++ */
++import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
++import { act, cleanup, render } from "@testing-library/react";
++import { usePathname } from "expo-router";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { defaultHostAppearance } from "@/hosts/appearance";
++import { getHostRuntimeStore } from "@/runtime/host-runtime";
++import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
++import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { useSidebarViewStore } from "@/stores/sidebar-view-store";
++import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
++import { seedSessionWorkspaces } from "@/test/seed-session";
++import type { HostProfile } from "@/types/host-connection";
++import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
++import { SidebarModelProvider } from "./model-provider";
++
++const SERVER_ID = "srv-expansion-test";
++const store = useSidebarCollapsedSectionsStore;
++const expansion = useSidebarExpansionStore;
++
++function setHostProfiles(hosts: HostProfile[]): void {
++  (
++    getHostRuntimeStore() as unknown as { setHostsAndSync: (hosts: HostProfile[]) => void }
++  ).setHostsAndSync(hosts);
++}
++
++function makeWorkspace(
++  id: string,
++  status: WorkspaceDescriptor["status"],
++  overrides: Partial<WorkspaceDescriptor> = {},
++): WorkspaceDescriptor {
++  return {
++    id,
++    projectId: "prj-1",
++    projectDisplayName: "Project 1",
++    projectRootPath: "/repo/prj-1",
++    workspaceDirectory: `/repo/prj-1/${id}`,
++    projectKind: "git",
++    workspaceKind: "worktree",
++    name: id,
++    status,
++    statusEnteredAt: null,
++    archivingAt: null,
++    diffStat: null,
++    scripts: [],
++    createdAt: null,
++    lastUserMessageAt: null,
++    ...overrides,
++  };
++}
++
++function seed(selected: WorkspaceDescriptor): void {
++  act(() => {
++    seedSessionWorkspaces(
++      SERVER_ID,
++      new Map([
++        ["selected", selected],
++        ["other", makeWorkspace("other", "done", { projectId: "prj-2" })],
++      ]),
++    );
++  });
++}
++
++function viewTab(tabId: string): void {
++  const key = buildWorkspaceTabPersistenceKey({ serverId: SERVER_ID, workspaceId: "selected" });
++  act(() => {
++    useWorkspaceLayoutStore.setState({
++      layoutByWorkspace: {
++        [key!]: {
++          root: { kind: "pane", pane: { id: "main", tabIds: [tabId], focusedTabId: tabId } },
++          focusedPaneId: "main",
++        },
++      },
++    });
++  });
++}
++
++function focused(kind: string) {
++  return expansion.getState().branches.find((branch) => branch.kind === kind && branch.focused);
++}
++
++const sidebar = (active: boolean) => (
++  <SidebarModelProvider active={active}>
++    <span />
++  </SidebarModelProvider>
++);
++
++beforeEach(() => {
++  expansion.getState().synchronize([]);
++  expansion.getState().resetSettings();
++  useSidebarViewStore.getState().setGroupMode("project");
++  vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/selected`);
++  const now = "2026-12-10T00:00:00.000Z";
++  act(() => {
++    setHostProfiles([
++      {
++        serverId: SERVER_ID,
++        label: "Expansion Test Host",
++        appearance: defaultHostAppearance(),
++        lifecycle: {},
++        connections: [],
++        preferredConnectionId: null,
++        createdAt: now,
++        updatedAt: now,
++      },
++    ]);
++    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
++  });
++  seed(makeWorkspace("selected", "running"));
++  act(() => {
++    useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
++    useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
++  });
++  viewTab("task-a");
++});
++
++afterEach(() => {
++  cleanup();
++  vi.mocked(usePathname).mockReturnValue("/");
++  act(() => {
++    useSidebarViewStore.getState().setGroupMode("project");
++    setHostProfiles([]);
++    useSessionStore.getState().clearSession(SERVER_ID);
++  });
++});
++
++it("maps the viewed workspace to its project, moved status groups and pinned content", () => {
++  const view = render(sidebar(true));
++  const project = focused("project")!.key;
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(false);
++  seed(makeWorkspace("selected", "done"));
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(false);
++  act(() => {
++    store.getState().toggleProjectCollapsed(project);
++  });
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(true);
++  viewTab("task-b");
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(true);
++  act(() => {
++    store.getState().toggleProjectCollapsed(project);
++  });
++  act(() => {
++    useSidebarViewStore.getState().setGroupMode("status");
++  });
++  const status = focused("workspaceGroup");
++  expect(status).toBeDefined();
++  expect(store.getState().collapsedWorkspaceGroupKeys.has(status!.key)).toBe(false);
++  seed(makeWorkspace("selected", "running"));
++  seed(makeWorkspace("selected", "done"));
++  const moved = focused("workspaceGroup")!.key;
++  expect(store.getState().collapsedWorkspaceGroupKeys.has(moved)).toBe(false);
++  seed(makeWorkspace("selected", "done", { pinnedAt: "2026-12-10T10:00:00.000Z" }));
++  expect(store.getState().collapsedPinned).toBe(false);
++  vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/other`);
++  view.rerender(sidebar(true));
++  expect(store.getState().collapsedPinned).toBe(true);
++});
++
++it("releases a viewed idle branch after navigating away and back while hidden", () => {
++  const view = render(sidebar(true));
++  const project = focused("project")!.key;
++  seed(makeWorkspace("selected", "done"));
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(false);
++  view.rerender(sidebar(false));
++  viewTab("task-b");
++  viewTab("task-a");
++  view.rerender(sidebar(true));
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(true);
++
++  seed(makeWorkspace("selected", "running"));
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(false);
++  // A retained hidden sidebar must not replace the visible sidebar's sections.
++  render(sidebar(false));
++  expect(expansion.getState().branches.some((branch) => branch.key === project)).toBe(true);
++  expect(store.getState().collapsedProjectKeys.has(project)).toBe(false);
++});
++
++it("folds an unviewed project by its workspaces' activity and keeps a manual fold until it changes", () => {
++  const seedOther = (status: WorkspaceDescriptor["status"]) =>
++    act(() => {
++      seedSessionWorkspaces(
++        SERVER_ID,
++        new Map([
++          ["selected", makeWorkspace("selected", "done")],
++          ["other", makeWorkspace("other", status, { projectId: "prj-2" })],
++        ]),
++      );
++    });
++  render(sidebar(true));
++  const other = () =>
++    expansion.getState().branches.find((branch) => branch.kind === "project" && !branch.focused)!
++      .key;
++  expect(store.getState().collapsedProjectKeys.has(other())).toBe(true);
++
++  seedOther("running");
++  expect(store.getState().collapsedProjectKeys.has(other())).toBe(false);
++
++  act(() => {
++    store.getState().toggleProjectCollapsed(other());
++  });
++  seedOther("running");
++  expect(store.getState().collapsedProjectKeys.has(other())).toBe(true);
++
++  seedOther("done");
++  seedOther("running");
++  expect(store.getState().collapsedProjectKeys.has(other())).toBe(false);
++
++  seedOther("done");
++  expect(store.getState().collapsedProjectKeys.has(other())).toBe(true);
++});
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx
+new file mode 100644
+index 0000000000..c8b195d710
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx
+@@ -0,0 +1,121 @@
++import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
++import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
++import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import {
++  sidebarActivity,
++  type SidebarExpansionBranch,
++} from "@/stores/sidebar-expansion-store/state";
++import { findPaneById, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
++import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
++import type { SidebarModelStores } from "./model-provider";
++import type { Fold, SectionRowVisibility, SidebarSection } from "./types";
++
++function rowKeys(rows: SectionRowVisibility | null): string[] {
++  switch (rows?.kind) {
++    case "all":
++      return rows.items.map((row) => row.key);
++    case "collapsed":
++      return rows.hiddenItems.map((row) => row.key);
++    case "truncated":
++      return rows.allItems.map((row) => row.key);
++    default:
++      return [];
++  }
++}
++
++function foldBranch(fold: Fold): Pick<SidebarExpansionBranch, "kind" | "key"> | null {
++  switch (fold.kind) {
++    case "project":
++      return { kind: "project", key: fold.viewKey };
++    case "group":
++      return { kind: "workspaceGroup", key: fold.key };
++    case "pinned":
++      return { kind: "pinned", key: "pinned" };
++    case "workspaces":
++      return null;
++  }
++}
++
++function expansionBranches(
++  sections: readonly SidebarSection[],
++  entries: ReadonlyMap<string, SidebarWorkspaceEntry>,
++  selectedWorkspaceKey: string | null,
++): { branches: SidebarExpansionBranch[]; workspacesCollapsed: boolean } {
++  const branches: SidebarExpansionBranch[] = [];
++  let workspacesCollapsed = false;
++  const visit = (section: SidebarSection) => {
++    const header = section.header;
++    if (header?.fold.kind === "workspaces") workspacesCollapsed = header.collapsed;
++    const branch = header ? foldBranch(header.fold) : null;
++    if (branch) {
++      const keys = rowKeys(section.rows);
++      branches.push({
++        ...branch,
++        focused: selectedWorkspaceKey !== null && keys.includes(selectedWorkspaceKey),
++        activity: sidebarActivity(keys.map((key) => entries.get(key)?.statusBucket)),
++      });
++    }
++    for (const block of section.body) {
++      if (block.kind === "sections") block.items.forEach(visit);
++    }
++  };
++  sections.forEach(visit);
++  return { branches, workspacesCollapsed };
++}
++
++/**
++ * Feeds the folds the sidebar shows, their task activity and the workspace being viewed to the
++ * automatic expand/collapse. A hidden sidebar only notes that the view changed.
++ */
++export function SidebarExpansionSync({
++  active,
++  stores,
++}: {
++  active: boolean;
++  stores: SidebarModelStores;
++}): null {
++  const { projection } = useSyncExternalStore(
++    stores.visualStore.subscribe,
++    stores.visualStore.getSnapshot,
++    stores.visualStore.getSnapshot,
++  );
++  const entries = useSyncExternalStore(
++    stores.entriesStore.subscribeAll,
++    stores.entriesStore.getSnapshot,
++    stores.entriesStore.getSnapshot,
++  );
++  const selection = useActiveWorkspaceSelection();
++  const selectedWorkspaceKey = selection ? `${selection.serverId}:${selection.workspaceId}` : null;
++  const persistenceKey = selection ? buildWorkspaceTabPersistenceKey(selection) : null;
++  const focusedTabId = useWorkspaceLayoutStore((state) => {
++    const layout = persistenceKey ? state.layoutByWorkspace[persistenceKey] : null;
++    return layout ? (findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId ?? null) : null;
++  });
++  const focusKey = selectedWorkspaceKey
++    ? JSON.stringify([selectedWorkspaceKey, focusedTabId])
++    : null;
++  const synchronize = useSidebarExpansionStore((state) => state.synchronize);
++  const observeFocus = useSidebarExpansionStore((state) => state.observeFocus);
++  const visible = useMemo(
++    () => expansionBranches(projection.sections, entries, selectedWorkspaceKey),
++    [projection.sections, entries, selectedWorkspaceKey],
++  );
++  useLayoutEffect(() => {
++    if (!active) {
++      observeFocus(focusKey);
++      return;
++    }
++    // A folded Workspaces section lists none of its groups; they keep their last state.
++    const branches = visible.workspacesCollapsed
++      ? [
++          ...visible.branches,
++          ...useSidebarExpansionStore
++            .getState()
++            .branches.filter((branch) => branch.kind !== "pinned"),
++        ]
++      : visible.branches;
++    synchronize(branches, focusKey);
++  }, [active, focusKey, observeFocus, synchronize, visible]);
++  return null;
++}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
+index bb5527ba6e..911f7c4b5e 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
+@@ -23,6 +23,7 @@ import {
+   SidebarInlineChevron,
+   sidebarGroupStyles,
+ } from "@/components/sidebar/sidebar-group-header";
++import { SidebarExpansionMenu } from "@/components/sidebar/sidebar-expansion-menu";
+ import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
+ import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
+ import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+@@ -200,7 +201,7 @@ function SectionLevelHeader({
+     onToggleFold(header.fold);
+   }, [header.fold, onToggleFold]);
+ 
+-  return (
++  const row = (
+     <SidebarSectionHeader
+       title={header.title}
+       collapsed={header.collapsed}
+@@ -213,6 +214,11 @@ function SectionLevelHeader({
+       testID={header.testID}
+     />
+   );
++  return header.fold.kind === "workspaces" ? (
++    <SidebarExpansionMenu>{row}</SidebarExpansionMenu>
++  ) : (
++    row
++  );
+ }
+ 
+ function GroupLevelHeader({
+diff --git a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx b/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
+index ada4ba4cb7..2983b54256 100644
+--- a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
++++ b/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
+@@ -11,6 +11,8 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+ import { seedRuntimeWorkspaces } from "@/test/seed-session";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
+ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+ import type { HostProfile } from "@/types/host-connection";
+@@ -86,6 +88,9 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
+     useSidebarCollapsedSectionsStore.setState({
+       collapsedProjectKeys: new Set(),
+     });
++    useSidebarExpansionStore
++      .getState()
++      .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
+     useSidebarOrderStore.setState({
+       projectOrder: [],
+     });
+diff --git a/packages/app/src/stores/sidebar-expansion-store/index.ts b/packages/app/src/stores/sidebar-expansion-store/index.ts
+new file mode 100644
+index 0000000000..beb9f0e34a
+--- /dev/null
++++ b/packages/app/src/stores/sidebar-expansion-store/index.ts
+@@ -0,0 +1,221 @@
++import AsyncStorage from "@react-native-async-storage/async-storage";
++import { z } from "zod";
++import { create } from "zustand";
++import { persist } from "zustand/middleware";
++import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
++import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import {
++  DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
++  SidebarExpansionSettingsSchema,
++  reconcileSidebarExpansion,
++  sidebarBranchId,
++  type SidebarExpansionBranch,
++  type SidebarExpansionBranchState,
++  type SidebarExpansionSettings,
++} from "./state";
++
++/**
++ * Automatic folding of sidebar sections by task activity. The folds the sidebar shows stay in
++ * `useSidebarCollapsedSectionsStore`: this store writes the activity rule into it, and reads a
++ * fold the user changes there as a manual fold that holds until the section's activity changes.
++ */
++interface SidebarExpansionState {
++  settings: SidebarExpansionSettings;
++  branches: SidebarExpansionBranch[];
++  branchStates: Map<string, SidebarExpansionBranchState>;
++  /** The viewed workspace and tab when the visible sidebar last synchronized. */
++  focusKey: string | null;
++  /** The view changed while the sidebar was hidden. */
++  focusDeparted: boolean;
++  synchronize: (branches: SidebarExpansionBranch[], focusKey?: string | null) => void;
++  observeFocus: (focusKey: string | null) => void;
++  setSettings: (settings: SidebarExpansionSettings) => void;
++  resetSettings: () => void;
++}
++
++// Not strict: earlier builds saved section folds next to the settings.
++const PersistedSidebarExpansionSchema = z.object({ settings: SidebarExpansionSettingsSchema });
++
++function unfocused(branches: SidebarExpansionBranch[]): SidebarExpansionBranch[] {
++  return branches.map((branch) => ({ ...branch, focused: false }));
++}
++
++export const useSidebarExpansionStore = create<SidebarExpansionState>()(
++  persist(
++    (set) => {
++      const setSettings = (settings: SidebarExpansionSettings) =>
++        set((state) => ({
++          settings,
++          branchStates: reconcileSidebarExpansion(new Map(), unfocused(state.branches), settings),
++        }));
++      return {
++        settings: DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
++        branches: [],
++        branchStates: new Map(),
++        focusKey: null,
++        focusDeparted: false,
++        synchronize: (branches, focusKey = null) =>
++          set((state) => {
++            const returnedAfterDeparture = state.focusDeparted && state.focusKey === focusKey;
++            const focusChanged = state.focusKey !== focusKey || state.focusDeparted;
++            const previous = new Map(state.branchStates);
++            const previousFocused = new Set(
++              state.branches.filter((branch) => branch.focused).map(sidebarBranchId),
++            );
++            const nextFocused = new Set(
++              branches.filter((branch) => branch.focused).map(sidebarBranchId),
++            );
++            for (const id of previousFocused) {
++              if (focusChanged || !nextFocused.has(id)) previous.delete(id);
++            }
++            const wasVisible = [...previousFocused].some(
++              (id) => !state.branchStates.get(id)?.collapsed,
++            );
++            for (const branch of branches) {
++              const id = sidebarBranchId(branch);
++              if (!branch.focused) continue;
++              const current = state.branchStates.get(id);
++              if (
++                (!focusChanged && !previousFocused.has(id) && wasVisible) ||
++                (focusChanged &&
++                  !returnedAfterDeparture &&
++                  previousFocused.has(id) &&
++                  current &&
++                  !current.collapsed)
++              ) {
++                previous.set(id, { activity: branch.activity, collapsed: false, manual: false });
++              }
++            }
++            const next = reconcileSidebarExpansion(previous, branches, state.settings);
++            if (
++              !focusChanged &&
++              branches.every(
++                (branch, index) => branch.focused === state.branches[index]?.focused,
++              ) &&
++              next.size === state.branchStates.size &&
++              [...next].every(([id, value]) => {
++                const current = state.branchStates.get(id);
++                return (
++                  current?.activity === value.activity &&
++                  current.collapsed === value.collapsed &&
++                  current.manual === value.manual
++                );
++              })
++            )
++              return state;
++            return { focusKey, focusDeparted: false, branches, branchStates: next };
++          }),
++        observeFocus: (focusKey) =>
++          set((state) =>
++            state.focusKey !== focusKey && !state.focusDeparted ? { focusDeparted: true } : state,
++          ),
++        setSettings,
++        resetSettings: () => setSettings(DEFAULT_SIDEBAR_EXPANSION_SETTINGS),
++      };
++    },
++    {
++      name: "sidebar-expansion-settings",
++      storage: createValidatedPersistStorage(AsyncStorage, PersistedSidebarExpansionSchema),
++      partialize: (state) => ({ settings: state.settings }),
++      merge: (persisted, current) => {
++        const result = PersistedSidebarExpansionSchema.safeParse(persisted);
++        if (!result.success) return current;
++        return {
++          ...current,
++          settings: result.data.settings,
++          branchStates: reconcileSidebarExpansion(
++            new Map(),
++            unfocused(current.branches),
++            result.data.settings,
++          ),
++        };
++      },
++    },
++  ),
++);
++
++function isCollapsedInSidebar(
++  sections: ReturnType<typeof useSidebarCollapsedSectionsStore.getState>,
++  branch: SidebarExpansionBranch,
++): boolean {
++  switch (branch.kind) {
++    case "project":
++      return sections.collapsedProjectKeys.has(branch.key);
++    case "workspaceGroup":
++      return sections.collapsedWorkspaceGroupKeys.has(branch.key);
++    case "pinned":
++      return sections.collapsedPinned;
++  }
++}
++
++let writingFolds = false;
++
++function writeFolds({ branches, branchStates }: SidebarExpansionState): void {
++  const sections = useSidebarCollapsedSectionsStore.getState();
++  let collapsedProjectKeys = sections.collapsedProjectKeys;
++  let collapsedWorkspaceGroupKeys = sections.collapsedWorkspaceGroupKeys;
++  let collapsedPinned = sections.collapsedPinned;
++  for (const branch of branches) {
++    const collapsed = branchStates.get(sidebarBranchId(branch))?.collapsed === true;
++    if (isCollapsedInSidebar(sections, branch) === collapsed) continue;
++    if (branch.kind === "pinned") {
++      collapsedPinned = collapsed;
++      continue;
++    }
++    if (branch.kind === "project") {
++      if (collapsedProjectKeys === sections.collapsedProjectKeys) {
++        collapsedProjectKeys = new Set(collapsedProjectKeys);
++      }
++      if (collapsed) collapsedProjectKeys.add(branch.key);
++      else collapsedProjectKeys.delete(branch.key);
++      continue;
++    }
++    if (collapsedWorkspaceGroupKeys === sections.collapsedWorkspaceGroupKeys) {
++      collapsedWorkspaceGroupKeys = new Set(collapsedWorkspaceGroupKeys);
++    }
++    if (collapsed) collapsedWorkspaceGroupKeys.add(branch.key);
++    else collapsedWorkspaceGroupKeys.delete(branch.key);
++  }
++  if (
++    collapsedProjectKeys === sections.collapsedProjectKeys &&
++    collapsedWorkspaceGroupKeys === sections.collapsedWorkspaceGroupKeys &&
++    collapsedPinned === sections.collapsedPinned
++  )
++    return;
++  writingFolds = true;
++  try {
++    useSidebarCollapsedSectionsStore.setState({
++      collapsedProjectKeys,
++      collapsedWorkspaceGroupKeys,
++      collapsedPinned,
++    });
++  } finally {
++    writingFolds = false;
++  }
++}
++
++useSidebarExpansionStore.subscribe((state, previous) => {
++  if (state.branches !== previous.branches || state.branchStates !== previous.branchStates) {
++    writeFolds(state);
++  }
++});
++
++// Restored folds are from the last session; the activity rule decides them again.
++useSidebarCollapsedSectionsStore.persist.onFinishHydration(() =>
++  writeFolds(useSidebarExpansionStore.getState()),
++);
++
++useSidebarCollapsedSectionsStore.subscribe((sections) => {
++  if (writingFolds || !useSidebarCollapsedSectionsStore.persist.hasHydrated()) return;
++  const { branches, branchStates } = useSidebarExpansionStore.getState();
++  let next: Map<string, SidebarExpansionBranchState> | null = null;
++  for (const branch of branches) {
++    const id = sidebarBranchId(branch);
++    const current = branchStates.get(id);
++    const collapsed = isCollapsedInSidebar(sections, branch);
++    if (!current || current.collapsed === collapsed) continue;
++    next ??= new Map(branchStates);
++    next.set(id, { ...current, collapsed, manual: true });
++  }
++  if (next) useSidebarExpansionStore.setState({ branchStates: next });
++});
+diff --git a/packages/app/src/stores/sidebar-expansion-store/state.test.ts b/packages/app/src/stores/sidebar-expansion-store/state.test.ts
+new file mode 100644
+index 0000000000..72ece65b1a
+--- /dev/null
++++ b/packages/app/src/stores/sidebar-expansion-store/state.test.ts
+@@ -0,0 +1,164 @@
++import AsyncStorage from "@react-native-async-storage/async-storage";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from ".";
++import {
++  DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
++  sidebarActivity,
++  type SidebarExpansionBranch,
++} from "./state";
++
++vi.mock("@react-native-async-storage/async-storage", () => ({
++  default: {
++    getItem: vi.fn().mockResolvedValue(null),
++    setItem: vi.fn().mockResolvedValue(undefined),
++    removeItem: vi.fn().mockResolvedValue(undefined),
++  },
++}));
++
++const store = useSidebarExpansionStore;
++const sections = useSidebarCollapsedSectionsStore;
++const branches = (activity: number): SidebarExpansionBranch[] => [
++  { kind: "project", key: "project-a", activity },
++  { kind: "workspaceGroup", key: "running", activity },
++  { kind: "pinned", key: "pinned", activity },
++  { kind: "project", key: "project-idle", activity: 0 },
++];
++
++beforeEach(() => {
++  store.getState().synchronize([]);
++  store.getState().resetSettings();
++});
++
++describe("sidebar expansion", () => {
++  it("collapses idle branches, opens running ancestors, and collapses them when tasks finish", () => {
++    store.getState().synchronize(branches(0));
++    expect(sections.getState().collapsedProjectKeys).toEqual(
++      new Set(["project-a", "project-idle"]),
++    );
++    expect(sections.getState().collapsedWorkspaceGroupKeys.has("running")).toBe(true);
++    expect(sections.getState().collapsedPinned).toBe(true);
++
++    store.getState().synchronize(branches(sidebarActivity(["running", "needs_input"])));
++    expect(sections.getState().collapsedProjectKeys).toEqual(new Set(["project-idle"]));
++    expect(sections.getState().collapsedWorkspaceGroupKeys.size).toBe(0);
++    expect(sections.getState().collapsedPinned).toBe(false);
++
++    store.getState().synchronize(branches(0));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    expect(sections.getState().collapsedPinned).toBe(true);
++  });
++
++  it("respects manual toggles while activity is unchanged and resets them on transitions", () => {
++    store.getState().synchronize(branches(1));
++    sections.getState().toggleProjectCollapsed("project-a");
++    sections.getState().toggleWorkspaceGroupCollapsed("running");
++    sections.getState().togglePinnedCollapsed();
++    store.getState().synchronize(branches(1));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    expect(sections.getState().collapsedWorkspaceGroupKeys.has("running")).toBe(true);
++    expect(sections.getState().collapsedPinned).toBe(true);
++
++    store.getState().synchronize(branches(0));
++    sections.getState().setProjectCollapsed("project-a", false);
++    store.getState().synchronize(branches(0));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(false);
++    store.getState().synchronize(branches(1));
++    expect(sections.getState().collapsedWorkspaceGroupKeys.has("running")).toBe(false);
++    expect(sections.getState().collapsedPinned).toBe(false);
++    store.getState().synchronize(branches(0));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++  });
++
++  it("applies configured triggers and idle behavior immediately and restores defaults", () => {
++    store.getState().synchronize(branches(sidebarActivity(["needs_input", "attention"])));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    store.getState().setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, needsInput: true });
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(false);
++    sections.getState().toggleProjectCollapsed("project-a");
++    store.getState().setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, attention: true });
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(false);
++    store.getState().setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, running: false });
++    store.getState().synchronize(branches(1));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    store.getState().setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
++    expect(sections.getState().collapsedProjectKeys.size).toBe(0);
++    store.getState().resetSettings();
++    expect(store.getState().settings).toEqual(DEFAULT_SIDEBAR_EXPANSION_SETTINGS);
++    expect(sections.getState().collapsedProjectKeys).toEqual(new Set(["project-idle"]));
++  });
++
++  it("restores validated local settings and recalculates current sections", async () => {
++    store.getState().synchronize(branches(0));
++    const settings = {
++      ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS,
++      idle: "expanded" as const,
++      running: false,
++    };
++    vi.mocked(AsyncStorage.getItem).mockResolvedValueOnce(
++      JSON.stringify({ state: { settings }, version: 0 }),
++    );
++    await store.persist.rehydrate();
++    expect(store.getState().settings).toEqual(settings);
++    expect(sections.getState().collapsedProjectKeys.size).toBe(0);
++    vi.mocked(AsyncStorage.getItem).mockResolvedValueOnce(
++      JSON.stringify({ state: { settings: { ...settings, idle: "invalid" } }, version: 0 }),
++    );
++    await store.persist.rehydrate();
++    expect(store.getState().settings).toEqual(settings);
++  });
++
++  it("decides restored section folds again by activity", async () => {
++    store.getState().synchronize(branches(1));
++    vi.mocked(AsyncStorage.getItem).mockResolvedValueOnce(
++      JSON.stringify({ state: { collapsedProjectKeys: ["project-a"] }, version: 0 }),
++    );
++    await sections.persist.rehydrate();
++    expect(sections.getState().collapsedProjectKeys).toEqual(new Set(["project-idle"]));
++    store.getState().synchronize(branches(0));
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++  });
++});
++
++describe("viewed sidebar content", () => {
++  const focusedBranches = (activity: number) =>
++    branches(activity).map(
++      ({ kind, key, activity: branchActivity }): SidebarExpansionBranch => ({
++        kind,
++        key,
++        activity: branchActivity,
++        focused: key !== "project-idle",
++      }),
++    );
++
++  it("keeps the viewed content open through completion and late updates until navigation", () => {
++    store.getState().synchronize(focusedBranches(0), "workspace-a/task-a");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    store.getState().synchronize(focusedBranches(1), "workspace-a/task-a");
++    store.getState().synchronize(focusedBranches(0), "workspace-a/task-a");
++    expect(sections.getState().collapsedProjectKeys).toEqual(new Set(["project-idle"]));
++    sections.getState().toggleProjectCollapsed("project-a");
++    store.getState().synchronize(focusedBranches(4), "workspace-a/task-a");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    sections.getState().toggleProjectCollapsed("project-a");
++    store.getState().synchronize(focusedBranches(0), "workspace-a/task-a");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(false);
++    store.getState().synchronize(branches(0), "workspace-b/task-b");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++    expect(sections.getState().collapsedPinned).toBe(true);
++  });
++
++  it("releases manual state when switching tasks and follows the viewed status group", () => {
++    store.getState().synchronize(focusedBranches(1), "workspace-a/task-a");
++    sections.getState().setProjectCollapsed("project-a", false);
++    store.getState().synchronize(focusedBranches(0), "workspace-a/task-b");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(false);
++    const moved = focusedBranches(0).filter((branch) => branch.kind !== "workspaceGroup");
++    moved.push({ kind: "workspaceGroup", key: "done", activity: 0, focused: true });
++    store.getState().synchronize(moved, "workspace-a/task-b");
++    expect(sections.getState().collapsedWorkspaceGroupKeys.has("done")).toBe(false);
++    store.getState().setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, running: false });
++    store.getState().synchronize(moved, "workspace-a/task-b");
++    expect(sections.getState().collapsedProjectKeys.has("project-a")).toBe(true);
++  });
++});
+diff --git a/packages/app/src/stores/sidebar-expansion-store/state.ts b/packages/app/src/stores/sidebar-expansion-store/state.ts
+new file mode 100644
+index 0000000000..4b9e3a38dd
+--- /dev/null
++++ b/packages/app/src/stores/sidebar-expansion-store/state.ts
+@@ -0,0 +1,74 @@
++import { z } from "zod";
++
++export const SidebarExpansionSettingsSchema = z.strictObject({
++  idle: z.enum(["collapsed", "expanded"]),
++  running: z.boolean(),
++  needsInput: z.boolean(),
++  attention: z.boolean(),
++});
++export type SidebarExpansionSettings = z.infer<typeof SidebarExpansionSettingsSchema>;
++export const DEFAULT_SIDEBAR_EXPANSION_SETTINGS: SidebarExpansionSettings = {
++  idle: "collapsed",
++  running: true,
++  needsInput: false,
++  attention: false,
++};
++
++/** A foldable sidebar section and what its workspaces are doing. */
++export interface SidebarExpansionBranch {
++  kind: "project" | "workspaceGroup" | "pinned";
++  key: string;
++  activity: number;
++  /** The section holds the workspace being viewed. */
++  focused?: boolean;
++}
++
++export interface SidebarExpansionBranchState {
++  activity: number;
++  collapsed: boolean;
++  manual: boolean;
++}
++
++export function sidebarActivity(buckets: Iterable<string | undefined>): number {
++  let activity = 0;
++  for (const bucket of buckets) {
++    if (bucket === "running") activity |= 1;
++    if (bucket === "needs_input") activity |= 2;
++    if (bucket === "attention") activity |= 4;
++  }
++  return activity;
++}
++
++export function sidebarBranchId(branch: Pick<SidebarExpansionBranch, "kind" | "key">): string {
++  return JSON.stringify([branch.kind, branch.key]);
++}
++
++/**
++ * A manual fold holds until the section's activity changes; then the settings decide again. The
++ * section being viewed keeps an open or manual state through activity changes.
++ */
++export function reconcileSidebarExpansion(
++  previous: ReadonlyMap<string, SidebarExpansionBranchState>,
++  branches: readonly SidebarExpansionBranch[],
++  settings: SidebarExpansionSettings,
++): Map<string, SidebarExpansionBranchState> {
++  const enabledActivity =
++    (settings.running ? 1 : 0) | (settings.needsInput ? 2 : 0) | (settings.attention ? 4 : 0);
++  const next = new Map<string, SidebarExpansionBranchState>();
++  for (const branch of branches) {
++    const id = sidebarBranchId(branch);
++    const current = previous.get(id);
++    if (branch.focused && current && (!current.collapsed || current.manual)) {
++      next.set(id, { ...current, activity: branch.activity });
++    } else if (current?.activity === branch.activity && current.manual) {
++      next.set(id, current);
++    } else {
++      next.set(id, {
++        activity: branch.activity,
++        collapsed: settings.idle === "collapsed" && !(branch.activity & enabledActivity),
++        manual: false,
++      });
++    }
++  }
++  return next;
++}

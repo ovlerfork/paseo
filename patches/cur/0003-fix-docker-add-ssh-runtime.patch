@@ -1,14 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+From: "github-actions[bot]"
+ <41898282+github-actions[bot]@users.noreply.github.com>
 Date: Tue, 7 Jul 2026 09:28:26 +0000
 Subject: [PATCH] fix(docker): add optional ssh runtime
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index 9a8583a0f..2b8b30681 100644
+index 13d9b1c787..3b933d5b78 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -80,6 +80,7 @@ RUN set -eux; \
+@@ -108,6 +108,7 @@ RUN set -eux; \
        lbzip2 \
        less \
        openssh-client \
@@ -16,7 +17,7 @@ index 9a8583a0f..2b8b30681 100644
        pipx \
        procps \
        python3-venv \
-@@ -178,7 +179,7 @@ RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
+@@ -205,7 +206,7 @@ RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
  
  WORKDIR /workspace
  
@@ -26,7 +27,7 @@ index 9a8583a0f..2b8b30681 100644
  
  HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 diff --git a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
-index a9138d41f..a32c3652e 100644
+index a9138d41f4..a32c3652ed 100644
 --- a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 +++ b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 @@ -33,6 +33,8 @@ home_default PASEO_HOME "/.paseo"
@@ -97,7 +98,7 @@ index a9138d41f..a32c3652e 100644
    if [[ "$(id -u)" == "0" && "$PASEO_RUNTIME_USER" == "paseo" ]]; then
      exec gosu paseo "$@"
 diff --git a/docker/docker-compose.example.yml b/docker/docker-compose.example.yml
-index 1f1d5cd53..5657d95f2 100644
+index 1f1d5cd532..5657d95f29 100644
 --- a/docker/docker-compose.example.yml
 +++ b/docker/docker-compose.example.yml
 @@ -9,13 +9,24 @@ services:
@@ -126,7 +127,7 @@ index 1f1d5cd53..5657d95f2 100644
 +#   paseo_ssh_authorized_keys:
 +#     file: ./paseo_ssh_authorized_keys.pub
 diff --git a/docs/docker.md b/docs/docker.md
-index 058dee929..fdd162da6 100644
+index dbdbc75be0..6e84bf7e38 100644
 --- a/docs/docker.md
 +++ b/docs/docker.md
 @@ -70,6 +70,49 @@ services:
