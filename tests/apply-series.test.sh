@@ -130,7 +130,7 @@ expect_eq "d2: scope unset" "$(out scope)" ""
 
 # --- (e) series selection from the upstream tree
 sidebar=packages/app/src/components/sidebar
-# expect_series <name> <series> [-r|-o|<file> ...]: tree = base (release layout), with -r removing the
+# expect_series <name> <series> [-r|-o|<file> ...]: tree = base (v0.20.x layout: resolver present, no sidebar header file or workspaces dir), with -r removing the
 # resolver file, -o replacing it by one without the resolver function, and each file added empty.
 expect_series() {
   local name="$1" want="$2" f
@@ -158,11 +158,12 @@ expect_series() {
   expect_eq "e ${name}: exit status" "${status}" 0
   expect_eq "e ${name}: series" "$(out series)" "patches/${want}"
 }
-expect_series release cur
-expect_series main-header main "${sidebar}/workspaces-section-header.tsx"
+expect_series v0.20.x cur
+expect_series release-header cur "${sidebar}/workspaces-section-header.tsx"
 expect_series main-dir main "${sidebar}/workspaces/index.tsx"
 expect_series pre-0.20.3 pre-0.20.3 -o
 expect_series pre-0.20.3-no-resolver-file pre-0.20.3 -r
+expect_series main-dir-and-header main "${sidebar}/workspaces/index.tsx" "${sidebar}/workspaces-section-header.tsx"
 
 # --- (f) Docker patch classification
 ps="${ws}/ps-f"

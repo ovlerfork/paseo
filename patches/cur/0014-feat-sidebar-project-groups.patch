@@ -4,81 +4,6 @@ Date: Thu, 1 Oct 2026 17:09:55 +0000
 Subject: [PATCH] Add searchable shared project groups to the sidebar
 
 
-diff --git a/packages/app/src/components/left-sidebar.tsx b/packages/app/src/components/left-sidebar.tsx
-index cae621160..ed0eec53e 100644
---- a/packages/app/src/components/left-sidebar.tsx
-+++ b/packages/app/src/components/left-sidebar.tsx
-@@ -1,3 +1,4 @@
-+import { withUnistyles } from "react-native-unistyles";
- import { SidebarViewSlot } from "@/plugins/sidebar-view";
- import { useAddHost } from "@/hosts/add-host";
- import type { LucideIcon } from "lucide-react-native";
-@@ -116,6 +117,8 @@ type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
- const FOOTER_ROW_PADDING = SPACING[2];
- 
- const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
-+const ThemedFolderPlus = withUnistyles(FolderPlus);
-+const workspaceHeaderIconColor = (theme: SidebarTheme) => ({ color: theme.colors.foregroundMuted });
- 
- interface SidebarSharedProps {
-   theme: SidebarTheme;
-@@ -974,9 +977,28 @@ function DesktopSidebar({
-   );
- }
- 
--function WorkspacesSectionHeader() {
-+function WorkspacesSectionHeader({ onCreateProjectGroup }: { onCreateProjectGroup?: () => void }) {
-   return (
-     <SidebarSectionHeader title="Workspaces">
-+      {onCreateProjectGroup ? (
-+        <Tooltip delayDuration={300}>
-+          <TooltipTrigger asChild>
-+            <Pressable
-+              accessibilityRole="button"
-+              accessibilityLabel="New project group"
-+              hitSlop={6}
-+              onPress={onCreateProjectGroup}
-+              style={styles.workspacesSectionActionButton}
-+              testID="sidebar-create-project-group"
-+            >
-+              <ThemedFolderPlus size={14} uniProps={workspaceHeaderIconColor} />
-+            </Pressable>
-+          </TooltipTrigger>
-+          <TooltipContent side="bottom" align="center" offset={8}>
-+            <IconTooltipContent label="New project group" />
-+          </TooltipContent>
-+        </Tooltip>
-+      ) : null}
-       <Tooltip delayDuration={300}>
-         <TooltipTrigger asChild>
-           <View>
-@@ -991,9 +1013,9 @@ function WorkspacesSectionHeader() {
-   );
- }
- 
--// Stable element so the sidebar list's listHeaderComponent prop keeps identity across
--// renders (WorkspacesSectionHeader takes no props).
--const workspacesSectionHeaderElement = <WorkspacesSectionHeader />;
-+function workspacesSectionHeaderElement(onCreateProjectGroup?: () => void) {
-+  return <WorkspacesSectionHeader onCreateProjectGroup={onCreateProjectGroup} />;
-+}
- 
- // Static styles for Animated.Views — must NOT use Unistyles dynamic theme to
- // avoid the "Unable to find node on an unmounted component" crash when Unistyles
-@@ -1100,6 +1122,13 @@ const styles = StyleSheet.create((theme) => ({
-     paddingVertical: theme.spacing[1],
-     paddingHorizontal: theme.spacing[1],
-   },
-+  workspacesSectionActionButton: {
-+    width: 28,
-+    height: 28,
-+    alignItems: "center",
-+    justifyContent: "center",
-+    borderRadius: theme.borderRadius.lg,
-+  },
-   tooltipRow: {
-     flexDirection: "row",
-     alignItems: "center",
 diff --git a/packages/app/src/components/project-groups-sheet.test.tsx b/packages/app/src/components/project-groups-sheet.test.tsx
 new file mode 100644
 index 000000000..99f83d1b7
@@ -748,10 +673,10 @@ index 000000000..3bd36c1d8
 +  projectNameDisabled: { color: theme.colors.foregroundMuted },
 +}));
 diff --git a/packages/app/src/components/sidebar-workspace-list.tsx b/packages/app/src/components/sidebar-workspace-list.tsx
-index 389423978..303b93f18 100644
+index 40d15389d..933529a4b 100644
 --- a/packages/app/src/components/sidebar-workspace-list.tsx
 +++ b/packages/app/src/components/sidebar-workspace-list.tsx
-@@ -169,6 +169,11 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+@@ -174,6 +174,11 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
  import type { HostBadgeModel } from "@/hosts/appearance";
  import { useHostBadges } from "@/hosts/use-host-badges";
  import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
@@ -759,12 +684,12 @@ index 389423978..303b93f18 100644
 +import ChevronRight from "lucide-react-native/icons/chevron-right";
 +import Pencil from "lucide-react-native/icons/pencil";
 +import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
-+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
++import { useSidebarDisplayModel } from "@/components/sidebar/sidebar-model";
  import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
- import { bySizing } from "@/components/ui/control-geometry";
+ import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
  
-@@ -183,6 +188,9 @@ const ThemedPlus = withUnistyles(Plus);
- const ThemedMoreVertical = withUnistyles(MoreVertical);
+@@ -187,6 +192,9 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+ const ThemedPlus = withUnistyles(Plus);
  const ThemedTrash2 = withUnistyles(Trash2);
  const ThemedSettings = withUnistyles(Settings);
 +const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -773,15 +698,8 @@ index 389423978..303b93f18 100644
  
  const foregroundColorMapping = (theme: Theme) => ({
    color: theme.colors.foreground,
-@@ -252,12 +260,69 @@ interface SidebarWorkspaceListProps {
-   listFooterComponent?: ReactElement | null;
-   // Rendered inside the scroll area, below the Pinned section and above the workspace
-   // list. Holds the "Workspaces" section header so pinned items sit above it.
--  listHeaderComponent?: ReactElement | null;
-+  listHeaderComponent?: (onCreateProjectGroup?: () => void) => ReactElement | null;
-   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
-   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-   dragGestureHostActive?: boolean;
+@@ -261,6 +269,63 @@ interface SidebarWorkspaceListProps {
+   leading?: ReactNode;
  }
  
 +interface ProjectGroupHeaderProps {
@@ -844,20 +762,11 @@ index 389423978..303b93f18 100644
  interface ProjectHeaderRowProps {
    project: SidebarProjectEntry;
    displayName: string;
-@@ -2067,7 +2132,7 @@ export function SidebarWorkspaceList({
-         supportsPinningByServerId={supportsPinningByServerId}
-         onToggleWorkspacePin={onToggleWorkspacePin}
-         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
--        listHeaderComponent={listHeaderComponent}
-+        listHeaderComponent={listHeaderComponent?.()}
-         sidebarFilterEmpty={sidebarFilterEmpty}
-         parentGestureRef={parentGestureRef}
-         dragGestureHostActive={dragGestureHostActive}
-@@ -2213,6 +2278,16 @@ function ProjectModeList({
+@@ -2218,6 +2283,16 @@ function ProjectModeList({
  }) {
    const { t } = useTranslation();
    const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-+  const { allProjects } = useSidebarModel();
++  const { allProjects } = useSidebarDisplayModel();
 +  const [editingGroupName, setEditingGroupName] = useState<string | null | undefined>(undefined);
 +  const groupHostIds = useMemo(
 +    () =>
@@ -870,7 +779,7 @@ index 389423978..303b93f18 100644
    const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
    const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
      new Map(),
-@@ -2516,6 +2591,35 @@ function ProjectModeList({
+@@ -2521,6 +2596,35 @@ function ProjectModeList({
      ],
    );
  
@@ -906,7 +815,7 @@ index 389423978..303b93f18 100644
    const renderProject = useCallback(
      ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarProjectEntry>) =>
        renderProjectBlock(item, { drag, isDragging: isActive, dragHandleProps }),
-@@ -2589,20 +2693,38 @@ function ProjectModeList({
+@@ -2595,20 +2699,38 @@ function ProjectModeList({
      projects.length === 0 ? (
        <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
      ) : (
@@ -958,44 +867,27 @@ index 389423978..303b93f18 100644
 +      </>
      );
  
-   const content = (
-@@ -2652,8 +2774,9 @@ function ProjectModeList({
-       {unpinnedProjects.length > 0 ||
-       hasActiveHostFilter ||
-       hasActiveProjectFilter ||
--      sidebarFilterEmpty
--        ? listHeaderComponent
-+      sidebarFilterEmpty ||
-+      canCreateProjectGroup
-+        ? listHeaderComponent?.(canCreateProjectGroup ? openNewProjectGroup : undefined)
-         : null}
-       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
-       {listFooterComponent}
-@@ -2662,28 +2785,37 @@ function ProjectModeList({
+   // The header carries the display menu, which is the only way back out of a filter, and it
+@@ -2680,18 +2802,31 @@ function ProjectModeList({
+         </View>
+       ) : null}
+       {showWorkspacesHeader ? (
+-        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} peek={workspacesPeek !== null} />
++        <WorkspacesSectionHeader
++          ruled={pinnedChats.length > 0}
++          peek={workspacesPeek !== null}
++          onCreateProjectGroup={canCreateProjectGroup ? openNewProjectGroup : undefined}
++        />
+       ) : null}
+       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
+     </>
    );
  
    return (
 -    <View style={styles.container}>
--      {platformIsNative ? (
--        <NestableScrollContainer
--          {...nativeScrollGestureProps}
--          style={styles.list}
--          contentContainerStyle={styles.listContent}
--          showsVerticalScrollIndicator={false}
--          testID="sidebar-project-workspace-list-scroll"
--        >
--          {content}
--        </NestableScrollContainer>
--      ) : (
--        <ScrollView
--          style={styles.list}
--          contentContainerStyle={styles.listContent}
--          showsVerticalScrollIndicator={false}
--          testID="sidebar-project-workspace-list-scroll"
--        >
--          {content}
--        </ScrollView>
--      )}
+-      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
+-        {content}
+-      </SidebarListScroll>
 -    </View>
 +    <>
 +      <ProjectGroupsSheet
@@ -1006,32 +898,15 @@ index 389423978..303b93f18 100644
 +        onClose={closeProjectGroupsSheet}
 +      />
 +      <View style={styles.container}>
-+        {platformIsNative ? (
-+          <NestableScrollContainer
-+            {...nativeScrollGestureProps}
-+            style={styles.list}
-+            contentContainerStyle={styles.listContent}
-+            showsVerticalScrollIndicator={false}
-+            testID="sidebar-project-workspace-list-scroll"
-+          >
-+            {content}
-+          </NestableScrollContainer>
-+        ) : (
-+          <ScrollView
-+            style={styles.list}
-+            contentContainerStyle={styles.listContent}
-+            showsVerticalScrollIndicator={false}
-+            testID="sidebar-project-workspace-list-scroll"
-+          >
-+            {content}
-+          </ScrollView>
-+        )}
++        <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
++          {content}
++        </SidebarListScroll>
 +      </View>
 +    </>
    );
  }
  
-@@ -2705,6 +2837,36 @@ const styles = StyleSheet.create((theme) => ({
+@@ -2712,6 +2847,36 @@ const styles = StyleSheet.create((theme) => ({
    projectListContainer: {
      width: "100%",
    },
@@ -1065,14 +940,120 @@ index 389423978..303b93f18 100644
 +    borderRadius: theme.borderRadius.lg,
 +    marginLeft: theme.spacing[1],
 +  },
-   pinnedSection: {
-     marginBottom: theme.spacing[1],
-   },
+   workspaceListContainer: {},
+   // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
+   projectRow: {
+diff --git a/packages/app/src/components/sidebar/workspaces-section-header.tsx b/packages/app/src/components/sidebar/workspaces-section-header.tsx
+index c0ce16d..9248468 100644
+--- a/packages/app/src/components/sidebar/workspaces-section-header.tsx
++++ b/packages/app/src/components/sidebar/workspaces-section-header.tsx
+@@ -1,5 +1,7 @@
+-import { Text, View } from "react-native";
+-import { StyleSheet } from "react-native-unistyles";
++import { useMemo } from "react";
++import { Pressable, Text, View } from "react-native";
++import { StyleSheet, withUnistyles } from "react-native-unistyles";
++import FolderPlus from "lucide-react-native/icons/folder-plus";
+ import {
+   SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+   SidebarDisplayPreferencesMenu,
+@@ -9,6 +11,10 @@ import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-heade
+ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+ import { useIsCompactFormFactor } from "@/constants/layout";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import type { Theme } from "@/styles/theme";
++
++const ThemedFolderPlus = withUnistyles(FolderPlus);
++const workspaceHeaderIconColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+ 
+ /**
+  * The Workspaces section header. It carries the display menu, which is the way back out of a
+@@ -16,10 +22,30 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
+  * above it in the list and the nav separator already draws the line; `peek` is as on
+  * `SidebarSectionHeader`.
+  */
+-export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
++export function WorkspacesSectionHeader({
++  ruled,
++  peek,
++  onCreateProjectGroup,
++}: {
++  ruled: boolean;
++  peek: boolean;
++  onCreateProjectGroup?: () => void;
++}) {
+   const isCompact = useIsCompactFormFactor();
+   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
+   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
++  const actions = useMemo(
++    () =>
++      onCreateProjectGroup ? (
++        <>
++          <NewProjectGroupAction onPress={onCreateProjectGroup} />
++          {displayMenuAction}
++        </>
++      ) : (
++        displayMenuAction
++      ),
++    [onCreateProjectGroup],
++  );
+   return (
+     <SidebarSectionHeader
+       title="Workspaces"
+@@ -29,11 +55,33 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
+       showRule={false}
+       peek={peek}
+       testID="sidebar-workspaces-section-header"
+-      actions={isCompact ? undefined : displayMenuAction}
++      actions={isCompact ? undefined : actions}
+     />
+   );
+ }
+ 
++function NewProjectGroupAction({ onPress }: { onPress: () => void }) {
++  return (
++    <Tooltip delayDuration={300}>
++      <TooltipTrigger asChild>
++        <Pressable
++          accessibilityRole="button"
++          accessibilityLabel="New project group"
++          hitSlop={6}
++          onPress={onPress}
++          style={styles.actionButton}
++          testID="sidebar-create-project-group"
++        >
++          <ThemedFolderPlus size={14} uniProps={workspaceHeaderIconColor} />
++        </Pressable>
++      </TooltipTrigger>
++      <TooltipContent side="bottom" align="center" offset={8}>
++        <Text style={styles.tooltipText}>New project group</Text>
++      </TooltipContent>
++    </Tooltip>
++  );
++}
++
+ function DisplayMenuAction() {
+   return (
+     <Tooltip delayDuration={300}>
+@@ -54,6 +102,13 @@ const displayMenuAction = <DisplayMenuAction />;
+ 
+ const styles = StyleSheet.create((theme) => ({
+   railSlot: sectionActionSlot(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
++  actionButton: {
++    width: 28,
++    height: 28,
++    alignItems: "center",
++    justifyContent: "center",
++    borderRadius: theme.borderRadius.lg,
++  },
+   tooltipText: {
+     fontSize: theme.fontSize.base,
+     color: theme.colors.popoverForeground,
 diff --git a/packages/app/src/hooks/sidebar-workspaces-view-model.ts b/packages/app/src/hooks/sidebar-workspaces-view-model.ts
-index da1086da4..05599f454 100644
+index 1b291a19b..f2025ce10 100644
 --- a/packages/app/src/hooks/sidebar-workspaces-view-model.ts
 +++ b/packages/app/src/hooks/sidebar-workspaces-view-model.ts
-@@ -62,6 +62,7 @@ export interface SidebarProjectEntry {
+@@ -72,6 +72,7 @@ export interface SidebarProjectEntry {
    projectName: string;
    projectKind: WorkspaceStructureProject["projectKind"];
    iconWorkingDir: string;
@@ -1080,7 +1061,7 @@ index da1086da4..05599f454 100644
    hosts: WorkspaceStructureHostPlacement[];
    workspaces: SidebarWorkspacePlacement[];
  }
-@@ -429,6 +430,7 @@ export function buildSidebarProjectsFromStructure(input: {
+@@ -427,6 +428,7 @@ export function buildSidebarProjectsFromStructure(input: {
        projectName: project.projectName,
        projectKind: project.projectKind,
        iconWorkingDir: project.iconWorkingDir,
@@ -1088,7 +1069,7 @@ index da1086da4..05599f454 100644
        hosts: project.hosts,
        workspaceKeys: project.workspaceKeys,
      })),
-@@ -447,6 +449,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
+@@ -445,6 +447,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
      projectName: project.projectName,
      projectKind: project.projectKind,
      iconWorkingDir: project.iconWorkingDir,
@@ -1186,7 +1167,7 @@ index ba8bc1431..3d1af6e33 100644
      const key = "remote:github.com/acme/app";
      const result = buildWorkspaceStructureProjects({
 diff --git a/packages/app/src/projects/workspace-structure.ts b/packages/app/src/projects/workspace-structure.ts
-index 9f9a8bcb9..b3529f4da 100644
+index 5f6829fd0..a6e3a29f4 100644
 --- a/packages/app/src/projects/workspace-structure.ts
 +++ b/packages/app/src/projects/workspace-structure.ts
 @@ -9,6 +9,7 @@ export interface WorkspaceStructureHostPlacement {
@@ -1301,10 +1282,10 @@ index dc9f6ac43..ddeb521a7 100644
          batch,
        );
 diff --git a/packages/app/src/runtime/replica-cache/index.ts b/packages/app/src/runtime/replica-cache/index.ts
-index e9de2606a..31554d135 100644
+index 01f8b6841..2c5d75f19 100644
 --- a/packages/app/src/runtime/replica-cache/index.ts
 +++ b/packages/app/src/runtime/replica-cache/index.ts
-@@ -348,6 +348,7 @@ const StoredWorkspaceSchema = z.strictObject({
+@@ -349,6 +349,7 @@ const StoredWorkspaceSchema = z.strictObject({
    projectDisplayName: z.string(),
    projectCustomName: z.string().nullable(),
    projectCustomIconRevision: z.string().nullable(),
@@ -1312,7 +1293,7 @@ index e9de2606a..31554d135 100644
    projectRootPath: z.string(),
    workspaceDirectory: z.string(),
    worktreeSlug: z.string().optional(),
-@@ -382,6 +383,7 @@ const StoredProjectSchema = z.strictObject({
+@@ -389,6 +390,7 @@ const StoredProjectSchema = z.strictObject({
    projectDisplayName: z.string(),
    projectCustomName: z.string().nullable(),
    projectCustomIconRevision: z.string().nullable(),
@@ -1320,7 +1301,7 @@ index e9de2606a..31554d135 100644
    projectIconRevision: z.string().optional(),
    projectRootPath: z.string(),
    projectKind: z.enum(["git", "non_git", "directory"]),
-@@ -853,6 +855,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
+@@ -866,6 +868,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
      projectDisplayName: workspace.projectDisplayName,
      projectCustomName: workspace.projectCustomName ?? null,
      projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
@@ -1328,7 +1309,7 @@ index e9de2606a..31554d135 100644
      projectRootPath: workspace.projectRootPath,
      workspaceDirectory: workspace.workspaceDirectory,
      worktreeSlug: workspace.worktreeSlug,
-@@ -897,6 +900,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
+@@ -912,6 +915,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
      projectDisplayName: project.projectDisplayName,
      projectCustomName: project.projectCustomName,
      projectCustomIconRevision: project.projectCustomIconRevision ?? null,
@@ -1337,10 +1318,10 @@ index e9de2606a..31554d135 100644
      projectRootPath: project.projectRootPath,
      projectKind: project.projectKind,
 diff --git a/packages/app/src/stores/session-store.ts b/packages/app/src/stores/session-store.ts
-index 460bd0246..ab7c0f029 100644
+index 08231c77c..85657035d 100644
 --- a/packages/app/src/stores/session-store.ts
 +++ b/packages/app/src/stores/session-store.ts
-@@ -128,6 +128,7 @@ export interface WorkspaceDescriptor {
+@@ -130,6 +130,7 @@ export interface WorkspaceDescriptor {
    projectDisplayName: string;
    projectCustomName?: string | null;
    projectCustomIconRevision?: string | null;
@@ -1348,7 +1329,7 @@ index 460bd0246..ab7c0f029 100644
    projectRootPath: string;
    workspaceDirectory: string;
    worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
-@@ -169,6 +170,7 @@ export function normalizeWorkspaceDescriptor(
+@@ -175,6 +176,7 @@ export function normalizeWorkspaceDescriptor(
      projectDisplayName: payload.projectDisplayName,
      projectCustomName: payload.projectCustomName ?? null,
      projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
@@ -1356,7 +1337,7 @@ index 460bd0246..ab7c0f029 100644
      projectRootPath: payload.projectRootPath,
      // Canonicalize the workspace directory once, at the store boundary, so every
      // consumer can read workspace.workspaceDirectory directly. Empty means "no
-@@ -206,6 +208,7 @@ export interface ProjectDescriptor {
+@@ -214,6 +216,7 @@ export interface ProjectDescriptor {
    projectDisplayName: string;
    projectCustomName: string | null;
    projectCustomIconRevision?: string | null;
@@ -1364,7 +1345,7 @@ index 460bd0246..ab7c0f029 100644
    projectIconRevision?: string;
    projectRootPath: string;
    projectKind: WorkspaceDescriptorPayload["projectKind"];
-@@ -220,6 +223,7 @@ export function normalizeProjectDescriptor(
+@@ -228,6 +231,7 @@ export function normalizeProjectDescriptor(
      projectDisplayName: payload.projectDisplayName,
      projectCustomName: payload.projectCustomName ?? null,
      projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
@@ -1373,10 +1354,10 @@ index 460bd0246..ab7c0f029 100644
      projectRootPath: payload.projectRootPath,
      projectKind: payload.projectKind,
 diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
-index 0ad16916b..fc64f118e 100644
+index 3efccfdd5..cc42855ce 100644
 --- a/packages/client/src/daemon-client-core.ts
 +++ b/packages/client/src/daemon-client-core.ts
-@@ -4160,6 +4160,21 @@ export class DaemonClientCore {
+@@ -4210,6 +4210,21 @@ export class DaemonClientCore {
      return { customName: payload.customName };
    }
  
@@ -1424,10 +1405,10 @@ index 90c71d45a..0ee7a7c5c 100644
  
  describe("workspace descriptor message compatibility", () => {
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index 0203dd6a7..8bc3d4bf5 100644
+index 63741ef59..1fe171a12 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
-@@ -1203,6 +1203,14 @@ export const ProjectRenameRequestSchema = z.object({
+@@ -1234,6 +1234,14 @@ export const ProjectRenameRequestSchema = z.object({
    requestId: z.string(),
  });
  
@@ -1442,7 +1423,7 @@ index 0203dd6a7..8bc3d4bf5 100644
  export const ProjectIconSetRequestSchema = z.object({
    type: z.literal("project.icon.set.request"),
    projectId: z.string(),
-@@ -2560,6 +2568,17 @@ export const ProjectRenameResponseSchema = z.object({
+@@ -2614,6 +2622,17 @@ export const ProjectRenameResponseSchema = z.object({
    payload: ProjectRenameResponsePayloadSchema,
  });
  
@@ -1460,7 +1441,7 @@ index 0203dd6a7..8bc3d4bf5 100644
  export const ProjectIconSetResponseSchema = z.object({
    type: z.literal("project.icon.set.response"),
    payload: z.object({
-@@ -3896,6 +3915,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+@@ -3972,6 +3991,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
    CloseItemsRequestMessageSchema,
    UpdateAgentRequestMessageSchema,
    ProjectRenameRequestSchema,
@@ -1468,7 +1449,7 @@ index 0203dd6a7..8bc3d4bf5 100644
    ProjectIconSetRequestSchema,
    ProjectRemoveRequestSchema,
    WorkspaceTitleSetRequestSchema,
-@@ -4441,6 +4461,8 @@ export const ServerInfoStatusPayloadSchema = z
+@@ -4526,6 +4546,8 @@ export const ServerInfoStatusPayloadSchema = z
          projectRemove: z.boolean().optional(),
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: z.boolean().optional(),
@@ -1477,7 +1458,7 @@ index 0203dd6a7..8bc3d4bf5 100644
          // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
          worktreeRestore: z.boolean().optional(),
          // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
-@@ -4884,6 +4906,8 @@ export const WorkspaceDescriptorPayloadSchema = z
+@@ -4971,6 +4993,8 @@ export const WorkspaceDescriptorPayloadSchema = z
      // Identifies the project's stored custom icon; null means automatic.
      // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
      projectCustomIconRevision: z.string().nullable().optional(),
@@ -1486,7 +1467,7 @@ index 0203dd6a7..8bc3d4bf5 100644
      projectRootPath: z.string(),
      workspaceDirectory: z.string().optional(),
      // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
-@@ -5088,6 +5112,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
+@@ -5182,6 +5206,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
    projectCustomName: z.string().nullable().optional(),
    // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
    projectCustomIconRevision: z.string().nullable().optional(),
@@ -1495,7 +1476,7 @@ index 0203dd6a7..8bc3d4bf5 100644
    // Fingerprints the effective icon, including automatic discovery and the
    // absence of an icon. Clients may persist icon results against this value.
    // COMPAT(projectIconCache): added in v0.2.7, remove optional after 2027-02-12.
-@@ -8442,6 +8468,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+@@ -8550,6 +8576,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
    AgentRewindResponseMessageSchema,
    UpdateAgentResponseMessageSchema,
    ProjectRenameResponseSchema,
@@ -1504,10 +1485,10 @@ index 0203dd6a7..8bc3d4bf5 100644
    ProjectRemoveResponseSchema,
    WorkspaceTitleSetResponseSchema,
 diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
-index fbe3e8626..2c92b0b5a 100644
+index 11d03de07..6ad68e297 100644
 --- a/packages/server/src/server/authorization/operation-permissions.ts
 +++ b/packages/server/src/server/authorization/operation-permissions.ts
-@@ -175,6 +175,7 @@ const INBOUND_PERMISSION = {
+@@ -176,6 +176,7 @@ const INBOUND_PERMISSION = {
    "project.add.request": "workspace.manage",
    "project.create_directory.request": "workspace.manage",
    "project.github.clone.request": "workspace.manage",
@@ -1515,7 +1496,7 @@ index fbe3e8626..2c92b0b5a 100644
    "project.icon.get.request": "workspace.read",
    "project.icon.set.request": "workspace.manage",
    "project.list.request": ["workspace.read", "hub.execute"],
-@@ -454,6 +455,7 @@ const OUTBOUND_PERMISSION = {
+@@ -457,6 +458,7 @@ const OUTBOUND_PERMISSION = {
    "project.add.response": "workspace.manage",
    "project.create_directory.response": "workspace.manage",
    "project.github.clone.response": "workspace.manage",
@@ -1524,10 +1505,10 @@ index fbe3e8626..2c92b0b5a 100644
    "project.icon.set.response": "workspace.manage",
    "project.list.response": ["workspace.read", "hub.execute"],
 diff --git a/packages/server/src/server/session.test.ts b/packages/server/src/server/session.test.ts
-index 6f6e3cbd4..8edf0f12c 100644
+index af58b4170..e52e7f5fe 100644
 --- a/packages/server/src/server/session.test.ts
 +++ b/packages/server/src/server/session.test.ts
-@@ -1232,6 +1232,7 @@ describe("project command-center RPCs", () => {
+@@ -1243,6 +1243,7 @@ describe("project command-center RPCs", () => {
                projectId: "prj_created_directory",
                projectDisplayName: "new-project",
                projectCustomName: null,
@@ -1535,7 +1516,7 @@ index 6f6e3cbd4..8edf0f12c 100644
                projectCustomIconRevision: null,
                projectIconRevision: "automatic:none:v1",
                projectRootPath: directoryPath,
-@@ -5858,6 +5859,7 @@ test("project.list returns every active project descriptor", async () => {
+@@ -5869,6 +5870,7 @@ test("project.list returns every active project descriptor", async () => {
              projectKey: "remote:github.com/acme/app",
              projectDisplayName: "acme/app",
              projectCustomName: null,
@@ -1544,10 +1525,10 @@ index 6f6e3cbd4..8edf0f12c 100644
              projectIconRevision: "automatic:none:v1",
              projectRootPath: "/tmp/project-active",
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 1c1444ff0..f201f8994 100644
+index 138ea236c..e0448d954 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -819,6 +819,10 @@ function workspaceLabelErrorCode(error: unknown): string {
+@@ -827,6 +827,10 @@ function workspaceLabelErrorCode(error: unknown): string {
    return "workspace_label_failed";
  }
  
@@ -1558,7 +1539,7 @@ index 1c1444ff0..f201f8994 100644
  interface ClientActivity {
    deviceType: "web" | "mobile";
    focusedAgentId: string | null;
-@@ -3563,6 +3567,8 @@ export class Session {
+@@ -3595,6 +3599,8 @@ export class Session {
    }
  
    private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -1567,7 +1548,7 @@ index 1c1444ff0..f201f8994 100644
      switch (msg.type) {
        case "fetch_agents_request":
          return this.handleFetchAgents(msg);
-@@ -3580,10 +3586,6 @@ export class Session {
+@@ -3612,10 +3618,6 @@ export class Session {
          return this.handleCloseItemsRequest(msg);
        case "update_agent_request":
          return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
@@ -1578,7 +1559,7 @@ index 1c1444ff0..f201f8994 100644
        case "send_agent_message_request":
          return this.handleSendAgentMessageRequest(msg);
        case "wait_for_finish_request":
-@@ -4374,6 +4376,87 @@ export class Session {
+@@ -4413,6 +4415,87 @@ export class Session {
      }
    }
  
@@ -1666,7 +1647,7 @@ index 1c1444ff0..f201f8994 100644
    private async handleProjectRenameRequest(
      projectId: string,
      customName: string | null,
-@@ -6855,6 +6938,7 @@ export class Session {
+@@ -6921,6 +7004,7 @@ export class Session {
          : result.workspace.projectId,
        projectCustomName: projectRecord?.customName ?? null,
        projectCustomIconRevision: projectRecord?.customIconRevision ?? null,
@@ -1674,7 +1655,7 @@ index 1c1444ff0..f201f8994 100644
        projectRootPath: projectRecord?.rootPath ?? result.repoRoot,
        workspaceDirectory: result.workspace.cwd,
        setupStatus: this.workspaceSetupObservation.status(result.workspace),
-@@ -7131,6 +7215,7 @@ export class Session {
+@@ -7198,6 +7282,7 @@ export class Session {
        projectDisplayName: resolveProjectDisplayName(project),
        projectCustomName: project.customName ?? null,
        projectCustomIconRevision: project.customIconRevision ?? null,
@@ -1683,10 +1664,10 @@ index 1c1444ff0..f201f8994 100644
        projectRootPath: project.rootPath,
        projectKind: project.kind,
 diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
-index cfa1afb9f..445afd73a 100644
+index e0ff18304..d72a8c750 100644
 --- a/packages/server/src/server/session.workspaces.test.ts
 +++ b/packages/server/src/server/session.workspaces.test.ts
-@@ -4023,6 +4023,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
+@@ -4260,6 +4260,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
        projectId: project.projectId,
        projectDisplayName: "repo",
        projectCustomName: null,
@@ -1694,7 +1675,7 @@ index cfa1afb9f..445afd73a 100644
        projectCustomIconRevision: null,
        projectRootPath: REPO_CWD,
        projectKind: "git",
-@@ -8360,6 +8361,73 @@ test("project.rename.request stores customName and emits an updated workspace de
+@@ -8849,6 +8850,73 @@ test("project.rename.request stores customName and emits an updated workspace de
    });
  });
  
@@ -1769,10 +1750,10 @@ index cfa1afb9f..445afd73a 100644
    const emitted: SessionOutboundMessage[] = [];
    const session = asTestSession(
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 237c43073..8609a8d4f 100644
+index a0e0fd406..122f6c2a8 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -421,6 +421,7 @@ function createNoopProjectRegistry(): ProjectRegistry {
+@@ -441,6 +441,7 @@ function createNoopProjectRegistry(): ProjectRegistry {
        projectKey: input.projectKey ?? null,
        customName: null,
        customIconRevision: null,
@@ -1780,7 +1761,7 @@ index 237c43073..8609a8d4f 100644
        createdAt: input.timestamp,
        updatedAt: input.timestamp,
        archivedAt: null,
-@@ -2632,6 +2633,8 @@ export class VoiceAssistantWebSocketServer {
+@@ -2681,6 +2682,8 @@ export class VoiceAssistantWebSocketServer {
          projectRemove: true,
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: true,
@@ -1790,10 +1771,10 @@ index 237c43073..8609a8d4f 100644
          projectList: true,
          // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
 diff --git a/packages/server/src/server/workspace-directory.ts b/packages/server/src/server/workspace-directory.ts
-index b2618985a..e5686401d 100644
+index 4263935c8..f37e94975 100644
 --- a/packages/server/src/server/workspace-directory.ts
 +++ b/packages/server/src/server/workspace-directory.ts
-@@ -930,6 +930,7 @@ export class WorkspaceDirectory {
+@@ -943,6 +943,7 @@ export class WorkspaceDirectory {
          projectDisplayName: resolveProjectDisplayName(project),
          projectCustomName: project.customName ?? null,
          projectCustomIconRevision: project.customIconRevision ?? null,
@@ -1801,7 +1782,7 @@ index b2618985a..e5686401d 100644
          projectRootPath: project.rootPath,
          projectKind: project.kind,
        }));
-@@ -1488,6 +1489,7 @@ function resolveDescriptorProjectFields(
+@@ -1505,6 +1506,7 @@ function resolveDescriptorProjectFields(
        : workspace.projectId,
      projectCustomName: resolvedProjectRecord?.customName ?? null,
      projectCustomIconRevision: resolvedProjectRecord?.customIconRevision ?? null,
