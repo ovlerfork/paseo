@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Tests scripts/apply-series.sh against throwaway git repositories.
+set -euo pipefail
+
+script="$(cd "$(dirname "$0")/.." && pwd)/scripts/apply-series.sh"
+ws="$(mktemp -d)"
+trap 'rm -rf "${ws}"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  [[ -f "${ws}/log" ]] && sed 's/^/  | /' "${ws}/log" >&2
+  exit 1
+}
+
+# Builder repo: patches are made against its single commit, then dropped again.
+builder="${ws}/builder"
+git init -q "${builder}"
+resolver=packages/server/src/server/workspace-directory.ts
+mkdir -p "${builder}/docker" "${builder}/docs" "$(dirname "${builder}/${resolver}")"
+for f in app.txt docker/Dockerfile docs/docker.md; do echo original >"${builder}/${f}"; done
+echo "function resolveDescriptorProjectFields" >"${builder}/${resolver}"
+git -C "${builder}" add -A
+git -C "${builder}" commit -q -m base
+
+# mkpatch <series-dir> <patch-name> <file> <content> [<file> <content>...]
+mkpatch() {
+  local dir="$1" name="$2"
+  shift 2
+  mkdir -p "${dir}"
+  while (($#)); do
+    mkdir -p "$(dirname "${builder}/$1")"
+    echo "$2" >"${builder}/$1"
+    shift 2
+  done
+  git -C "${builder}" add -A
+  git -C "${builder}" commit -q -m "${name}"
+  git -C "${builder}" format-patch -1 --stdout >"${dir}/${name}.patch"
+  git -C "${builder}" reset -q --hard HEAD~1
+}
+
+# new_target <name> [<file> ...]: a clone of the builder base where the listed files then diverge.
+new_target() {
+  local name="$1"
+  target="${ws}/${name}"
+  git clone -q "${builder}" "${target}"
+  shift
+  local f
+  for f in "$@"; do
+    echo diverged >"${target}/${f}"
+    git -C "${target}" commit -q -am "diverge ${f}"
+  done
+}
+
+# run_series <patchset-dir>: runs the script in ${target}; sets status, and out_file for outputs.
+run_series() {
+  out_file="${ws}/github-output"
+  : >"${out_file}"
+  status=0
+  (cd "${target}" && GITHUB_OUTPUT="${out_file}" bash "${script}" "$1") >"${ws}/log" 2>&1 || status=$?
+}
+
+out() { sed -n "s/^$1=//p" "${out_file}" | tail -n 1; }
+
+expect_eq() { [[ "$2" == "$3" ]] || fail "$1: expected '$3', got '$2'"; }
+
+has_file() { [[ -e "${target}/$1" ]]; }
+
+# --- (a) every patch applies: full scope
+ps="${ws}/ps-a"
+mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+new_target a
+run_series "${ps}"
+expect_eq "a: exit status" "${status}" 0
+expect_eq "a: scope" "$(out scope)" full
+expect_eq "a: applied" "$(out applied)" 2
+expect_eq "a: failed_patch" "$(out failed_patch)" ""
+expect_eq "a: app change present" "$(cat "${target}/app.txt")" app-new
+
+# --- (b) an app patch fails: Docker patches only, exit 0
+ps="${ws}/ps-b"
+mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+mkpatch "${ps}/patches/cur" 0003-docs docs/docker.md docs-new
+new_target b app.txt
+run_series "${ps}"
+expect_eq "b: exit status" "${status}" 0
+expect_eq "b: scope" "$(out scope)" docker
+expect_eq "b: failed_patch" "$(out failed_patch)" 0002-app.patch
+expect_eq "b: applied" "$(out applied)" 2
+expect_eq "b: Docker change present" "$(cat "${target}/docker/Dockerfile")" docker-new
+expect_eq "b: docs change present" "$(cat "${target}/docs/docker.md")" docs-new
+expect_eq "b: app file untouched" "$(cat "${target}/app.txt")" diverged
+[[ -z "$(git -C "${target}" status --porcelain)" ]] || fail "b: tree not clean"
+[[ ! -d "${target}/.git/rebase-apply" ]] || fail "b: git am left a session behind"
+expect_eq "b: commits on top of base" "$(git -C "${target}" rev-list --count HEAD)" 4
+
+# --- (c) a Docker patch fails in the full run: exit 1 and no fallback
+ps="${ws}/ps-c"
+mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+new_target c docker/Dockerfile
+run_series "${ps}"
+expect_eq "c: exit status" "${status}" 1
+expect_eq "c: failed_patch" "$(out failed_patch)" 0001-docker.patch
+expect_eq "c: scope unset" "$(out scope)" ""
+grep -q '::error::Docker patch 0001-docker.patch does not apply' "${ws}/log" || fail "c: error annotation missing"
+
+# --- (d) an app patch fails, then a Docker patch fails in the retry: names the Docker patch
+ps="${ws}/ps-d"
+mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
+mkpatch "${ps}/patches/cur" 0002-docker docker/Dockerfile docker-new
+new_target d app.txt docker/Dockerfile
+run_series "${ps}"
+expect_eq "d: exit status" "${status}" 1
+expect_eq "d: failed_patch" "$(out failed_patch)" 0002-docker.patch
+expect_eq "d: scope unset" "$(out scope)" ""
+
+# --- (d2) an app patch fails and the series has no Docker patch: exit 1
+ps="${ws}/ps-d2"
+mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
+new_target d2 app.txt
+run_series "${ps}"
+expect_eq "d2: exit status" "${status}" 1
+expect_eq "d2: failed_patch" "$(out failed_patch)" 0001-app.patch
+expect_eq "d2: scope unset" "$(out scope)" ""
+
+# --- (e) series selection from the upstream tree
+sidebar=packages/app/src/components/sidebar
+# expect_series <name> <series> [-r|-o|<file> ...]: tree = base (release layout), with -r removing the
+# resolver file, -o replacing it by one without the resolver function, and each file added empty.
+expect_series() {
+  local name="$1" want="$2" f
+  shift 2
+  new_target "sel-${name}"
+  while (($#)); do
+    case "$1" in
+      -r) git -C "${target}" rm -q "${resolver}" ;;
+      -o)
+        echo "function somethingElse" >"${target}/${resolver}"
+        git -C "${target}" add "${resolver}"
+        ;;
+      *)
+        mkdir -p "$(dirname "${target}/$1")"
+        : >"${target}/$1"
+        git -C "${target}" add "$1"
+        ;;
+    esac
+    shift
+  done
+  git -C "${target}" commit -q --allow-empty -m "tree ${name}"
+  ps="${ws}/ps-sel-${name}"
+  mkdir -p "${ps}/patches/cur" "${ps}/patches/main" "${ps}/patches/pre-0.20.3"
+  run_series "${ps}"
+  expect_eq "e ${name}: exit status" "${status}" 0
+  expect_eq "e ${name}: series" "$(out series)" "patches/${want}"
+}
+expect_series release cur
+expect_series main-header main "${sidebar}/workspaces-section-header.tsx"
+expect_series main-dir main "${sidebar}/workspaces/index.tsx"
+expect_series pre-0.20.3 pre-0.20.3 -o
+expect_series pre-0.20.3-no-resolver-file pre-0.20.3 -r
+
+# --- (f) Docker patch classification
+ps="${ws}/ps-f"
+mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
+mkpatch "${ps}/patches/cur" 0002-docker docker/new.txt docker-new
+mkpatch "${ps}/patches/cur" 0003-docs docs/docker.md docs-new
+mkpatch "${ps}/patches/cur" 0004-mixed docker/mixed.txt mixed-new other/mixed.txt mixed-new
+mkpatch "${ps}/patches/cur" 0005-lookalike docker-extra/file.txt lookalike-new
+mkpatch "${ps}/patches/cur" 0006-other-docs docs/other.md other-new
+new_target f app.txt
+run_series "${ps}"
+expect_eq "f: exit status" "${status}" 0
+expect_eq "f: scope" "$(out scope)" docker
+expect_eq "f: applied" "$(out applied)" 2
+has_file docker/new.txt || fail "f: docker/ patch not applied"
+expect_eq "f: docs/docker.md" "$(cat "${target}/docs/docker.md")" docs-new
+for f in docker/mixed.txt other/mixed.txt docker-extra/file.txt docs/other.md; do
+  ! has_file "${f}" || fail "f: ${f} came from a patch that is not a Docker patch"
+done
+
+printf 'apply-series tests passed\n'

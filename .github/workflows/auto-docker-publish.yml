@@ -73,7 +73,9 @@ jobs:
       patchset_sha: ${{ steps.patchset.outputs.sha }}
       publish_mode: ${{ steps.meta.outputs.publish_mode }}
       clients_only: ${{ steps.upstream_ref.outputs.clients_only }}
-      publish_clients: ${{ steps.upstream_ref.outputs.publish_clients }}
+      publish_clients: ${{ steps.clients.outputs.value }}
+      scope: ${{ steps.apply.outputs.scope }}
+      failed_patch: ${{ steps.apply.outputs.failed_patch }}
       publish_source_images: ${{ steps.source_image_status.outputs.publish_source_images || 'true' }}
       publish: ${{ steps.publish.outputs.value }}
       linux_needed: ${{ steps.release_status.outputs.linux_needed }}
@@ -172,6 +174,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Apply patches
+        id: apply
         working-directory: source
         run: |
           set -euo pipefail
@@ -179,24 +182,33 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config rerere.enabled true
 
-          series=patches/cur
-          if [[ -f packages/app/src/components/sidebar/workspaces-section-header.tsx ]]; then
-            series=patches/main
-          elif ! grep -qs 'function resolveDescriptorProjectFields' packages/server/src/server/workspace-directory.ts; then
-            series=patches/pre-0.20.3
-          fi
-          echo "Patch series: ${series}"
+          bash ../patchset/scripts/apply-series.sh ../patchset
 
-          shopt -s nullglob
-          PATCHES=("../patchset/${series}"/*.patch)
-          APPLIED=0
-          for patch in "${PATCHES[@]}"; do
-            NAME=$(basename "$patch")
-            echo "==== Applying: $NAME ===="
-            git am --3way --committer-date-is-author-date "$patch"
-            APPLIED=$((APPLIED + 1))
-          done
-          echo "Applied ${APPLIED} patch(es)."
+      - name: Resolve client publishing
+        id: clients
+        env:
+          CLIENTS_ONLY: ${{ steps.upstream_ref.outputs.clients_only }}
+          FAILED_PATCH: ${{ steps.apply.outputs.failed_patch }}
+          PUBLISH_CLIENTS: ${{ steps.upstream_ref.outputs.publish_clients }}
+          PUBLISH_MODE: ${{ steps.upstream_ref.outputs.publish_mode }}
+          SCOPE: ${{ steps.apply.outputs.scope }}
+        run: |
+          set -euo pipefail
+          # Clients and release images need the full series. Development and prerelease Docker
+          # images are built from the Docker patches alone when another patch does not apply.
+          if [[ "${SCOPE}" == "full" ]]; then
+            value="${PUBLISH_CLIENTS}"
+          elif [[ "${CLIENTS_ONLY}" == "true" ]]; then
+            echo "::error::${FAILED_PATCH} does not apply, and this run builds only clients."
+            exit 1
+          elif [[ "${PUBLISH_MODE}" == "release" ]]; then
+            echo "::error::${FAILED_PATCH} does not apply, and release images need the full patch series."
+            exit 1
+          else
+            echo "::warning::${FAILED_PATCH} does not apply; building Docker images without the app, desktop and server patches and skipping clients."
+            value=false
+          fi
+          echo "value=${value}" >> "$GITHUB_OUTPUT"
 
       - name: Record pre-sanitization source SHA
         id: source_identity
@@ -285,7 +297,7 @@ jobs:
           echo "Resolved version=${version} owner=${owner} source_sha=${source_sha} upstream_sha=${UPSTREAM_SHA} patched_sha=${patched_sha} publish_mode=${PUBLISH_MODE} release_tag=${release_tag} release_channel=${release_channel}"
 
       - name: Create immutable release source tag
-        if: steps.publish.outputs.value == 'true' && steps.upstream_ref.outputs.publish_clients == 'true'
+        if: steps.publish.outputs.value == 'true' && steps.clients.outputs.value == 'true'
         working-directory: source
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
@@ -301,7 +313,7 @@ jobs:
 
       - name: Check fork release status
         id: release_status
-        if: steps.publish.outputs.value == 'true' && steps.upstream_ref.outputs.publish_clients == 'true'
+        if: steps.publish.outputs.value == 'true' && steps.clients.outputs.value == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
@@ -321,6 +333,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           RESOLVED_VERSION: ${{ steps.meta.outputs.version }}
           PUBLISH_MODE: ${{ steps.meta.outputs.publish_mode }}
+          SCOPE: ${{ steps.apply.outputs.scope }}
           SOURCE_SHA: ${{ steps.meta.outputs.source_sha }}
           UPSTREAM_SHA: ${{ steps.meta.outputs.upstream_sha }}
         run: |
@@ -345,6 +358,16 @@ jobs:
           fi
           if grep -Fxq "${ubuntu_immutable_tag}" <<<"${existing_tags}"; then
             ubuntu_tag_exists=true
+          fi
+          if [[ "${SCOPE}" == "docker" ]]; then
+            # An image of the same upstream version or commit may come from the full series:
+            # an image built from the Docker patches alone must not replace it.
+            mapfile -t version_tags < <(docker_publish_version_tags "${PUBLISH_MODE}" "${RESOLVED_VERSION}" "${UPSTREAM_SHA}")
+            # The image job builds both variants, so one existing variant is enough to skip it.
+            if grep -Fxq "${version_tags[0]}" <<<"${existing_tags}" || grep -Fxq "${version_tags[1]}" <<<"${existing_tags}"; then
+              default_tag_exists=true
+              ubuntu_tag_exists=true
+            fi
           fi
 
           publish_source_images="$(docker_publish_source_images_needed "${default_tag_exists}" "${ubuntu_tag_exists}")"
@@ -413,13 +436,18 @@ jobs:
           PUBLISH_MODE: ${{ needs.prepare.outputs.publish_mode }}
           RELEASE_MOVING_TAG: ${{ matrix.image.release_moving_tag }}
           RESOLVED_VERSION: ${{ needs.prepare.outputs.version }}
+          SCOPE: ${{ needs.prepare.outputs.scope }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
           UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
           VARIANT: ${{ matrix.image.variant }}
         run: |
           set -euo pipefail
           source "${GITHUB_WORKSPACE}/policy/.github/workflows/docker-publish-policy.sh"
-          tags="$(docker_publish_source_tags "${IMAGE_BASE}" "${PUBLISH_MODE}" "${RELEASE_MOVING_TAG}" "${RESOLVED_VERSION}" "${SOURCE_SHA}" "${UPSTREAM_SHA}" "${VARIANT}")"
+          if [[ "${SCOPE}" == "docker" ]]; then
+            tags="$(docker_publish_docker_only_tags "${IMAGE_BASE}" "${PUBLISH_MODE}" "${RESOLVED_VERSION}" "${SOURCE_SHA}" "${UPSTREAM_SHA}" "${VARIANT}")"
+          else
+            tags="$(docker_publish_source_tags "${IMAGE_BASE}" "${PUBLISH_MODE}" "${RELEASE_MOVING_TAG}" "${RESOLVED_VERSION}" "${SOURCE_SHA}" "${UPSTREAM_SHA}" "${VARIANT}")"
+          fi
           {
             echo "tags<<EOF"
             echo "${tags}"
@@ -451,6 +479,19 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=${{ matrix.image.cache_scope }}
           cache-to: type=gha,scope=${{ matrix.image.cache_scope }},mode=max
+
+  report-docker-only:
+    needs: [prepare, publish-source-image]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.scope == 'docker' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report the patches left out
+        env:
+          FAILED_PATCH: ${{ needs.prepare.outputs.failed_patch }}
+          IMAGE_RESULT: ${{ needs.publish-source-image.result }}
+        run: |
+          echo "::error::${FAILED_PATCH} does not apply. Docker images come from the Docker patches alone, without the app, desktop and server patches (image job: ${IMAGE_RESULT}), and clients were skipped."
+          exit 1
 
   build-linux:
     needs: prepare
