@@ -61,6 +61,7 @@ import {
   buildSidebarShortcutsProjection,
   resolveEffectiveSidebarSelection,
 } from "./projection";
+import { useProjectGroupNames } from "./project-group-names";
 import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
@@ -456,6 +457,7 @@ function useSidebarFilteredData(options: {
     (state) => state.collapsedWorkspaces,
   );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
+  const projectGroupNames = useProjectGroupNames(list.projects);
 
   const availableLabelNames = useMemo(
     () => labelHosts.flatMap((host) => host.labels.map((label) => label.name)),
@@ -592,6 +594,7 @@ function useSidebarFilteredData(options: {
     filteredProjects,
     filteredUnownedWorkspaces,
     pinnedKeys,
+    projectGroupNames,
   };
 }
 
@@ -796,6 +799,7 @@ function SidebarVisualProducerCore({
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          projectGroupNames: data.projectGroupNames,
           t,
           expanded: effectiveExpanded,
           badges,
@@ -827,6 +831,7 @@ function SidebarVisualProducerCore({
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
+      data.projectGroupNames,
       data.workspaceSort,
       data.workspacesCollapsed,
       effectiveExpanded,
@@ -914,6 +919,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          projectGroupNames: data.projectGroupNames,
           t,
         },
         stores.shortcutStore.getSnapshot().shortcutModel,
@@ -930,6 +936,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
+      data.projectGroupNames,
       data.workspaceSort,
       data.workspacesCollapsed,
       stores.shortcutStore,
