@@ -24,6 +24,7 @@ const STRINGS = {
     needsInput: "Tasks need input",
     attention: "Tasks need attention",
     reset: "Restore defaults",
+    trigger: "New project group; right-click or long press for sidebar expansion settings",
   },
   "zh-CN": {
     title: "侧边栏展开设置",
@@ -35,12 +36,13 @@ const STRINGS = {
     needsInput: "任务等待输入",
     attention: "任务需要关注",
     reset: "恢复默认设置",
+    trigger: "新建项目组；右键或长按配置侧边栏展开设置",
   },
 };
 
 type ExpansionOptionName = "collapsed" | "expanded" | "running" | "needsInput" | "attention";
 
-function useSidebarExpansionStrings() {
+export function useSidebarExpansionStrings() {
   const { i18n } = useTranslation();
   return i18n.language === "zh-CN" ? STRINGS["zh-CN"] : STRINGS.en;
 }
