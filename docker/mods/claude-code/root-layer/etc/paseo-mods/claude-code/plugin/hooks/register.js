@@ -21,6 +21,8 @@ const ENGINE_RESULT = [
   /^Claude requested permissions to use /,
   /^This \S+ command contains multiple operations/,
   /^The user doesn't want to /,
+  // a subagent's tool call rejected in the permission dialog without a reason
+  /^Permission for this tool use was denied\. The tool use was rejected /,
   /^\[Request interrupted/,
   /^\[Tool result left out:/,
   /^\[This call's result was here/,
