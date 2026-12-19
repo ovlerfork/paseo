@@ -21,6 +21,7 @@ function pickPrimary(
     (left, right) =>
       Number((activeWorkspaceCounts.get(right.projectId) ?? 0) > 0) -
         Number((activeWorkspaceCounts.get(left.projectId) ?? 0) > 0) ||
+      Number(Boolean(right.projectGroupName)) - Number(Boolean(left.projectGroupName)) ||
       Number(Boolean(right.projectCustomName)) - Number(Boolean(left.projectCustomName)) ||
       compareText(left.projectId, right.projectId),
   );
@@ -85,6 +86,22 @@ export function allProjectIdsOfPlacement(placement: {
   extraProjectIds?: readonly string[];
 }): string[] {
   return [placement.projectId, ...(placement.extraProjectIds ?? [])];
+}
+
+/**
+ * The group a host placement is in: the primary project's group, else the first group among the
+ * merged projects. Agents create their own clones without a group, so the group a user set on
+ * one clone must keep the whole entry in it.
+ */
+export function placementGroupName(
+  placement: { projectId: string; extraProjectIds?: readonly string[] },
+  groupNameOfProject: (projectId: string) => string | null | undefined,
+): string | null {
+  for (const projectId of allProjectIdsOfPlacement(placement)) {
+    const groupName = groupNameOfProject(projectId);
+    if (groupName) return groupName;
+  }
+  return null;
 }
 
 /** Expands placements into one target per project id, for actions that must reach all of them. */
