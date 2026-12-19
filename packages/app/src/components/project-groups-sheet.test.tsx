@@ -502,3 +502,31 @@ it("blocks closing during an active write and allows Cancel after the write fail
   fireEvent.click(view.getByText("Cancel"));
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+it("writes the group to the primary and every merged project on a host", async () => {
+  const onClose = vi.fn();
+  const mergedProject = {
+    ...project,
+    hosts: [{ ...project.hosts[0], extraProjectIds: ["project-extra-a", "project-extra-b"] }],
+  };
+  const view = render(
+    <ProjectGroupsSheet
+      visible
+      projects={[mergedProject]}
+      capableHosts={new Map([["host", true]])}
+      initialGroupName={null}
+      onClose={onClose}
+    />,
+  );
+  fireEvent.click(view.getByTestId("project-group-project-one"));
+  fireEvent.input(view.getByTestId("project-group-name"), { target: { value: "Clients" } });
+  fireEvent.click(view.getByText("Save"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(
+    setProjectGroup.mock.calls.map(([projectId, groupName]) => [projectId, groupName]),
+  ).toEqual([
+    ["project", "Clients"],
+    ["project-extra-a", "Clients"],
+    ["project-extra-b", "Clients"],
+  ]);
+});
