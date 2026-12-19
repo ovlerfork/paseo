@@ -83,7 +83,7 @@ index dc5a2903d0..3559140fa0 100644
    return i18n.language === "zh-CN" ? STRINGS["zh-CN"] : STRINGS.en;
  }
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
-index 27d85da59c..85f4cef5cd 100644
+index 73749ff969..dc630ced7f 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 @@ -5,6 +5,11 @@ import { create } from "zustand";
@@ -97,8 +97,8 @@ index 27d85da59c..85f4cef5cd 100644
 +import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
  import { PressHighlight } from "@/components/ui/press-highlight";
  import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
- import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
-@@ -88,24 +93,33 @@ export function NewProjectGroupAction() {
+ import { isWeb } from "@/constants/platform";
+@@ -89,24 +94,33 @@ export function NewProjectGroupAction() {
    const canCreateGroup = Array.from(capableHosts.values()).some(Boolean);
    const handlePress = useCallback(() => open(null), [open]);
    if (!projectMode || !canCreateGroup) return null;
