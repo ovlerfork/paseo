@@ -19,6 +19,7 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -621,7 +622,7 @@ def leftover(blocks, allowed):
 
 # --- the checks -------------------------------------------------------------------------------------------
 def main():
-    claude, plugin = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -634,6 +635,10 @@ def main():
         checks.append((what, bool(ok)))
 
     with tempfile.TemporaryDirectory() as tmp:
+        # Claude Code writes tsconfig.json and .claude-plugin/types/ into a plugin directory it loads, so it
+        # loads a copy and the source directory stays as it was
+        plugin = Path(tmp) / "plugin"
+        shutil.copytree(source, plugin)
 
         def session(name, prompts, args=(), **kw):
             return run_session(
