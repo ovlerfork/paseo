@@ -171,10 +171,10 @@ index 80fe934048..2e0d398b22 100644
      ),
    );
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
-index 469876aaca..27d85da59c 100644
+index daa34cbc8c..73749ff969 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
-@@ -61,6 +61,7 @@ export function ProjectGroupsEditor() {
+@@ -62,6 +62,7 @@ export function ProjectGroupsEditor() {
          hosts: project.hosts.map((host) => ({
            serverId: host.serverId,
            projectId: host.projectId,

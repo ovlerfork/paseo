@@ -1105,10 +1105,10 @@ index 0000000000..80fe934048
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 new file mode 100644
-index 0000000000..469876aaca
+index 0000000000..daa34cbc8c
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,194 @@
 +import { useCallback, useMemo } from "react";
 +import { Text, View, type GestureResponderEvent } from "react-native";
 +import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -1118,6 +1118,7 @@ index 0000000000..469876aaca
 +import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
 +import { PressHighlight } from "@/components/ui/press-highlight";
 +import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
++import { isWeb } from "@/constants/platform";
 +import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
 +import { useHostFeatureMap } from "@/runtime/host-features";
 +import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -1258,7 +1259,7 @@ index 0000000000..469876aaca
 +      <Tooltip delayDuration={300}>
 +        <TooltipTrigger asChild>
 +          <PressHighlight
-+            accessibilityRole="button"
++            accessibilityRole={isWeb ? undefined : "button"}
 +            accessibilityLabel={`Edit ${name}`}
 +            hitSlop={6}
 +            onPress={handleEdit}
