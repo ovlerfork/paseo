@@ -62,9 +62,15 @@ assert_equals $'1.2.3\n1.2.3-ubuntu-sandbox' \
   "release version tags name the release version"
 
 readonly DOCKER_ONLY_SHA="e7f8a9b"
-assert_equals "$(docker_publish_source_tags "${IMAGE_BASE}" dev latest "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
+assert_equals $'ghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567\nghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567-source-e7f8a9b' \
   "$(docker_publish_docker_only_tags "${IMAGE_BASE}" dev "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
-  "Docker-only development builds keep the development tags"
+  "Docker-only development default tags carry commit ids and move no shared tag"
+assert_equals $'ghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567-ubuntu-sandbox\nghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567-source-e7f8a9b-ubuntu-sandbox' \
+  "$(docker_publish_docker_only_tags "${IMAGE_BASE}" dev "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" ubuntu-sandbox)" \
+  "Docker-only development Ubuntu tags carry commit ids and move no shared tag"
+assert_equals $'ghcr.io/example/paseo:dev\nghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567\nghcr.io/example/paseo:dev-0123456789abcdef0123456789abcdef01234567-source-e7f8a9b' \
+  "$(docker_publish_source_tags "${IMAGE_BASE}" dev latest "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
+  "full-series development builds keep the moving development tag"
 assert_equals $'ghcr.io/example/paseo:prerelease-e7f8a9b\nghcr.io/example/paseo:1.2.3-e7f8a9b' \
   "$(docker_publish_docker_only_tags "${IMAGE_BASE}" prerelease "${VERSION}" "${DOCKER_ONLY_SHA}" "${UPSTREAM_SHA}" '')" \
   "Docker-only prerelease default tags carry the source SHA and move no shared tag"

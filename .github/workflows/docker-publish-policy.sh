@@ -25,8 +25,9 @@ docker_publish_source_tags() {
 }
 
 # Tags for an image built from the Docker patches alone, which lacks the app, desktop and
-# server patches. Development builds keep the development tags. Prerelease builds get only
-# the tags that carry their own source SHA and never move :prerelease or the version tag.
+# server patches. Development builds get only the tags that carry a commit id and never move
+# :dev or :dev-ubuntu-sandbox. Prerelease builds get only the tags that carry their own
+# source SHA and never move :prerelease or the version tag.
 # Release images always need the full series.
 docker_publish_docker_only_tags() {
   local image_base="$1"
@@ -41,7 +42,7 @@ docker_publish_docker_only_tags() {
     suffix="-${variant}"
   fi
   if [[ "${publish_mode}" == "dev" ]]; then
-    docker_publish_source_tags "${image_base}" dev "" "${resolved_version}" "${source_sha}" "${upstream_sha}" "${variant}"
+    printf '%s\n%s\n' "${image_base}:dev-${upstream_sha}${suffix}" "${image_base}:dev-${upstream_sha}-source-${source_sha}${suffix}"
   elif [[ "${publish_mode}" == "prerelease" ]]; then
     printf '%s\n%s\n' "${image_base}:prerelease-${source_sha}${suffix}" "${image_base}:${resolved_version}-${source_sha}${suffix}"
   else
