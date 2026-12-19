@@ -1,0 +1,5 @@
+{
+  "name": "automatic-text-mark",
+  "version": "1.0.0",
+  "description": "Marks the text Claude Code adds to the user turn on its own, so the model can tell it from what the person typed"
+}

@@ -1,0 +1,197 @@
+/**
+ * Marks the text Claude Code adds to the user turn on its own (reminders, mentioned files, command output,
+ * tool denials, a compaction summary, skill and command prompts), so the model can tell it from what the
+ * person typed. The person's prompts, typed slash commands and the arguments typed after a skill or command
+ * stay unmarked. A hook that throws is skipped by Claude Code, so a failure leaves text unmarked, never a
+ * broken session.
+ * @type {import('claude-code').Register}
+ */
+const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
+const CLOSE = "\n</claude-code-automatic-text>";
+const wrap = (t) => (typeof t === "string" && t.trim() !== "" && !t.startsWith(OPEN) ? OPEN + t + CLOSE : t);
+
+// senders whose prompt is the person's own words; stream-json input arrives as "unclassified"
+const PERSON = new Set(["composer", "sdk", "bridge", "unclassified"]);
+const isPerson = (o) => !!o && (PERSON.has(o.kind) || (o.kind === "plugin" && o.asUser === true));
+// a slash command as the person typed it, as Claude Code records it
+const TYPED_COMMAND = /^\s*<command-(name|message)>/;
+// text Claude Code puts in a tool result in place of, or in front of, the tool's output
+const ENGINE_RESULT = [
+  /^Permission to use \S+ has been denied/,
+  /^Claude requested permissions to use /,
+  /^This \S+ command contains multiple operations/,
+  /^The user doesn't want to /,
+  /^\[Request interrupted/,
+  /^\[Tool result left out:/,
+  /^\[This call's result was here/,
+  /^\[Tool call went to the user's app/,
+];
+// Claude Code pins this header in front of a compaction summary and adds it again when the row does not
+// start with it, so it stays as it is and only the summary after it is marked
+const COMPACT_HEAD = "This session is being continued from a previous conversation";
+const SUMMARY_START = "\nSummary:\n";
+
+// --- arguments typed after a skill or custom command ---------------------------------------------------
+// command.run carries the arguments as typed, skill.prompt the text with them already filled in. The
+// skill's own file tells where the filler put a value; those places stay unmarked when the value is one
+// the person typed. Anything that does not line up leaves the whole text marked.
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/;
+// what the filler replaces: $ARGUMENTS, $ARGUMENTS[0], $0, ${NAME}, $name
+const PLACEHOLDER = /\$(?:ARGUMENTS(?:\[\d+\])?|\d+|\{\w+\}|[A-Za-z_]\w*)/g;
+const ARGS_PLACEHOLDER = /\$(?:ARGUMENTS|\d)/;
+const SKILL_HEAD = /^Base directory for this skill: [^\n]*\n\n/;
+const FALLBACK = "ARGUMENTS: ";
+
+const typedValue = (args) => {
+  const words = args.split(/\s+/).filter(Boolean);
+  return (v) => v.trim() !== "" && (v === args || words.includes(v) || args.includes(`"${v}"`) || args.includes(`'${v}'`));
+};
+
+/** Places of typed values in `text` as [start, end] pairs, or null when the file does not line up with it. */
+const typedSpans = (file, text, args) => {
+  const body = file.replace(FRONTMATTER, "");
+  if (!ARGS_PLACEHOLDER.test(body)) {
+    // no placeholder: Claude Code appends "ARGUMENTS: <args>" after the text
+    const at = text.lastIndexOf(FALLBACK + args);
+    if (at < 0 || text.slice(at + FALLBACK.length + args.length).trim() !== "") return null;
+    return [[at + FALLBACK.length, at + FALLBACK.length + args.length]];
+  }
+  const literals = body.split(PLACEHOLDER);
+  const n = literals.length - 1; // placeholders between the literals
+  const isTyped = typedValue(args);
+  const start = text.match(SKILL_HEAD)?.[0].length ?? 0;
+  const spans = [];
+  // line the literals up from the end of the text, where the file's text ends
+  let end = text.trimEnd().length;
+  const last = literals[n].trimEnd();
+  if (!text.slice(0, end).endsWith(last)) return null;
+  end -= last.length;
+  for (let i = n - 1; i >= 0; i--) {
+    const lit = i === 0 ? literals[0].trimStart() : literals[i];
+    let from;
+    if (lit !== "") {
+      from = text.lastIndexOf(lit, end - lit.length);
+      if (from < start) return null;
+    } else if (i === 0) {
+      from = start;
+    } else {
+      return null; // two placeholders next to each other: where one ends is not known
+    }
+    const valueStart = from + lit.length;
+    if (isTyped(text.slice(valueStart, end))) spans.unshift([valueStart, end]);
+    end = from;
+  }
+  return spans.length ? spans : null;
+};
+
+/** The text as blocks: Claude Code's parts marked, typed values plain; whitespace stays with a typed value. */
+const splitBlocks = (text, spans) => {
+  const parts = [];
+  const add = (typed, t) => {
+    if (t === "") return;
+    if (!typed && t.trim() === "") typed = true; // a block of only whitespace is refused by the API
+    const prev = parts.at(-1);
+    if (prev && prev.typed === typed) prev.text += t;
+    else parts.push({ typed, text: t });
+  };
+  let at = 0;
+  for (const [s, e] of spans) {
+    add(false, text.slice(at, s));
+    add(true, text.slice(s, e));
+    at = e;
+  }
+  add(false, text.slice(at));
+  return parts.map((p) => ({ type: "text", text: p.typed ? p.text : wrap(p.text) }));
+};
+
+let typedCommand = null; // the slash command running now, as typed
+const typedSkillText = new Map(); // a typed skill's filled-in text -> its blocks
+
+const markText = (b) => {
+  const blocks = typedSkillText.get(b.text);
+  if (blocks) {
+    typedSkillText.delete(b.text);
+    return blocks.map((x) => ({ ...b, ...x }));
+  }
+  return [{ ...b, text: wrap(b.text) }];
+};
+const wrapTexts = (content, keep = () => false) =>
+  content.flatMap((b) => (b && b.type === "text" && !keep(b.text) ? markText(b) : [b]));
+const wrapResult = (b) => {
+  if (!b || b.type !== "tool_result") return b;
+  const mark = (t) => (ENGINE_RESULT.some((r) => r.test(t)) ? wrap(t) : t);
+  if (typeof b.content === "string") return { ...b, content: mark(b.content) };
+  if (Array.isArray(b.content)) return { ...b, content: b.content.map((x) => (x?.type === "text" ? { ...x, text: mark(x.text) } : x)) };
+  return b;
+};
+const markSummary = (s) => {
+  const at = s.startsWith(COMPACT_HEAD) ? s.indexOf(SUMMARY_START) : -1;
+  return at < 0 ? wrap(s) : s.slice(0, at + 1) + wrap(s.slice(at + 1));
+};
+
+export const register = (on) => {
+  on("command.run", async ($, e, next) => {
+    typedCommand = isPerson(e.origin) ? e : null;
+    try {
+      return await next(e);
+    } finally {
+      typedCommand = null;
+    }
+  });
+  on("skill.prompt", async ($, e, next) => {
+    const r = await next(e);
+    const cmd = typedCommand;
+    if (cmd && cmd.command === e.skill && cmd.args.trim() !== "" && e.path && typeof r?.text === "string") {
+      try {
+        const spans = typedSpans(await $.fs.read(e.path), r.text, cmd.args);
+        if (spans) typedSkillText.set(r.text, splitBlocks(r.text, spans));
+      } catch {
+        // the file could not be read: the whole text stays marked
+      }
+    }
+    return r;
+  });
+  on("prompt.attachment", ($, e, next) => {
+    // a message the person typed while a turn ran: a rewrite would move it out of the user turn
+    if (e.type === "queued_command") return next(e);
+    return next({ ...e, text: wrap(e.text) });
+  });
+  on("session.append", ($, e, next) => {
+    const m = e.message;
+    if (m.role !== "user") return next(e);
+    // a compaction summary may arrive with its content as a plain string
+    if (typeof m.content === "string") {
+      if (e.door !== "compaction") return next(e);
+      return next({ ...e, message: { ...m, content: markSummary(m.content) } });
+    }
+    if (e.door === "compaction" && Array.isArray(m.content) && m.content.some((b) => b?.type === "text" && b.text.startsWith(COMPACT_HEAD))) {
+      const content = m.content.map((b) => (b?.type === "text" ? { ...b, text: markSummary(b.text) } : b));
+      return next({ ...e, message: { ...m, content } });
+    }
+    if (!Array.isArray(m.content)) return next(e);
+    // the person's message delivered into a running turn: Claude Code frames it; a rewrite moves it out of the user turn
+    if (m.name === "queued_command" && (isPerson(e.origin) || e.origin?.kind === "engine")) return next(e);
+    let content;
+    switch (e.door) {
+      case "prompt":
+        if (isPerson(e.origin) && m.isMeta !== true) return next(e);
+        content = wrapTexts(m.content);
+        break;
+      case "command":
+        content = wrapTexts(m.content, (t) => TYPED_COMMAND.test(t) && m.isMeta !== true);
+        break;
+      case "tool-result":
+        content = m.content.map((b) => (b?.type === "tool_result" ? wrapResult(b) : b));
+        content = wrapTexts(content, () => true);
+        break;
+      case "attachment": // already marked at prompt.attachment
+      case "response":
+      case "notice":
+      case "queue":
+        return next(e);
+      default: // hook-context, delivery, note, compaction, tool-message
+        content = wrapTexts(m.content);
+    }
+    return next({ ...e, message: { ...m, content } });
+  });
+};
