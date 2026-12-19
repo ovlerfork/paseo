@@ -60,3 +60,13 @@ jobs:
             --ref patchset \
             -f upstream_ref="${{ steps.update.outputs.upstream_sha }}" \
             -f publish_dev=true
+
+      - name: Trigger app checks
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run app-checks.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref patchset \
+            -f upstream_ref="${{ steps.update.outputs.upstream_sha }}"
