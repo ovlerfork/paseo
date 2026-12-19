@@ -71,6 +71,7 @@ export function ProjectGroupsEditor() {
         hosts: project.hosts.map((host) => ({
           serverId: host.serverId,
           projectId: host.projectId,
+          extraProjectIds: host.extraProjectIds,
           groupName: groupNameByPlacement.get(placementKey(host)) ?? null,
         })),
       })),
