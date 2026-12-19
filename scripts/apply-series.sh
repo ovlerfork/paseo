@@ -10,6 +10,11 @@
 # its saved data), so Docker images can still be built while the app and desktop patches
 # need work. The docker-only patches are never part of the full run.
 #
+# A series may carry a variant of a patch as <series>/alt/<same file name>, for an upstream
+# tree whose anchors differ from the ones the main patch was written against (for example a
+# release that predates a change on upstream main). It is tried only when the main patch does
+# not apply; if the variant fails too, the patch counts as failed.
+#
 # Writes series, scope (full or docker), applied and failed_patch to $GITHUB_OUTPUT when it
 # is set. Exits non-zero only when a Docker patch does not apply. When PATCH_ARTIFACTS_DIR is
 # set, the first failing patch, its conflicted files and the tree status are saved there.
@@ -53,11 +58,12 @@ save_conflict() {
   git status --short >"${PATCH_ARTIFACTS_DIR}/git-status.txt" || true
 }
 
-# Apply the given patches in order; on the first failure, set FAILED and stop.
+# Apply the given patches in order; on the first failure, set FAILED and stop. A patch that
+# does not apply is retried from <its directory>/alt/<same name> when that file exists.
 FAILED=""
 APPLIED=0
 apply_patches() {
-  local patch
+  local patch alt
   APPLIED=0
   for patch in "$@"; do
     echo "==== Applying: $(basename "${patch}") ===="
@@ -65,7 +71,15 @@ apply_patches() {
       FAILED="$(basename "${patch}")"
       save_conflict
       git am --abort || true
-      return 1
+      alt="$(dirname "${patch}")/alt/$(basename "${patch}")"
+      [[ -f "${alt}" ]] || return 1
+      echo "==== ${FAILED} does not apply; trying the variant in alt/ ===="
+      if ! git am --3way --committer-date-is-author-date "${alt}"; then
+        git am --abort || true
+        return 1
+      fi
+      echo "Applied the alt/ variant of ${FAILED}."
+      FAILED=""
     fi
     APPLIED=$((APPLIED + 1))
   done

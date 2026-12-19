@@ -62,4 +62,12 @@ if PATCH_DIR="${workspace}" bash "${sanitizer}" >"${output}" 2>&1; then
   exit 1
 fi
 
+mkdir "${workspace}/alt"
+mv "${workspace}/docker-only/0001-test.patch" "${workspace}/alt/"
+rmdir "${workspace}/docker-only"
+if PATCH_DIR="${workspace}" bash "${sanitizer}" >"${output}" 2>&1; then
+  printf 'sanitizer must also check patches in alt/\n' >&2
+  exit 1
+fi
+
 printf 'patch metadata sanitizer tests passed\n'
