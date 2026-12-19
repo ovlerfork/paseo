@@ -23,8 +23,68 @@ permissions:
   actions: write
 
 jobs:
-  apply-and-test:
+  resolve:
+    name: Resolve upstream trees
     runs-on: ubuntu-latest
+    outputs:
+      trees: ${{ steps.resolve.outputs.trees }}
+    steps:
+      # The trees the series is applied to: the main slot (upstream main, or the dispatched upstream_ref),
+      # the newest stable release and the newest prerelease (GitHub's prerelease flag, not a draft).
+      # A tree whose commit an earlier slot already covers is left out. `trees` is a matrix include list
+      # with slot, label, ref and sha, so other jobs can reuse it with fromJSON(needs.resolve.outputs.trees).
+      - name: Resolve main, newest stable and newest prerelease
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_REF: ${{ inputs.upstream_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          releases="$(gh api --paginate 'repos/getpaseo/paseo/releases?per_page=100' | jq --slurp '[.[][] | select(.draft | not)]')"
+          stable="$(jq -r '[.[] | select(.prerelease | not)] | max_by(.published_at) | .tag_name // empty' <<<"${releases}")"
+          prerelease="$(jq -r '[.[] | select(.prerelease)] | max_by(.published_at) | .tag_name // empty' <<<"${releases}")"
+          if [[ -z "${stable}" ]]; then
+            echo "::error::No published upstream stable release was found."
+            exit 1
+          fi
+
+          trees='[]'
+          seen=' '
+          add_tree() {
+            local slot="$1" label="$2" ref="$3" sha
+            sha="$(gh api "repos/getpaseo/paseo/commits/${ref}" --jq .sha)"
+            if [[ "${seen}" == *" ${sha} "* ]]; then
+              echo "::notice::${label} (${ref}) is commit ${sha}, which is already covered; skipped."
+              return 0
+            fi
+            seen+="${sha} "
+            trees="$(jq -c --arg slot "${slot}" --arg label "${label}" --arg ref "${ref}" --arg sha "${sha}" \
+              '. + [{slot: $slot, label: $label, ref: $ref, sha: $sha}]' <<<"${trees}")"
+            printf '| %s | %s | %s | `%s` |\n' "${slot}" "${label}" "${ref}" "${sha}" >>"${GITHUB_STEP_SUMMARY}"
+          }
+
+          printf '### Upstream trees\n\n| slot | tree | ref | commit |\n|---|---|---|---|\n' >>"${GITHUB_STEP_SUMMARY}"
+          if [[ "${MAIN_REF}" == main ]]; then
+            add_tree main main "${MAIN_REF}"
+          else
+            add_tree main "ref ${MAIN_REF}" "${MAIN_REF}"
+          fi
+          add_tree stable "stable ${stable}" "${stable}"
+          if [[ -n "${prerelease}" ]]; then
+            add_tree prerelease "prerelease ${prerelease}" "${prerelease}"
+          else
+            echo "::notice::No published upstream prerelease was found."
+          fi
+          jq -r '.[] | "\(.slot): \(.label) -> \(.sha)"' <<<"${trees}"
+          echo "trees={\"include\":${trees}}" >>"${GITHUB_OUTPUT}"
+
+  apply:
+    name: Apply series to ${{ matrix.label }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.trees) }}
     steps:
       - name: Checkout patchset revision
         uses: actions/checkout@v4
@@ -41,14 +101,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: getpaseo/paseo
-          ref: ${{ inputs.upstream_ref || 'main' }}
+          ref: ${{ matrix.sha }}
           path: source
           fetch-depth: 0
 
       - name: Record exact upstream SHA
         id: upstream
         working-directory: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          TREE_LABEL: ${{ matrix.label }}
+          TREE_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Tree: ${TREE_LABEL} (ref ${TREE_REF}, commit ${sha})"
 
       - name: Apply patches
         id: apply
@@ -68,11 +135,11 @@ jobs:
         if: steps.apply.outputs.scope != 'full'
         uses: actions/upload-artifact@v4
         with:
-          name: patch-conflict
+          name: patch-conflict-${{ matrix.slot }}
           path: /tmp/patch-artifacts/
 
       - name: Run patchset sanitizer
-        if: steps.apply.outputs.scope != 'none'
+        if: matrix.slot == 'main' && steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
@@ -81,14 +148,14 @@ jobs:
           PATCH_DIR=patches/pre-0.20.3 bash scripts/check-no-upstream-refs.sh
 
       - name: Validate shell scripts
-        if: steps.apply.outputs.scope != 'none'
+        if: matrix.slot == 'main' && steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
           bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh .github/workflows/mod-publish-policy.sh tests/*.sh
 
       - name: Run publish policy tests
-        if: steps.apply.outputs.scope != 'none'
+        if: matrix.slot == 'main' && steps.apply.outputs.scope != 'none'
         working-directory: patchset
         run: |
           set -euo pipefail
@@ -101,7 +168,7 @@ jobs:
 
       - name: Dispatch development image publish
         # Docker images do not wait for the app and desktop patches: a Docker-only series still publishes.
-        if: steps.apply.outputs.scope != 'none' && inputs.publish_dev == true
+        if: matrix.slot == 'main' && steps.apply.outputs.scope != 'none' && inputs.publish_dev == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
@@ -120,10 +187,12 @@ jobs:
         env:
           FAILED_PATCH: ${{ steps.apply.outputs.failed_patch }}
           SCOPE: ${{ steps.apply.outputs.scope }}
+          TREE: ${{ matrix.label }}
+          TREE_SHA: ${{ steps.upstream.outputs.sha }}
         run: |
           if [[ "${SCOPE}" == "docker" ]]; then
-            echo "::error::${FAILED_PATCH} does not apply. The Docker patches apply on their own, so Docker images can be built without the app and desktop patches; clients cannot be built."
+            echo "::error::${FAILED_PATCH} does not apply to ${TREE} (${TREE_SHA}). The Docker patches apply on their own, so Docker images can be built without the app and desktop patches; clients cannot be built."
           else
-            echo "::error::${FAILED_PATCH} does not apply."
+            echo "::error::${FAILED_PATCH} does not apply to ${TREE} (${TREE_SHA})."
           fi
           exit 1

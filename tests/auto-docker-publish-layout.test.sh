@@ -567,7 +567,7 @@ for part in '::error::0014-feat-sidebar.patch does not apply' 'app and desktop p
 done
 
 # Patch Check dispatches development images from a Docker-only series and still fails.
-assert_equals "steps.apply.outputs.scope != 'none' && inputs.publish_dev == true" \
+assert_equals "matrix.slot == 'main' && steps.apply.outputs.scope != 'none' && inputs.publish_dev == true" \
   "$(step_condition "${patch_check_file}" 'Dispatch development image publish')" 'patch check development dispatch'
 assert_equals "steps.apply.outputs.scope != 'full'" \
   "$(step_condition "${patch_check_file}" 'Fail on patch conflict')" 'patch check failure'
@@ -575,13 +575,21 @@ if (( $(step_line "${patch_check_file}" 'Dispatch development image publish') > 
   printf 'patch check must dispatch development images before it fails\n' >&2
   exit 1
 fi
-if conflict="$(FAILED_PATCH=0014-feat-sidebar.patch SCOPE=docker \
+if conflict="$(FAILED_PATCH=0014-feat-sidebar.patch SCOPE=docker TREE='stable v0.22.1' TREE_SHA=6f94d285b \
   bash -c "$(step_script "${patch_check_file}" 'Fail on patch conflict')")"; then
   printf 'patch check must fail on a Docker-only series\n' >&2
   exit 1
 fi
-if [[ "${conflict}" != *'::error::0014-feat-sidebar.patch does not apply'* ]]; then
-  printf 'patch check failure must name the patch\n' >&2
+if [[ "${conflict}" != *'::error::0014-feat-sidebar.patch does not apply to stable v0.22.1 (6f94d285b)'* ]]; then
+  printf 'patch check failure must name the patch and the tree\n' >&2
+  exit 1
+fi
+for check in 'Run patchset sanitizer' 'Validate shell scripts' 'Run publish policy tests'; do
+  assert_equals "matrix.slot == 'main' && steps.apply.outputs.scope != 'none'" \
+    "$(step_condition "${patch_check_file}" "${check}")" "patch check ${check} runs once"
+done
+if ! grep -Fqx '          name: patch-conflict-${{ matrix.slot }}' "${patch_check_file}"; then
+  printf 'patch check conflict artifacts need a name per tree\n' >&2
   exit 1
 fi
 for series in cur main pre-0.20.3; do
