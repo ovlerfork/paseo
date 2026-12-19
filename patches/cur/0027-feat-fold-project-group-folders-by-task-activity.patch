@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:27:35 +0000
+Subject: [PATCH] Fold project group folders by task activity
+
+Project group folders now fold and unfold with the same activity rules as the
+other sidebar sections: idle folders collapse, folders with running or waiting
+tasks open, a manual fold holds until activity changes, and the folder holding
+the viewed workspace stays open. Keyboard shortcuts skip the projects inside a
+folded folder. Right-clicking or long-pressing the New project group button
+opens the sidebar expansion settings; a plain click still creates a group.
+---
+ .../components/sidebar/project-group-names.ts |  27 +++++
+ .../sidebar/project-groups-model.ts           |   5 +
+ .../src/components/sidebar/project-groups.tsx | 105 ++++++++++--------
+ .../sidebar/sidebar-expansion-menu.test.tsx   |  16 ++-
+ .../sidebar/sidebar-expansion-menu.tsx        |   4 +-
+ .../sidebar/sidebar-expansion-sync.ts         |  47 +++++++-
+ .../sidebar/sidebar-model.expansion.test.tsx  |  71 +++++++++++-
+ .../src/components/sidebar/sidebar-model.tsx  |   8 +-
+ 8 files changed, 226 insertions(+), 57 deletions(-)
+ create mode 100644 packages/app/src/components/sidebar/project-group-names.ts
+
+diff --git a/packages/app/src/components/sidebar/project-group-names.ts b/packages/app/src/components/sidebar/project-group-names.ts
+new file mode 100644
+index 0000000000..b4333efa2c
+--- /dev/null
++++ b/packages/app/src/components/sidebar/project-group-names.ts
+@@ -0,0 +1,27 @@
++import { useMemo } from "react";
++import { useShallow } from "zustand/shallow";
++import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
++import { placementGroupName } from "@/projects/same-host-projects";
++import { useSessionStore } from "@/stores/session-store";
++import { placementKey } from "./project-groups-model";
++
++/** The group each host saved on its project record, keyed by `placementKey`. */
++export function usePlacementGroupNames(
++  projects: readonly SidebarProjectEntry[],
++): ReadonlyMap<string, string | null> {
++  const placements = useMemo(() => projects.flatMap((project) => project.hosts), [projects]);
++  const names = useSessionStore(
++    useShallow((state) =>
++      placements.map((host) =>
++        placementGroupName(
++          host,
++          (projectId) => state.sessions[host.serverId]?.projects.get(projectId)?.projectGroupName,
++        ),
++      ),
++    ),
++  );
++  return useMemo(
++    () => new Map(placements.map((host, index) => [placementKey(host), names[index] ?? null])),
++    [names, placements],
++  );
++}
+diff --git a/packages/app/src/components/sidebar/project-groups-model.ts b/packages/app/src/components/sidebar/project-groups-model.ts
+index 895bd1968d..8884e77d3a 100644
+--- a/packages/app/src/components/sidebar/project-groups-model.ts
++++ b/packages/app/src/components/sidebar/project-groups-model.ts
+@@ -26,6 +26,11 @@ export function projectGroupNameForHosts(
+   return names.size === 1 ? (names.values().next().value ?? null) : null;
+ }
+ 
++/** Fold key of a group folder, namespaced away from the status group keys it is stored with. */
++export function projectGroupFoldKey(groupName: string): string {
++  return `project-group:${groupName}`;
++}
++
+ /** Splits the unpinned projects into group folders, in list order, and the ungrouped rest. */
+ export function groupSidebarProjects(input: {
+   projects: readonly SidebarProjectEntry[];
+diff --git a/packages/app/src/components/sidebar/project-groups.tsx b/packages/app/src/components/sidebar/project-groups.tsx
+index 8d734f056b..060e9ba5a2 100644
+--- a/packages/app/src/components/sidebar/project-groups.tsx
++++ b/packages/app/src/components/sidebar/project-groups.tsx
+@@ -10,28 +10,33 @@ import {
+ } from "react";
+ import { Text, View } from "react-native";
+ import { StyleSheet, withUnistyles } from "react-native-unistyles";
+-import { useShallow } from "zustand/shallow";
+ import ChevronDown from "lucide-react-native/icons/chevron-down";
+ import ChevronRight from "lucide-react-native/icons/chevron-right";
+ import FolderPlus from "lucide-react-native/icons/folder-plus";
+ import Pencil from "lucide-react-native/icons/pencil";
+ import { ProjectGroupsSheet, type ProjectGroupProject } from "@/components/project-groups-sheet";
++import { usePlacementGroupNames } from "@/components/sidebar/project-group-names";
+ import {
+   groupSidebarProjects,
+   placementKey,
++  projectGroupFoldKey,
+   projectGroupNameForHosts,
+   type ProjectGroupFolder,
+ } from "@/components/sidebar/project-groups-model";
++import {
++  SidebarExpansionMenuContent,
++  useSidebarExpansionStrings,
++} from "@/components/sidebar/sidebar-expansion-menu";
+ import {
+   type SidebarEntriesStore,
+   useSidebarDisplayModel,
+ } from "@/components/sidebar/sidebar-model";
++import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+ import { PressHighlight } from "@/components/ui/press-highlight";
+ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+ import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
+-import { placementGroupName } from "@/projects/same-host-projects";
+ import { useHostFeatureMap } from "@/runtime/host-features";
+-import { useSessionStore } from "@/stores/session-store";
++import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+ import type { Theme } from "@/styles/theme";
+ import {
+   countProjectGroupWorkspaces,
+@@ -69,25 +74,13 @@ export function useSidebarProjectGroups(
+   unpinnedProjects: readonly SidebarProjectEntry[],
+ ): SidebarProjectGroups {
+   const { allProjects } = useSidebarDisplayModel();
+-  const placements = useMemo(() => allProjects.flatMap((project) => project.hosts), [allProjects]);
+-  const placementGroupNames = useSessionStore(
+-    useShallow((state) =>
+-      placements.map((host) =>
+-        placementGroupName(
+-          host,
+-          (projectId) => state.sessions[host.serverId]?.projects.get(projectId)?.projectGroupName,
+-        ),
+-      ),
+-    ),
+-  );
+-  const groupNameByPlacement = useMemo(
+-    () =>
+-      new Map(placements.map((host, index) => [placementKey(host), placementGroupNames[index]])),
+-    [placementGroupNames, placements],
+-  );
++  const groupNameByPlacement = usePlacementGroupNames(allProjects);
+   const groupHostIds = useMemo(
+-    () => Array.from(new Set(placements.map((host) => host.serverId))),
+-    [placements],
++    () =>
++      Array.from(
++        new Set(allProjects.flatMap((project) => project.hosts.map((host) => host.serverId))),
++      ),
++    [allProjects],
+   );
+   const capableHosts = useHostFeatureMap(groupHostIds, "projectGroups");
+   const canCreateGroup = groupHostIds.some((serverId) => capableHosts.get(serverId) === true);
+@@ -114,15 +107,26 @@ export function useSidebarProjectGroups(
+     [allProjects, groupNameByPlacement],
+   );
+ 
+-  const [collapsedGroupNames, setCollapsedGroupNames] = useState<Set<string>>(() => new Set());
+-  const toggleGroup = useCallback((groupName: string) => {
+-    setCollapsedGroupNames((current) => {
+-      const next = new Set(current);
+-      if (next.has(groupName)) next.delete(groupName);
+-      else next.add(groupName);
+-      return next;
+-    });
+-  }, []);
++  // The folds are stored with the status group folds, so the activity rule folds them the same way.
++  const collapsedFoldKeys = useSidebarCollapsedSectionsStore(
++    (state) => state.collapsedWorkspaceGroupKeys,
++  );
++  const toggleFold = useSidebarCollapsedSectionsStore(
++    (state) => state.toggleWorkspaceGroupCollapsed,
++  );
++  const collapsedGroupNames = useMemo(
++    () =>
++      new Set(
++        folders
++          .map((folder) => folder.groupName)
++          .filter((groupName) => collapsedFoldKeys.has(projectGroupFoldKey(groupName))),
++      ),
++    [collapsedFoldKeys, folders],
++  );
++  const toggleGroup = useCallback(
++    (groupName: string) => toggleFold(projectGroupFoldKey(groupName)),
++    [toggleFold],
++  );
+   const [editingGroupName, setEditingGroupName] = useState<string | null | undefined>(undefined);
+   const editGroup = useCallback((groupName: string) => setEditingGroupName(groupName), []);
+   const closeEditor = useCallback(() => setEditingGroupName(undefined), []);
+@@ -307,25 +311,30 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
+   );
+ });
+ 
+-function NewProjectGroupAction({ onPress }: { onPress: () => void }) {
++/** Click creates a group; right click (long press on touch) opens the sidebar expansion settings. */
++export function NewProjectGroupAction({ onPress }: { onPress: () => void }) {
++  const strings = useSidebarExpansionStrings();
+   return (
+-    <Tooltip delayDuration={300}>
+-      <TooltipTrigger asChild>
+-        <PressHighlight
+-          accessibilityRole="button"
+-          accessibilityLabel="New project group"
+-          hitSlop={6}
+-          onPress={onPress}
+-          style={styles.headerActionButton}
+-          testID="sidebar-create-project-group"
+-        >
+-          <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />
+-        </PressHighlight>
+-      </TooltipTrigger>
+-      <TooltipContent side="bottom" align="center" offset={8}>
+-        <Text style={styles.tooltipText}>New project group</Text>
+-      </TooltipContent>
+-    </Tooltip>
++    <ContextMenu>
++      <Tooltip delayDuration={300}>
++        <TooltipTrigger asChild>
++          <ContextMenuTrigger
++            accessibilityRole="button"
++            accessibilityLabel={strings.trigger}
++            hitSlop={6}
++            onPress={onPress}
++            style={styles.headerActionButton}
++            testID="sidebar-create-project-group"
++          >
++            <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />
++          </ContextMenuTrigger>
++        </TooltipTrigger>
++        <TooltipContent side="bottom" align="center" offset={8}>
++          <Text style={styles.tooltipText}>{strings.trigger}</Text>
++        </TooltipContent>
++      </Tooltip>
++      <SidebarExpansionMenuContent />
++    </ContextMenu>
+   );
+ }
+ 
+diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
+index b31e55a860..37859fb820 100644
+--- a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
++++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
+@@ -3,6 +3,7 @@ import React from "react";
+ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+ import { afterEach, beforeEach, expect, it, vi } from "vitest";
+ import { Pressable, Text } from "react-native";
++import { NewProjectGroupAction } from "@/components/sidebar/project-groups";
+ import { SidebarExpansionMenu } from "./sidebar-expansion-menu";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+ import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+@@ -14,7 +15,8 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
+     removeItem: vi.fn(),
+   },
+ }));
+-vi.mock("react-i18next", () => ({
++vi.mock("react-i18next", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("react-i18next")>()),
+   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+ }));
+ vi.mock("@/actions", () => ({
+@@ -54,3 +56,15 @@ it("opens expansion settings with right click, applies choices without closing,
+   );
+   expect(onToggle).toHaveBeenCalledTimes(1);
+ });
++
++it("opens the expansion settings from the New project group button without creating a group", () => {
++  const onCreate = vi.fn();
++  render(<NewProjectGroupAction onPress={onCreate} />);
++  const button = screen.getByTestId("sidebar-create-project-group");
++  fireEvent.click(button);
++  expect(onCreate).toHaveBeenCalledTimes(1);
++  fireEvent.contextMenu(button, { clientX: 100, clientY: 100 });
++  fireEvent.click(screen.getByTestId("sidebar-expansion-idle-expanded"));
++  expect(useSidebarExpansionStore.getState().settings.idle).toBe("expanded");
++  expect(onCreate).toHaveBeenCalledTimes(1);
++});
+diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
+index dc5a2903d0..3559140fa0 100644
+--- a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
++++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
+@@ -24,6 +24,7 @@ const STRINGS = {
+     needsInput: "Tasks need input",
+     attention: "Tasks need attention",
+     reset: "Restore defaults",
++    trigger: "New project group; right-click or long press for sidebar expansion settings",
+   },
+   "zh-CN": {
+     title: "侧边栏展开设置",
+@@ -35,12 +36,13 @@ const STRINGS = {
+     needsInput: "任务等待输入",
+     attention: "任务需要关注",
+     reset: "恢复默认设置",
++    trigger: "新建项目组；右键或长按配置侧边栏展开设置",
+   },
+ };
+ 
+ type ExpansionOptionName = "collapsed" | "expanded" | "running" | "needsInput" | "attention";
+ 
+-function useSidebarExpansionStrings() {
++export function useSidebarExpansionStrings() {
+   const { i18n } = useTranslation();
+   return i18n.language === "zh-CN" ? STRINGS["zh-CN"] : STRINGS.en;
+ }
+diff --git a/packages/app/src/components/sidebar/sidebar-expansion-sync.ts b/packages/app/src/components/sidebar/sidebar-expansion-sync.ts
+index 650fdde7bc..1fb9f7361a 100644
+--- a/packages/app/src/components/sidebar/sidebar-expansion-sync.ts
++++ b/packages/app/src/components/sidebar/sidebar-expansion-sync.ts
+@@ -1,4 +1,9 @@
+ import { useLayoutEffect, useMemo } from "react";
++import { usePlacementGroupNames } from "@/components/sidebar/project-group-names";
++import {
++  groupSidebarProjects,
++  projectGroupFoldKey,
++} from "@/components/sidebar/project-groups-model";
+ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+ import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
+ import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+@@ -13,19 +18,25 @@ import type { SidebarWorkspaceGroup } from "./sidebar-labels";
+ 
+ /**
+  * Feeds the sections the sidebar shows, their task activity and the workspace being viewed to the
+- * automatic expand/collapse. A hidden sidebar only notes that the view changed.
++ * automatic expand/collapse. A hidden sidebar only notes that the view changed. Returns the
++ * collapsed project keys plus the projects inside folded project group folders, which the
++ * keyboard shortcuts skip.
+  */
+ export function useSidebarExpansionSync({
+   active,
+   pinnedGroups,
+   workspaceGroups,
+   workspaceEntriesByKey,
++  collapsedProjectKeys,
++  collapsedWorkspaceGroupKeys,
+ }: {
+   active: boolean | undefined;
+   pinnedGroups: PinnedSidebarGroups;
+   workspaceGroups: SidebarWorkspaceGroup[];
+   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+-}): void {
++  collapsedProjectKeys: ReadonlySet<string>;
++  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
++}): ReadonlySet<string> {
+   const selection = useActiveWorkspaceSelection();
+   const selectedWorkspaceKey = selection ? `${selection.serverId}:${selection.workspaceId}` : null;
+   const persistenceKey = selection ? buildWorkspaceTabPersistenceKey(selection) : null;
+@@ -36,6 +47,16 @@ export function useSidebarExpansionSync({
+   const focusKey = selectedWorkspaceKey
+     ? JSON.stringify([selectedWorkspaceKey, focusedTabId])
+     : null;
++  const groupNameByPlacement = usePlacementGroupNames(pinnedGroups.unpinnedProjects);
++  const folders = useMemo(
++    () =>
++      groupSidebarProjects({
++        projects: pinnedGroups.unpinnedProjects,
++        unpinnedProjects: pinnedGroups.unpinnedProjects,
++        groupNameByPlacement,
++      }).folders,
++    [groupNameByPlacement, pinnedGroups.unpinnedProjects],
++  );
+   const synchronize = useSidebarExpansionStore((state) => state.synchronize);
+   const observeFocus = useSidebarExpansionStore((state) => state.observeFocus);
+   const branches = useMemo(() => {
+@@ -53,6 +74,17 @@ export function useSidebarExpansionSync({
+         activity: activityFor(keys),
+       };
+     });
++    for (const folder of folders) {
++      const keys = folder.projects.flatMap((project) =>
++        project.workspaces.map((workspace) => workspace.workspaceKey),
++      );
++      result.push({
++        kind: "workspaceGroup",
++        key: projectGroupFoldKey(folder.groupName),
++        focused: containsSelection(keys),
++        activity: activityFor(keys),
++      });
++    }
+     for (const group of workspaceGroups) {
+       result.push({
+         kind: "workspaceGroup",
+@@ -69,7 +101,7 @@ export function useSidebarExpansionSync({
+       activity: activityFor(pinnedKeys),
+     });
+     return result;
+-  }, [active, pinnedGroups, workspaceGroups, workspaceEntriesByKey, selectedWorkspaceKey]);
++  }, [active, folders, pinnedGroups, workspaceGroups, workspaceEntriesByKey, selectedWorkspaceKey]);
+   useLayoutEffect(() => {
+     if (active === false) {
+       observeFocus(focusKey);
+@@ -77,4 +109,13 @@ export function useSidebarExpansionSync({
+     }
+     synchronize(branches, focusKey);
+   }, [active, branches, focusKey, observeFocus, synchronize]);
++  return useMemo(() => {
++    const hidden = folders.filter((folder) =>
++      collapsedWorkspaceGroupKeys.has(projectGroupFoldKey(folder.groupName)),
++    );
++    if (hidden.length === 0) return collapsedProjectKeys;
++    const keys = new Set(collapsedProjectKeys);
++    for (const folder of hidden) for (const project of folder.projects) keys.add(project.viewKey);
++    return keys;
++  }, [collapsedWorkspaceGroupKeys, collapsedProjectKeys, folders]);
+ }
+diff --git a/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx b/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx
+index b1bf0b3586..884293a09f 100644
+--- a/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx
++++ b/packages/app/src/components/sidebar/sidebar-model.expansion.test.tsx
+@@ -7,7 +7,7 @@ import type {
+   SidebarWorkspaceEntry,
+   SidebarWorkspacePlacement,
+ } from "@/hooks/use-sidebar-workspaces-list";
+-import { SidebarModelProvider } from "./sidebar-model";
++import { SidebarModelProvider, useSidebarModel } from "./sidebar-model";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+ import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
+ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+@@ -19,8 +19,12 @@ const inputs = vi.hoisted(() => ({
+   tabId: "task-a",
+   pinnedKeys: { pinnedWorkspaceKeys: [] as string[], pinnedAtByKey: {} },
+   hosts: [],
++  groupNames: new Map<string, string | null>(),
+ }));
+ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
++vi.mock("@/components/sidebar/project-group-names", () => ({
++  usePlacementGroupNames: () => inputs.groupNames,
++}));
+ vi.mock("@/hooks/use-sidebar-workspaces-list", () => ({
+   useSidebarWorkspacesList: () => inputs.list,
+ }));
+@@ -243,3 +247,68 @@ it("releases a viewed idle branch after navigating away and back while hidden",
+   expect(store.getState().collapsedProjectKeys.has("project")).toBe(false);
+   hidden.unmount();
+ });
++
++it("folds a project group folder by the activity inside it, holds a manual fold, and keeps its rows out of the shortcuts", () => {
++  const store = useSidebarCollapsedSectionsStore;
++  const expansion = useSidebarExpansionStore;
++  expansion.getState().synchronize([]);
++  expansion.getState().resetSettings();
++  useSidebarViewStore.setState({
++    groupMode: "project",
++    projectFilters: [],
++    labelFilter: { labels: [] },
++  });
++  inputs.selection = { serverId: "srv", workspaceId: "viewed" };
++  inputs.pinnedKeys = { pinnedWorkspaceKeys: [], pinnedAtByKey: {} };
++  inputs.groupNames = new Map([["srv\u0000clients-project", "Clients"]]);
++  const groupKey = "project-group:Clients";
++  const viewed = makeWorkspace("viewed", "running", [], "viewed-project");
++  const task = (status: SidebarWorkspaceEntry["statusBucket"]) =>
++    makeWorkspace("task", status, [], "clients-project");
++  const shortcuts: string[][] = [];
++  function ShortcutProbe() {
++    shortcuts.push(useSidebarModel().shortcutModel.shortcutTargets.map((t) => t.workspaceId));
++    return null;
++  }
++  const show = (status: SidebarWorkspaceEntry["statusBucket"]) => {
++    const { placement, entry } = task(status);
++    inputs.list = {
++      projects: [
++        makeProject([viewed.placement], "viewed-project"),
++        makeProject([placement], "clients-project"),
++      ],
++      workspacePlacements: [viewed.placement, placement],
++      projectNamesByViewKey: new Map(),
++    };
++    inputs.entries = new Map([
++      [viewed.entry.workspaceKey, viewed.entry],
++      [entry.workspaceKey, entry],
++    ]);
++    return (
++      <SidebarModelProvider>
++        <ShortcutProbe />
++      </SidebarModelProvider>
++    );
++  };
++  const folded = () => store.getState().collapsedWorkspaceGroupKeys.has(groupKey);
++  const lastShortcuts = () => shortcuts[shortcuts.length - 1];
++
++  const view = render(show("done"));
++  expect(folded()).toBe(true);
++  expect(lastShortcuts()).toEqual(["viewed"]);
++
++  view.rerender(show("running"));
++  expect(folded()).toBe(false);
++  expect(lastShortcuts()).toEqual(["viewed", "task"]);
++
++  act(() => {
++    store.getState().toggleWorkspaceGroupCollapsed(groupKey);
++  });
++  view.rerender(show("running"));
++  expect(folded()).toBe(true);
++  expect(lastShortcuts()).toEqual(["viewed"]);
++
++  view.rerender(show("done"));
++  view.rerender(show("running"));
++  expect(folded()).toBe(false);
++});
+diff --git a/packages/app/src/components/sidebar/sidebar-model.tsx b/packages/app/src/components/sidebar/sidebar-model.tsx
+index 7b6cb22889..992d8b5861 100644
+--- a/packages/app/src/components/sidebar/sidebar-model.tsx
++++ b/packages/app/src/components/sidebar/sidebar-model.tsx
+@@ -304,11 +304,13 @@ export function SidebarModelProvider({
+       workspaceSort,
+     ],
+   );
+-  useSidebarExpansionSync({
++  const shortcutCollapsedProjectKeys = useSidebarExpansionSync({
+     active,
+     pinnedGroups: structuralProjection.pinnedGroups,
+     workspaceGroups,
+     workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
++    collapsedProjectKeys,
++    collapsedWorkspaceGroupKeys,
+   });
+   const shortcutModel = useMemo(
+     () =>
+@@ -318,14 +320,14 @@ export function SidebarModelProvider({
+         workspaceGroups,
+         pinnedCollapsed,
+         workspacesCollapsed,
+-        collapsedProjectKeys,
++        collapsedProjectKeys: shortcutCollapsedProjectKeys,
+         collapsedWorkspaceGroupKeys,
+       }),
+     [
+-      collapsedProjectKeys,
+       collapsedWorkspaceGroupKeys,
+       groupMode,
+       pinnedCollapsed,
++      shortcutCollapsedProjectKeys,
+       structuralProjection.pinnedGroups,
+       workspaceGroups,
+       workspacesCollapsed,
