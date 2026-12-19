@@ -6,8 +6,8 @@ request bodies it sends: the text Claude Code adds on its own (reminders, a ment
 command output, a compaction summary, skill and command prompts) is marked; the person's prompts, typed
 slash commands, the arguments typed after a skill or command and a reason typed when rejecting a tool call
 are not. Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and
-out), and once in its interactive UI on a pseudo-terminal, the only place a typed rejection reason comes
-from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
+out), and in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the
+denial of a subagent's rejected tool call come from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
 """
 
 import codecs
@@ -43,6 +43,7 @@ COMPACT_HEAD = "This session is being continued from a previous conversation"
 API_KEY = "not-a-key"
 REASON = "please use ls instead, zz must not be created"
 REJECTION_LEAD = "The user doesn't want to proceed with this tool use."
+SUBAGENT_DENIAL = "Permission for this tool use was denied. The tool use was rejected"
 
 
 # --- the stand-in API ------------------------------------------------------------------------------------
@@ -126,6 +127,17 @@ def answer(body, n):
         call = {"command": tool.group(1), "description": "run"}
         return [
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Bash", "input": call}
+        ], "tool_use"
+    agent = re.search(r"AGENT\[(.+?)\]", text)
+    if agent and any(t.get("name") == "Agent" for t in body.get("tools", [])):
+        # the subagent's own request carries this prompt and gets the tool call
+        call = {
+            "description": "sub job",
+            "prompt": f"RUNTOOL[{agent.group(1)}]",
+            "subagent_type": "general-purpose",
+        }
+        return [
+            {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Agent", "input": call}
         ], "tool_use"
     if body.get("tools") and "RUNSKILL" in text:
         call = {"skill": "sk", "args": MODEL_SKILL_ARGS}
@@ -333,10 +345,10 @@ class Screen:
                 self.cells[y] = [" "] * COLS
 
 
-def run_rejection(claude, plugin, port, root):
-    """Reject a Bash call in the permission dialog with a typed reason. Returns the request that carries the
-    rejection, or None and the step that did not happen in time."""
-    home, cwd = root / "rejection" / "home", root / "rejection" / "cwd"
+def run_rejection(claude, plugin, port, root, name, prompt, reason, sent):
+    """Reject a Bash call in the permission dialog, with `reason` typed or with none. Returns the first
+    request whose newest turn holds `sent`, or None and the step that did not happen in time."""
+    home, cwd = root / name / "home", root / name / "cwd"
     home.mkdir(parents=True)
     cwd.mkdir(parents=True)
     # a profile past onboarding that trusts the folder and the key, so the session opens on the prompt
@@ -393,7 +405,7 @@ def run_rejection(claude, plugin, port, root):
             (
                 r
                 for r in Api.requests
-                if r.get("tools") and REJECTION_LEAD in json.dumps(last_turn(r))
+                if r.get("tools") and sent in json.dumps(last_turn(r))
             ),
             None,
         )
@@ -404,8 +416,8 @@ def run_rejection(claude, plugin, port, root):
     try:
         if not wait(shown("\u276f"), 60):
             return None, "the prompt did not appear"
-        press(b"please RUNTOOL[touch zz] now")
-        if not wait(shown("RUNTOOL[touch zz]"), 10):
+        press(prompt.encode())
+        if not wait(shown(prompt), 10):
             return None, "the typed prompt was not echoed"
         press(b"\r")
         if not wait(shown("Do you want to proceed?"), 60):
@@ -414,16 +426,17 @@ def run_rejection(claude, plugin, port, root):
         if not no:
             return None, "the dialog has no 'No' option"
         press(b"\x1b[B" * (int(no.group(1)) - 1))
-        # Tab on "No" opens the line for telling Claude what to do instead
         if not wait(shown("\u276f " + no.group(0)), 10):
             return None, "'No' was not selected"
-        press(b"\t")
-        if not wait(shown("tell Claude what to do differently"), 10):
-            return None, "the reason line did not open"
-        press(REASON.encode())
-        if not wait(shown(REASON), 10):
-            return None, "the typed reason was not echoed"
-        # an Enter that follows the typed text at once counts as part of it, not as sending it
+        if reason:
+            # Tab on "No" opens the line for telling Claude what to do instead
+            press(b"\t")
+            if not wait(shown("tell Claude what to do differently"), 10):
+                return None, "the reason line did not open"
+            press(reason.encode())
+            if not wait(shown(reason), 10):
+                return None, "the typed reason was not echoed"
+        # an Enter that follows a keypress at once counts as part of it, not as sending it
         wait(lambda: False, 1)
         press(b"\r")
         if not wait(lambda: rejected() is not None, 60):
@@ -676,14 +689,21 @@ def main():
             not any("modelarg" in p for p in unmarked(blocks)),
         )
 
-        body, missed = run_rejection(claude, plugin, port, Path(tmp))
-        if missed:
-            print(f"rejection: {missed}", file=sys.stderr)
-        turn = last_turn(body) if body else []
-        result = next(
-            (b["content"] for b in turn if b.get("type") == "tool_result"), []
+        def rejection(name, prompt, reason, sent):
+            body, missed = run_rejection(
+                claude, plugin, port, Path(tmp), name, prompt, reason, sent
+            )
+            if missed:
+                print(f"{name}: {missed}", file=sys.stderr)
+            turn = last_turn(body) if body else []
+            result = next(
+                (b["content"] for b in turn if b.get("type") == "tool_result"), []
+            )
+            return texts(result)
+
+        blocks = rejection(
+            "rejection", "please RUNTOOL[touch zz] now", REASON, REJECTION_LEAD
         )
-        blocks = texts(result)
         check(
             "rejection: Claude Code's text before the typed reason is marked",
             blocks
@@ -698,6 +718,16 @@ def main():
         check(
             "rejection: nothing else in the result is unmarked",
             unmarked(blocks) == [REASON],
+        )
+
+        blocks = rejection(
+            "subagent-rejection", "please AGENT[touch zz] now", None, SUBAGENT_DENIAL
+        )
+        check(
+            "subagent rejection: the denial of a subagent's tool call rejected without a reason is marked",
+            blocks
+            and all(map(is_marked, blocks))
+            and blocks[0].startswith(OPEN + SUBAGENT_DENIAL),
         )
     server.shutdown()
 
