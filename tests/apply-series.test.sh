@@ -20,7 +20,7 @@ builder="${ws}/builder"
 git init -q "${builder}"
 resolver=packages/server/src/server/workspace-directory.ts
 mkdir -p "${builder}/docker" "${builder}/docs" "$(dirname "${builder}/${resolver}")"
-for f in app.txt docker/Dockerfile docs/docker.md; do echo original >"${builder}/${f}"; done
+for f in app.txt server.txt docker/Dockerfile docs/docker.md; do echo original >"${builder}/${f}"; done
 echo "function resolveDescriptorProjectFields" >"${builder}/${resolver}"
 git -C "${builder}" add -A
 git -C "${builder}" commit -q -m base
@@ -72,6 +72,7 @@ has_file() { [[ -e "${target}/$1" ]]; }
 ps="${ws}/ps-a"
 mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
 mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
 new_target a
 run_series "${ps}"
 expect_eq "a: exit status" "${status}" 0
@@ -79,24 +80,39 @@ expect_eq "a: scope" "$(out scope)" full
 expect_eq "a: applied" "$(out applied)" 2
 expect_eq "a: failed_patch" "$(out failed_patch)" ""
 expect_eq "a: app change present" "$(cat "${target}/app.txt")" app-new
+expect_eq "a: docker-only patch not applied in the full run" "$(cat "${target}/server.txt")" original
 
 # --- (b) an app patch fails: Docker patches only, exit 0
 ps="${ws}/ps-b"
 mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
 mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
 mkpatch "${ps}/patches/cur" 0003-docs docs/docker.md docs-new
+mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
 new_target b app.txt
 run_series "${ps}"
 expect_eq "b: exit status" "${status}" 0
 expect_eq "b: scope" "$(out scope)" docker
 expect_eq "b: failed_patch" "$(out failed_patch)" 0002-app.patch
-expect_eq "b: applied" "$(out applied)" 2
+expect_eq "b: applied" "$(out applied)" 3
+expect_eq "b: docker-only change present" "$(cat "${target}/server.txt")" server-new
 expect_eq "b: Docker change present" "$(cat "${target}/docker/Dockerfile")" docker-new
 expect_eq "b: docs change present" "$(cat "${target}/docs/docker.md")" docs-new
 expect_eq "b: app file untouched" "$(cat "${target}/app.txt")" diverged
 [[ -z "$(git -C "${target}" status --porcelain)" ]] || fail "b: tree not clean"
 [[ ! -d "${target}/.git/rebase-apply" ]] || fail "b: git am left a session behind"
-expect_eq "b: commits on top of base" "$(git -C "${target}" rev-list --count HEAD)" 4
+expect_eq "b: commits on top of base" "$(git -C "${target}" rev-list --count HEAD)" 5
+
+# --- (b2) the docker-only patch fails in the retry: exit 1 naming it, like a Docker patch
+ps="${ws}/ps-b2"
+mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
+new_target b2 app.txt server.txt
+run_series "${ps}"
+expect_eq "b2: exit status" "${status}" 1
+expect_eq "b2: failed_patch" "$(out failed_patch)" 0001-server.patch
+expect_eq "b2: scope unset" "$(out scope)" ""
+grep -q '::error::Docker patch 0001-server.patch does not apply' "${ws}/log" || fail "b2: error annotation missing"
 
 # --- (c) a Docker patch fails in the full run: exit 1 and no fallback
 ps="${ws}/ps-c"

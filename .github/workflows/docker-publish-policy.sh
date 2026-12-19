@@ -24,8 +24,8 @@ docker_publish_source_tags() {
   fi
 }
 
-# Tags for an image built from the Docker patches alone, which lacks the app, desktop and
-# server patches. Development builds get only the tags that carry a commit id and never move
+# Tags for an image built from the Docker patches and the docker-only server patch alone,
+# which lacks the app and desktop patches. Development builds get only the tags that carry a commit id and never move
 # :dev or :dev-ubuntu-sandbox. Prerelease builds get only the tags that carry their own
 # source SHA and never move :prerelease or the version tag.
 # Release images always need the full series.

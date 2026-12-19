@@ -205,7 +205,7 @@ jobs:
             echo "::error::${FAILED_PATCH} does not apply, and release images need the full patch series."
             exit 1
           else
-            echo "::warning::${FAILED_PATCH} does not apply; building Docker images without the app, desktop and server patches and skipping clients."
+            echo "::warning::${FAILED_PATCH} does not apply; building Docker images without the app and desktop patches and skipping clients."
             value=false
           fi
           echo "value=${value}" >> "$GITHUB_OUTPUT"
@@ -490,7 +490,7 @@ jobs:
           FAILED_PATCH: ${{ needs.prepare.outputs.failed_patch }}
           IMAGE_RESULT: ${{ needs.publish-source-image.result }}
         run: |
-          echo "::error::${FAILED_PATCH} does not apply. Docker images come from the Docker patches alone, without the app, desktop and server patches (image job: ${IMAGE_RESULT}), and clients were skipped."
+          echo "::error::${FAILED_PATCH} does not apply. Docker images come from the Docker patches and the docker-only server patch, without the app and desktop patches (image job: ${IMAGE_RESULT}), and clients were skipped."
           exit 1
 
   build-linux:

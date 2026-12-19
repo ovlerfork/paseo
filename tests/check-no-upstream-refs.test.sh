@@ -55,4 +55,11 @@ if ! grep -Fq 'FORBIDDEN PATTERN: /pull/[0-9]+' "${output}"; then
   exit 1
 fi
 
+mkdir "${workspace}/docker-only"
+mv "${patch}" "${workspace}/docker-only/"
+if PATCH_DIR="${workspace}" bash "${sanitizer}" >"${output}" 2>&1; then
+  printf 'sanitizer must also check patches in docker-only/\n' >&2
+  exit 1
+fi
+
 printf 'patch metadata sanitizer tests passed\n'

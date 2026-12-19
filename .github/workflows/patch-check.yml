@@ -96,6 +96,7 @@ jobs:
           bash tests/auto-docker-publish-layout.test.sh
           bash tests/check-no-upstream-refs.test.sh
           bash tests/apply-series.test.sh
+          bash tests/docker-only-patch.test.sh
 
       - name: Dispatch development image publish
         # Docker images do not wait for the app and desktop patches: a Docker-only series still publishes.
@@ -120,7 +121,7 @@ jobs:
           SCOPE: ${{ steps.apply.outputs.scope }}
         run: |
           if [[ "${SCOPE}" == "docker" ]]; then
-            echo "::error::${FAILED_PATCH} does not apply. The Docker patches apply on their own, so Docker images can be built without the app, desktop and server patches; clients cannot be built."
+            echo "::error::${FAILED_PATCH} does not apply. The Docker patches apply on their own, so Docker images can be built without the app and desktop patches; clients cannot be built."
           else
             echo "::error::${FAILED_PATCH} does not apply."
           fi
