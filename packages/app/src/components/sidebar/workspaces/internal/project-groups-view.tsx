@@ -5,6 +5,11 @@ import { create } from "zustand";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Pencil from "lucide-react-native/icons/pencil";
 import { ProjectGroupsSheet } from "@/components/project-groups-sheet";
+import {
+  SidebarExpansionMenuContent,
+  useSidebarExpansionStrings,
+} from "@/components/sidebar/sidebar-expansion-menu";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
@@ -88,24 +93,33 @@ export function NewProjectGroupAction() {
   const canCreateGroup = Array.from(capableHosts.values()).some(Boolean);
   const handlePress = useCallback(() => open(null), [open]);
   if (!projectMode || !canCreateGroup) return null;
+  return <NewProjectGroupButton onPress={handlePress} />;
+}
+
+/** Click creates a group; right click (long press on touch) opens the sidebar expansion settings. */
+export function NewProjectGroupButton({ onPress }: { onPress: () => void }) {
+  const strings = useSidebarExpansionStrings();
   return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <PressHighlight
-          accessibilityRole="button"
-          accessibilityLabel="New project group"
-          hitSlop={6}
-          onPress={handlePress}
-          style={styles.iconButton}
-          testID="sidebar-create-project-group"
-        >
-          <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />
-        </PressHighlight>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="center" offset={8}>
-        <Text style={styles.tooltipText}>New project group</Text>
-      </TooltipContent>
-    </Tooltip>
+    <ContextMenu>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <ContextMenuTrigger
+            accessibilityRole="button"
+            accessibilityLabel={strings.trigger}
+            hitSlop={6}
+            onPress={onPress}
+            style={styles.iconButton}
+            testID="sidebar-create-project-group"
+          >
+            <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />
+          </ContextMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.tooltipText}>{strings.trigger}</Text>
+        </TooltipContent>
+      </Tooltip>
+      <SidebarExpansionMenuContent />
+    </ContextMenu>
   );
 }
 
