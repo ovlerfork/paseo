@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Run the app's checks on the upstream tree in the current directory the way upstream CI runs
-# them: install, Playwright Chromium and build:app-deps, then the packages/app typecheck and its
-# unit and browser test projects.
+# them: install, Playwright Chromium and build:app-deps, then the packages/app typecheck, the
+# server and desktop typechecks (after building the server, which the desktop typecheck reads the
+# types of) and the app's unit and browser test projects.
 #
 # Usage: run-app-checks.sh <results-dir>
 #
 # Each check's failures go to <results-dir>/<check>.failures, one per line, sorted, with line
 # numbers left out, so the same failure has the same text in a patched and an unpatched tree:
 #   setup          the install or build step that failed ("npm ci failed")
-#   typecheck      "<file>: error TSnnnn: <message>"
+#   typecheck, typecheck-server, typecheck-desktop
+#                  "<file>: error TSnnnn: <message>"; typecheck-server is the root typecheck:server
+#                  (relay, protocol, client, builtin-plugins, server, cli), typecheck-desktop the
+#                  desktop package's typecheck
 #   unit, browser  "<test file> > <full test name>", or "<test file>: did not run" for a test
 #                  file that failed as a whole
-# An empty file means the check passed. When setup fails, the checks after it get no file.
+# An empty file means the check passed. When setup fails, the checks after it get no file; when the
+# server build fails, setup.failures says so and the two typechecks that need it get no file.
 # Check failures do not make the script fail; they are compared afterwards.
 set -uo pipefail
 
@@ -76,14 +81,28 @@ setup_step 'npm ci' node scripts/npm-retry.mjs ci &&
   setup_step 'build:app-deps' npm run build:app-deps ||
   exit 0
 
-echo "::group::typecheck"
-npm run typecheck --workspace=@getpaseo/app -- --pretty false 2>&1 | tee "${reports}/typecheck.log"
-status="${PIPESTATUS[0]}"
-echo "::endgroup::"
-sed -nE -e 's/^(.+)\([0-9]+,[0-9]+\): (error TS[0-9]+: .*)$/\1: \2/p' -e 's/^(error TS[0-9]+: .*)$/\1/p' \
-  "${reports}/typecheck.log" | LC_ALL=C sort -u >"${results}/typecheck.failures"
-if ((status != 0)) && [[ ! -s "${results}/typecheck.failures" ]]; then
-  echo "typecheck failed without a TypeScript error" >"${results}/typecheck.failures"
+# Runs "npm run <script> [args]" and records its type errors as <check>.failures.
+typecheck() {
+  local check="$1" status
+  shift
+  echo "::group::${check}"
+  npm run "$@" 2>&1 | tee "${reports}/${check}.log"
+  status="${PIPESTATUS[0]}"
+  echo "::endgroup::"
+  sed -nE -e 's/^(.+)\([0-9]+,[0-9]+\): (error TS[0-9]+: .*)$/\1: \2/p' -e 's/^(error TS[0-9]+: .*)$/\1/p' \
+    "${reports}/${check}.log" | LC_ALL=C sort -u >"${results}/${check}.failures"
+  if ((status != 0)) && [[ ! -s "${results}/${check}.failures" ]]; then
+    echo "${check} failed without a TypeScript error" >"${results}/${check}.failures"
+  fi
+}
+
+typecheck typecheck typecheck --workspace=@getpaseo/app -- --pretty false
+
+# The desktop typecheck reads the server's declaration output, so a missing build would show up as
+# "Cannot find module" in every tree. Without the build neither of the two checks is meaningful.
+if setup_step 'build the server' npm run build --workspace=@getpaseo/server; then
+  typecheck typecheck-server typecheck:server
+  typecheck typecheck-desktop typecheck --workspace=@getpaseo/desktop -- --pretty false
 fi
 
 # Started like upstream's test runner starts it, from packages/app.

@@ -17,10 +17,17 @@ mkdir -p "${work}/bin"
 cat >"${work}/bin/npm" <<'STUB'
 #!/usr/bin/env bash
 if [[ "$1 $2" == 'run build:app-deps' ]]; then exit "${STUB_BUILD_EXIT:-0}"; fi
-if [[ "$1 $2" == 'run typecheck' ]]; then
-  printf '> @getpaseo/app typecheck\n> tsgo --noEmit --pretty false\n\n'
-  printf '%s\n' "${STUB_TSC[@]}" | sed 's/\\n/\n/g'
-  [[ -z "${STUB_TSC}" ]]
+if [[ "$1 $2 $3" == 'run build --workspace=@getpaseo/server' ]]; then exit "${STUB_SERVER_BUILD_EXIT:-0}"; fi
+if [[ "$1" == run && "$2" == typecheck* ]]; then
+  case "$2 $3" in
+    'typecheck --workspace=@getpaseo/app') errors="${STUB_TSC:-}" ;;
+    'typecheck --workspace=@getpaseo/desktop') errors="${STUB_TSC_DESKTOP:-}" ;;
+    'typecheck:server '*) errors="${STUB_TSC_SERVER:-}" ;;
+    *) echo "unexpected typecheck: $*" >&2; exit 2 ;;
+  esac
+  printf '> typecheck\n> tsgo --noEmit --pretty false\n\n'
+  printf '%s\n' "${errors}" | sed 's/\\n/\n/g'
+  [[ -z "${errors}" ]]
   exit
 fi
 exit 0
@@ -77,20 +84,29 @@ run_tree() { # variant, then VAR=value settings for the stubs
   ) >/dev/null
 }
 
-# Upstream has one type error and one failing unit test; the patches move that type error to
-# another line and add a type error, a failing unit test and a browser test file that does not load.
+# Upstream has one type error in each typecheck and one failing unit test; the patches move each
+# type error to another line and add a type error to each typecheck, a failing unit test and a
+# browser test file that does not load.
 run_tree unpatched \
   STUB_TSC='src/a.ts(10,5): error TS2322: Type string is not assignable to type number.' \
+  STUB_TSC_SERVER='src/server/s.ts(7,1): error TS2345: Argument is not assignable.' \
+  STUB_TSC_DESKTOP='src/main/d.ts(9,2): error TS2339: Property x does not exist.' \
   STUB_UNIT="$(report 'src/a.test.ts:a works:passed' 'src/b.test.ts:b keeps order:failed')" \
   STUB_BROWSER1="$(report 'src/c.browser.test.tsx:c renders:passed')"
 run_tree patched \
   STUB_TSC='src/a.ts(14,5): error TS2322: Type string is not assignable to type number.\nsrc/new.ts(3,1): error TS2304: Cannot find name x.\n  continuation line(1,1): not an error' \
+  STUB_TSC_SERVER='src/server/s.ts(8,1): error TS2345: Argument is not assignable.\nsrc/server/project-groups.ts(2,3): error TS2551: Property y does not exist.' \
+  STUB_TSC_DESKTOP='src/main/d.ts(11,2): error TS2339: Property x does not exist.\nsrc/main/new.ts(1,1): error TS2307: Cannot find module z.' \
   STUB_UNIT="$(report 'src/a.test.ts:a works:failed' 'src/b.test.ts:b keeps order:failed')" \
   STUB_BROWSER2="$(report 'src/d.browser.test.tsx::failed')"
 
 results="${work}/results/app-checks-stable-patched"
 [[ "$(cat "${results}/typecheck.failures")" == $'src/a.ts: error TS2322: Type string is not assignable to type number.\nsrc/new.ts: error TS2304: Cannot find name x.' ]] ||
   fail "typecheck failures must leave out line numbers: $(cat "${results}/typecheck.failures")"
+[[ "$(cat "${results}/typecheck-server.failures")" == $'src/server/project-groups.ts: error TS2551: Property y does not exist.\nsrc/server/s.ts: error TS2345: Argument is not assignable.' ]] ||
+  fail "server typecheck failures must leave out line numbers: $(cat "${results}/typecheck-server.failures")"
+[[ "$(cat "${results}/typecheck-desktop.failures")" == $'src/main/d.ts: error TS2339: Property x does not exist.\nsrc/main/new.ts: error TS2307: Cannot find module z.' ]] ||
+  fail "desktop typecheck failures must leave out line numbers: $(cat "${results}/typecheck-desktop.failures")"
 [[ "$(cat "${results}/browser.failures")" == 'src/d.browser.test.tsx: did not run' ]] ||
   fail "browser failures must name the file relative to packages/app: $(cat "${results}/browser.failures")"
 [[ ! -s "${results}/setup.failures" ]] || fail 'setup must pass'
@@ -102,6 +118,15 @@ run_tree build-failed STUB_BUILD_EXIT=1
 [[ ! -e "${work}/results/app-checks-stable-build-failed/typecheck.failures" ]] || fail 'checks must not run after a failed build'
 rm -r "${work}/results/app-checks-stable-build-failed"
 
+# A failed server build is recorded and leaves out the two typechecks that need it; the others run.
+run_tree server-build-failed STUB_SERVER_BUILD_EXIT=1
+failed_dir="${work}/results/app-checks-stable-server-build-failed"
+[[ "$(cat "${failed_dir}/setup.failures")" == 'build the server failed' ]] || fail 'a failed server build must be recorded'
+[[ -e "${failed_dir}/typecheck.failures" && -e "${failed_dir}/unit.failures" ]] || fail 'the other checks must still run'
+[[ ! -e "${failed_dir}/typecheck-server.failures" && ! -e "${failed_dir}/typecheck-desktop.failures" ]] ||
+  fail 'the server and desktop typechecks must not run after a failed server build'
+rm -r "${failed_dir}"
+
 mkdir -p "${work}/results/app-checks-main-patched" "${work}/results/app-checks-main-unpatched"
 echo '0022-feat-message-link-open-location.patch does not apply, only the Docker patches do' >"${work}/results/app-checks-main-patched/skipped"
 trees='{"include":[{"slot":"main","label":"main"},{"slot":"stable","label":"stable v0.22.1"}]}'
@@ -112,7 +137,9 @@ fi
 summary="$(cat "${work}/summary.md")"
 for part in \
   '| main | all | skipped: 0022-feat-message-link-open-location.patch does not apply, only the Docker patches do | | |' \
-  '| stable v0.22.1 | typecheck | 2 failed | 1 failed | 1 |' \
+  '| stable v0.22.1 | app typecheck | 2 failed | 1 failed | 1 |' \
+  '| stable v0.22.1 | server typecheck | 2 failed | 1 failed | 1 |' \
+  '| stable v0.22.1 | desktop typecheck | 2 failed | 1 failed | 1 |' \
   '| stable v0.22.1 | unit tests | 2 failed | 1 failed | 1 |' \
   '| stable v0.22.1 | browser tests | 1 failed | 0 failed | 1 |' \
   '| stable v0.22.1 | install and build | 0 failed | 0 failed | 0 |'; do
@@ -120,12 +147,16 @@ for part in \
 done
 for part in \
   '::notice title=App checks on main::Skipped: 0022-feat-message-link-open-location.patch' \
-  '::error title=App checks on stable v0.22.1::Caused by the patches, typecheck: src/new.ts: error TS2304: Cannot find name x.' \
+  '::error title=App checks on stable v0.22.1::Caused by the patches, app typecheck: src/new.ts: error TS2304: Cannot find name x.' \
+  '::error title=App checks on stable v0.22.1::Caused by the patches, server typecheck: src/server/project-groups.ts: error TS2551' \
+  '::error title=App checks on stable v0.22.1::Caused by the patches, desktop typecheck: src/main/new.ts: error TS2307' \
+  "::warning title=App checks on stable v0.22.1::Upstream's own, server typecheck: 1 failures" \
+  "::warning title=App checks on stable v0.22.1::Upstream's own, desktop typecheck: 1 failures" \
   '::error title=App checks on stable v0.22.1::Caused by the patches, unit tests: src/a.test.ts > a works' \
   "::warning title=App checks on stable v0.22.1::Upstream's own, unit tests: 1 failures"; do
   [[ "${output}" == *"${part}"* ]] || fail "annotations are missing: ${part}"
 done
-for part in 'src/b.test.ts > b keeps order' 'TS2322'; do
+for part in 'src/b.test.ts > b keeps order' 'TS2322' 'TS2345: Argument' 'TS2339'; do
   if grep -F '::error' <<<"${output}" | grep -Fq "${part}"; then
     fail "an upstream failure must not be an error: ${part}"
   fi

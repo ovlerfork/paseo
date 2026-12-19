@@ -1,9 +1,9 @@
 name: App Checks
 
-# Runs the app's typecheck and unit tests on each upstream tree Patch Check checks, with the patch
-# series applied and without it, and fails only on failures the patches cause. It is a separate
-# workflow so the development build that follows a successful Patch Check neither waits for it nor
-# is blocked by it.
+# Runs the app's, server's and desktop's typechecks and the app's unit and browser tests on each
+# upstream tree Patch Check checks, with the patch series applied and without it, and fails only on
+# failures the patches cause. It is a separate workflow so the development build that follows a
+# successful Patch Check neither waits for it nor is blocked by it.
 on:
   push:
     branches: [patchset]

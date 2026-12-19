@@ -17,8 +17,11 @@ set -euo pipefail
 dir="${1:?usage: summarize-app-checks.sh <results-dir> <trees-json>}"
 trees_json="${2:?usage: summarize-app-checks.sh <results-dir> <trees-json>}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
-checks=(setup typecheck unit browser)
-declare -A check_label=([setup]='install and build' [typecheck]=typecheck [unit]='unit tests' [browser]='browser tests')
+checks=(setup typecheck typecheck-server typecheck-desktop unit browser)
+declare -A check_label=(
+  [setup]='install and build' [typecheck]='app typecheck' [typecheck-server]='server typecheck'
+  [typecheck-desktop]='desktop typecheck' [unit]='unit tests' [browser]='browser tests'
+)
 max_listed=100
 failed=0
 details=''
