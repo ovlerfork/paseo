@@ -44,21 +44,25 @@ function expansionBranches(
 ): { branches: SidebarExpansionBranch[]; workspacesCollapsed: boolean } {
   const branches: SidebarExpansionBranch[] = [];
   let workspacesCollapsed = false;
-  const visit = (section: SidebarSection) => {
+  // A section's workspaces are its own rows plus those of the sections nested in its body: an open
+  // project group folder has no rows of its own, only the projects inside it.
+  const visit = (section: SidebarSection): string[] => {
     const header = section.header;
     if (header?.fold.kind === "workspaces") workspacesCollapsed = header.collapsed;
     const branch = header ? foldBranch(header.fold) : null;
+    const index = branch ? branches.push({ ...branch, activity: 0 }) - 1 : -1;
+    const keys = rowKeys(section.rows);
+    for (const block of section.body) {
+      if (block.kind === "sections") for (const item of block.items) keys.push(...visit(item));
+    }
     if (branch) {
-      const keys = rowKeys(section.rows);
-      branches.push({
+      branches[index] = {
         ...branch,
         focused: selectedWorkspaceKey !== null && keys.includes(selectedWorkspaceKey),
         activity: sidebarActivity(keys.map((key) => entries.get(key)?.statusBucket)),
-      });
+      };
     }
-    for (const block of section.body) {
-      if (block.kind === "sections") block.items.forEach(visit);
-    }
+    return keys;
   };
   sections.forEach(visit);
   return { branches, workspacesCollapsed };
