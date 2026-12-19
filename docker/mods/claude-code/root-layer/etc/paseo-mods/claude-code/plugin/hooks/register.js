@@ -1,8 +1,9 @@
 /**
  * Marks the text Claude Code adds to the user turn on its own (reminders, mentioned files, command output,
- * tool denials, a compaction summary, skill and command prompts), so the model can tell it from what the
- * person typed. The person's prompts, typed slash commands, the arguments typed after a skill or command and
- * the reason typed when rejecting a tool call stay unmarked. A hook that throws is skipped by Claude Code, so
+ * tool denials, approval requests and hook errors, a compaction summary, skill and command prompts), so the
+ * model can tell it from what the person typed. The person's prompts, typed slash commands, the arguments typed
+ * after a skill or command, the reason typed when rejecting a tool call, and the command, command name or hook
+ * output Claude Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
  * @type {import('claude-code').Register}
  */
@@ -18,7 +19,10 @@ const TYPED_COMMAND = /^\s*<command-(name|message)>/;
 // text Claude Code puts in a tool result in place of, or in front of, the tool's output
 const ENGINE_RESULT = [
   /^Permission to use \S+ has been denied/,
-  /^Claude requested permissions to use /,
+  /^Claude requested permissions to (?:use|write to) /,
+  /^Hook PreToolUse:\S+ asked for confirmation for this tool/,
+  /^The canUseTool callback returned an invalid permission result\./,
+  /^Auto mode is unavailable: its safety check does not run for this session/,
   /^This \S+ command contains multiple operations/,
   /^The user doesn't want to /,
   // a subagent's tool call rejected in the permission dialog without a reason
@@ -122,11 +126,35 @@ const wrapTexts = (content, keep = () => false) =>
 // a rejected tool call the person explained: the line up to "the user said:" is Claude Code's, what follows
 // is the reason the person typed
 const REJECTION_LEAD = /^(?:The user doesn't want to proceed with this tool use\.|Permission for this tool use was denied\.)[^\n]*[Tt]he user said:\n/;
-/** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason as typed. */
+// a deny rule matched the agent's command, which Claude Code quotes as it was written, newlines and all: it
+// ends at the last " has been denied." (the command may hold the phrase itself)
+const DENIED_COMMAND = /^(Permission to use \S+ with command )([\s\S]*)( has been denied\.(?: An? \w+ deny rule from [^\n]*)?)$/;
+// a shell command that touches a path: the command's name comes first, the rest is Claude Code's
+const PATH_CHECK = [
+  /^(\S[^\n]*?)( in '[^\n]*' needs approval\. The path is (?:inside the working directories for this session \('[^\n]*'\), and Claude Code asks before a shell command creates, changes or removes files there|outside the working directories for this session \('[^\n]*'\)\. Allowing runs the command as written)\.)$/,
+  /^(\S[^\n]*?)( in '[^\n]*' was blocked\. For security, Claude Code may only [^\n]* the allowed working directories for this session: '[^\n]*'\.)$/,
+];
+// a PreToolUse hook stopped the call: after this lead comes the hook's reason, or "[<hook command>]: " and
+// what the hook wrote to stderr; the hook's text is not Claude Code's, its stand-ins for none are
+const HOOK_ERROR = /^PreToolUse:\S+ hook error: /;
+const HOOK_LABEL = /^\[(?:[^[\]]|\[[^[\]]*\])*\]: /;
+const HOOK_NO_TEXT = new Set(["Blocked by hook", "No stderr output"]);
+/** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason, the agent's
+ * command and a hook's text as sent. A blank part stays with the marked part: a block of only whitespace is
+ * refused by the API. */
 const markResult = (t) => {
   const lead = t.match(REJECTION_LEAD)?.[0];
-  // a blank reason stays with the marked part: a block of only whitespace is refused by the API
   if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
+  const denied = t.match(DENIED_COMMAND);
+  if (denied) return denied[2].trim() === "" ? [wrap(t)] : [wrap(denied[1]), denied[2], wrap(denied[3])];
+  const path = PATH_CHECK.map((r) => t.match(r)).find(Boolean);
+  if (path) return [path[1], wrap(path[2])];
+  const hook = t.match(HOOK_ERROR)?.[0];
+  if (hook) {
+    const label = t.slice(hook.length).match(HOOK_LABEL)?.[0] ?? "";
+    const hookText = t.slice(hook.length + label.length);
+    return hookText.trim() === "" || HOOK_NO_TEXT.has(hookText) ? [wrap(t)] : [wrap(hook + label), hookText];
+  }
   return [ENGINE_RESULT.some((r) => r.test(t)) ? wrap(t) : t];
 };
 const wrapResult = (b) => {

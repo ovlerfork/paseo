@@ -3,11 +3,12 @@
 
 Run a Claude Code binary with the marking plugin against a stand-in Messages API on 127.0.0.1 and check the
 request bodies it sends: the text Claude Code adds on its own (reminders, a mentioned file, tool denials,
-command output, a compaction summary, skill and command prompts) is marked; the person's prompts, typed
-slash commands, the arguments typed after a skill or command and a reason typed when rejecting a tool call
-are not. Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and
-out), and in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the
-denial of a subagent's rejected tool call come from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
+approval requests and hook errors, command output, a compaction summary, skill and command prompts) is
+marked; the person's prompts, typed slash commands, the arguments typed after a skill or command, a reason
+typed when rejecting a tool call, and the command, command name or hook text a tool result quotes are not.
+Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
+in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
+subagent's rejected tool call come from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
 """
 
 import codecs
@@ -17,6 +18,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import signal
 import socket
 import struct
@@ -44,6 +46,39 @@ API_KEY = "not-a-key"
 REASON = "please use ls instead, zz must not be created"
 REJECTION_LEAD = "The user doesn't want to proceed with this tool use."
 SUBAGENT_DENIAL = "Permission for this tool use was denied. The tool use was rejected"
+# a command a deny rule refuses that holds the end of the denial text and a newline
+DENIED_COMMAND = "echo x has been denied. y\necho second line"
+HOOK_REASON = "the hook's own reason: no files here"
+HOOK_STDERR = "the hook's own stderr: no files here"
+HOOK_ASK_REASON = "the hook asks: check first"
+SDK_MESSAGE = "the app's own denial message"
+# how the hook answers a command holding hook-<word>
+HOOK_ANSWERS = {
+    "deny-plain": {"permissionDecision": "deny"},
+    "deny-reason": {
+        "permissionDecision": "deny",
+        "permissionDecisionReason": HOOK_REASON,
+    },
+    "ask-plain": {"permissionDecision": "ask"},
+    "ask-reason": {
+        "permissionDecision": "ask",
+        "permissionDecisionReason": HOOK_ASK_REASON,
+    },
+}
+
+
+def hook_script():
+    """A PreToolUse hook that answers by the word in the command."""
+    lines = ["input=$(cat)", 'case "$input" in']
+    for word, decision in HOOK_ANSWERS.items():
+        output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}
+        lines.append(f"*hook-{word}*) echo {shlex.quote(json.dumps(output))} ;;")
+    lines += [
+        "*hook-exit-plain*) exit 2 ;;",
+        f"*hook-exit-stderr*) echo {shlex.quote(HOOK_STDERR)} >&2; exit 2 ;;",
+        "esac",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 # --- the stand-in API ------------------------------------------------------------------------------------
@@ -112,8 +147,13 @@ def answer(body, n):
     # the newest block of the turn: Claude Code puts a new prompt in the same message as the tool results
     # before it
     turn = last_turn(body)
-    last = turn[-1] if isinstance(turn, list) else {"type": "text", "text": turn}
-    if last.get("type") == "tool_result":
+    blocks = turn if isinstance(turn, list) else [{"type": "text", "text": turn}]
+    last = blocks[-1]
+    # after a refused call Claude Code puts that call's result in front of the prompt it came with
+    results = {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+    if last.get("type") == "tool_result" or results - Api.answered:
+        if body.get("tools"):
+            Api.answered |= results
         return [{"type": "text", "text": "done"}], "end_turn"
     text = last.get("text", "")
     if (
@@ -122,11 +162,17 @@ def answer(body, n):
         and "RUNTOOL" not in text
     ):
         return [{"type": "text", "text": f"<summary>{SUMMARY}</summary>"}], "end_turn"
-    tool = re.search(r"RUNTOOL\[(.+?)\]", text)
+    tool = re.search(r"RUNTOOL\[(.+?)\]", text, re.DOTALL)
     if body.get("tools") and tool:
         call = {"command": tool.group(1), "description": "run"}
         return [
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Bash", "input": call}
+        ], "tool_use"
+    write = re.search(r"WRITE\[(.+?)\]", text)
+    if body.get("tools") and write:
+        call = {"file_path": write.group(1), "content": "x\n"}
+        return [
+            {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Write", "input": call}
         ], "tool_use"
     agent = re.search(r"AGENT\[(.+?)\]", text)
     if agent and any(t.get("name") == "Agent" for t in body.get("tools", [])):
@@ -149,6 +195,7 @@ def answer(body, n):
 
 class Api(BaseHTTPRequestHandler):
     requests: ClassVar[list] = []
+    answered: ClassVar[set] = set()  # tool calls whose result got its reply
 
     def log_message(self, *args):
         pass
@@ -179,12 +226,18 @@ class Api(BaseHTTPRequestHandler):
 
 
 # --- one Claude Code session ------------------------------------------------------------------------------
-def run_session(claude, plugin, port, root, name, prompts, args=()):
-    """Send each prompt, wait for its result, and return the request bodies of the session."""
+def run_session(
+    claude, plugin, port, root, name, prompts, args=(), settings=None, permission=None
+):
+    """Send each prompt, wait for its result, and return the last request body of the session. `settings`
+    goes in the user's settings file; `permission` answers each permission request Claude Code sends on
+    stdout (with --permission-prompt-tool stdio)."""
     home, cwd = root / name / "home", root / name / "cwd"
     for skill, text in (("sk", SKILL), ("np", NO_PLACEHOLDER)):
         (home / ".claude" / "skills" / skill).mkdir(parents=True)
         (home / ".claude" / "skills" / skill / "SKILL.md").write_text(text)
+    if settings:
+        (home / ".claude" / "settings.json").write_text(json.dumps(settings))
     (cwd / ".claude" / "commands").mkdir(parents=True)
     (cwd / ".claude" / "commands" / "x.md").write_text(COMMAND)
     (cwd / "note.txt").write_text(NOTE + "\n")
@@ -207,7 +260,7 @@ def run_session(claude, plugin, port, root, name, prompts, args=()):
         "stream-json",
         "--verbose",
     ]
-    Api.requests = []
+    Api.requests, Api.answered = [], set()
     proc = subprocess.Popen(
         [*command, "--model", MODEL, *args],
         cwd=cwd,
@@ -223,6 +276,21 @@ def run_session(claude, plugin, port, root, name, prompts, args=()):
         for line in proc.stdout:
             if '"type":"result"' in line:
                 results.append(line)
+            elif permission and '"control_request"' in line:
+                request = json.loads(line)
+                if request["request"].get("subtype") != "can_use_tool":
+                    continue
+                # asked while a prompt runs: the next prompt is written only after its result
+                reply = {
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": request["request_id"],
+                        "response": permission(request["request"]),
+                    },
+                }
+                proc.stdin.write(json.dumps(reply) + "\n")
+                proc.stdin.flush()
 
     threading.Thread(target=read, daemon=True).start()
     for i, prompt in enumerate(prompts, 1):
@@ -373,7 +441,7 @@ def run_rejection(claude, plugin, port, root, name, prompt, reason, sent):
     }
     # without --permission-mode a fresh profile may run the command unasked
     argv = [str(claude), "--model", MODEL, "--permission-mode", "default"]
-    Api.requests = []
+    Api.requests, Api.answered = [], set()
     pid, fd = pty.fork()
     if pid == 0:
         try:
@@ -479,14 +547,24 @@ def user_blocks(body):
     ]
 
 
-def result_texts(body):
+def result_blocks(body):
+    """The text blocks of each tool result, in order."""
     return [
-        "".join(texts(b["content"]))
+        texts(b["content"])
         for m in body["messages"]
         if m["role"] == "user" and isinstance(m["content"], list)
         for b in m["content"]
         if b.get("type") == "tool_result"
     ]
+
+
+def result_texts(body):
+    return ["".join(blocks) for blocks in result_blocks(body)]
+
+
+def result_with(results, text):
+    """The blocks of the first tool result holding `text`, or none."""
+    return next((blocks for blocks in results if text in "".join(blocks)), [])
 
 
 def unmarked(blocks):
@@ -503,6 +581,19 @@ def marked_text(blocks):
 
 def is_marked(text):
     return text.startswith(OPEN) and text.endswith(CLOSE)
+
+
+def all_marked(blocks, start):
+    """Every block is marked and the first starts with `start`."""
+    return (
+        bool(blocks)
+        and all(map(is_marked, blocks))
+        and blocks[0].startswith(OPEN + start)
+    )
+
+
+def marked(text):
+    return OPEN + text + CLOSE
 
 
 def row(blocks, first, last):
@@ -544,8 +635,10 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
 
-        def session(name, prompts, args=()):
-            return run_session(claude, plugin, port, Path(tmp), name, prompts, args)
+        def session(name, prompts, args=(), **kw):
+            return run_session(
+                claude, plugin, port, Path(tmp), name, prompts, args, **kw
+            )
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))
@@ -599,6 +692,120 @@ def main():
         check(
             "dont-ask: the denial is marked",
             results and all(is_marked(r) and "denied" in r for r in results),
+        )
+
+        # texts Claude Code writes into a tool result when a hook, a deny rule or a path check stops a call;
+        # the hook runs as "sh <file>" and answers by the word in the command
+        hook = Path(tmp) / "hook.sh"
+        hook.write_text(hook_script())
+        hooks = [{"type": "command", "command": f"sh {hook}"}]
+        settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": hooks}]}}
+        words = [*HOOK_ANSWERS, "exit-plain", "exit-stderr"]
+        prompts = [f"please RUNTOOL[touch hook-{w}] now" for w in words] + [
+            "please RUNTOOL[touch made-inside] now",
+            f"please RUNTOOL[touch {Path(tmp) / 'made-outside'}] now",
+            "please RUNTOOL[head -n1 /etc/hostname] now",
+            f"please RUNTOOL[{DENIED_COMMAND}] now",
+            f"please WRITE[{Path(tmp) / 'engine-texts' / 'cwd' / 'written.txt'}] now",
+        ]
+        args = ["--permission-mode", "default", "--disallowedTools", "Bash(echo:*)"]
+        results = result_blocks(
+            session("engine-texts", prompts, args, settings=settings)
+        )
+        hook_error = "PreToolUse:Bash hook error: "
+        check(
+            "hook deny: the hook error without a reason is marked",
+            all_marked(result_with(results, "Blocked by hook"), hook_error),
+        )
+        check(
+            "hook deny: Claude Code's lead is marked, the hook's reason sent in its own block, unmarked",
+            result_with(results, HOOK_REASON) == [marked(hook_error), HOOK_REASON],
+        )
+        label = f"{hook_error}[sh {hook}]: "
+        check(
+            "hook exit 2: the hook error without stderr is marked",
+            result_with(results, "No stderr output")
+            == [marked(label + "No stderr output")],
+        )
+        check(
+            "hook exit 2: Claude Code's lead and label are marked, the hook's stderr sent in its own block, unmarked",
+            result_with(results, HOOK_STDERR) == [marked(label), HOOK_STDERR + "\n"],
+        )
+        check(
+            "hook ask: the request for confirmation without a reason is marked",
+            all_marked(
+                result_with(results, "asked for confirmation"),
+                "Hook PreToolUse:Bash asked for confirmation for this tool",
+            ),
+        )
+        check(
+            "hook ask: a reason the hook gives is sent alone, unmarked",
+            result_with(results, HOOK_ASK_REASON) == [HOOK_ASK_REASON],
+        )
+        for where in ("inside", "outside"):
+            blocks = result_with(results, f"needs approval. The path is {where}")
+            check(
+                f"approval: the command name stays unmarked, the rest of the approval request for a path {where} the working directories is marked",
+                len(blocks) == 2
+                and blocks[0] == "touch"
+                and all_marked(blocks[1:], " in '"),
+            )
+        blocks = result_with(results, "was blocked. For security")
+        check(
+            "path blocked: the command name stays unmarked, the rest is marked",
+            len(blocks) == 2
+            and blocks[0] == "head"
+            and all_marked(blocks[1:], " in '"),
+        )
+        check(
+            "deny rule: the agent's command is sent in its own block as written, unmarked, the rest marked",
+            result_with(results, DENIED_COMMAND)
+            == [
+                marked("Permission to use Bash with command "),
+                DENIED_COMMAND,
+                marked(" has been denied."),
+            ],
+        )
+        check(
+            "write permission: the request for permission to write is marked",
+            all_marked(
+                result_with(results, "permissions to write"),
+                "Claude requested permissions to write to ",
+            ),
+        )
+
+        def deny(request):
+            if "sdk-message" in json.dumps(request.get("input")):
+                return {"behavior": "deny", "message": SDK_MESSAGE}
+            return {"behavior": "deny"}
+
+        prompts = [f"please RUNTOOL[touch sdk-{w}] now" for w in ("plain", "message")]
+        args = ["--permission-prompt-tool", "stdio", "--permission-mode", "default"]
+        sdk = result_blocks(session("sdk-permission", prompts, args, permission=deny))
+        check(
+            "app permission: the invalid answer without a message is marked",
+            all_marked(
+                result_with(sdk, "canUseTool"),
+                "The canUseTool callback returned an invalid permission result.",
+            ),
+        )
+        check(
+            "app permission: a denial message from the app is sent alone, unmarked",
+            result_with(sdk, SDK_MESSAGE) == [SDK_MESSAGE],
+        )
+
+        prompts = ["please RUNTOOL[touch made-in-plan] now"]
+        plan = result_blocks(session("plan", prompts, ["--permission-mode", "plan"]))
+        check(
+            "plan mode: the auto mode refusal is marked",
+            all_marked(
+                result_with(plan, "Auto mode is unavailable"),
+                "Auto mode is unavailable: its safety check does not run for this session",
+            ),
+        )
+        check(
+            "engine texts: no tool result has a block of only whitespace",
+            all(b.strip() for blocks in results + sdk + plan for b in blocks),
         )
 
         blocks = user_blocks(
