@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 01:31:36 +0000
+Subject: [PATCH] fix: keep project group names when the server saves projects
+
+The server reads projects.json with a schema that drops keys it does not
+know, and every later write saves what was read. A project record that
+carries `groupName` therefore loses it on the next project change.
+Declare `groupName` on the persisted project record so the saved group
+name is read and written back unchanged.
+
+This patch is applied only when the app and desktop patches do not, so a
+server built from the Docker patches alone keeps the group names that the
+full series stores. The full series gets the same line from the project
+group storage patch.
+
+diff --git a/packages/server/src/server/workspace-registry.ts b/packages/server/src/server/workspace-registry.ts
+index 6c6a6ab00d..10f55078d5 100644
+--- a/packages/server/src/server/workspace-registry.ts
++++ b/packages/server/src/server/workspace-registry.ts
+@@ -45,6 +45,7 @@ const PersistedProjectRecordSchema = z.object({
+     .nullable()
+     .optional()
+     .transform((value) => value ?? null),
++  groupName: z.string().nullable().optional(),
+   createdAt: z.string(),
+   updatedAt: z.string(),
+   archivedAt: z.string().nullable(),

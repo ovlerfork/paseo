@@ -472,7 +472,7 @@ assert_equals 'value=true' "$(grep '^value=' "${metadata_output}")" 'full series
 for mode in dev prerelease; do
   annotation="$(run_clients docker "${mode}" false true)"
   assert_equals 'value=false' "$(grep '^value=' "${metadata_output}")" "Docker-only ${mode} build skips clients"
-  for part in '0014-feat-sidebar.patch does not apply' 'app, desktop and server patches' 'skipping clients'; do
+  for part in '0014-feat-sidebar.patch does not apply' 'app and desktop patches' 'skipping clients'; do
     if [[ "${annotation}" != *"${part}"* ]]; then
       printf 'Docker-only %s warning is missing: %s\n' "${mode}" "${part}" >&2
       exit 1
@@ -559,7 +559,7 @@ if report="$(FAILED_PATCH=0014-feat-sidebar.patch IMAGE_RESULT=success \
   printf 'Docker-only report must fail the run\n' >&2
   exit 1
 fi
-for part in '::error::0014-feat-sidebar.patch does not apply' 'app, desktop and server patches' 'clients were skipped'; do
+for part in '::error::0014-feat-sidebar.patch does not apply' 'app and desktop patches' 'clients were skipped'; do
   if [[ "${report}" != *"${part}"* ]]; then
     printf 'Docker-only report is missing: %s\n' "${part}" >&2
     exit 1

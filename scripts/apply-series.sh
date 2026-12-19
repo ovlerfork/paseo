@@ -6,7 +6,9 @@
 # The series is chosen from the upstream tree, then applied in order with git am --3way.
 # Docker patches change only docker/ and docs/docker.md. When any other patch does not
 # apply, the tree is reset to the upstream commit and only the Docker patches are applied,
-# so Docker images can still be built while the app and desktop patches need work.
+# followed by the patches in <series>/docker-only/ (server changes the daemon needs to keep
+# its saved data), so Docker images can still be built while the app and desktop patches
+# need work. The docker-only patches are never part of the full run.
 #
 # Writes series, scope (full or docker), applied and failed_patch to $GITHUB_OUTPUT when it
 # is set. Exits non-zero only when a Docker patch does not apply. When PATCH_ARTIFACTS_DIR is
@@ -100,6 +102,7 @@ if [[ ${#docker_patches[@]} -eq 0 ]]; then
   echo "::error::${patchset}/${series} has no Docker patches to fall back to."
   exit 1
 fi
+docker_patches+=("${patchset}/${series}"/docker-only/*.patch)
 if ! apply_patches "${docker_patches[@]}"; then
   echo "failed_patch=${FAILED}" >>"${output}"
   echo "::error::Docker patch ${FAILED} does not apply."
@@ -108,4 +111,4 @@ fi
 echo "failed_patch=${failed_app_patch}" >>"${output}"
 echo "scope=docker" >>"${output}"
 echo "applied=${APPLIED}" >>"${output}"
-echo "Applied ${APPLIED} Docker patch(es); ${failed_app_patch} and the other app and desktop patches were left out."
+echo "Applied ${APPLIED} Docker and docker-only patch(es); ${failed_app_patch} and the other app and desktop patches were left out."
