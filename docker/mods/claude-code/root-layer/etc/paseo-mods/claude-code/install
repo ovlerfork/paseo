@@ -18,24 +18,37 @@ fi
 echo "[mod:claude-code] installing ${package} with pnpm"
 paseo-mod-install node --allow-build=@anthropic-ai/claude-code "$package"
 
-# Mark the text Claude Code adds to the user turn on its own. The patched copy is written next to the
-# installed program and renamed over it, so the file hardlinked into the pnpm store is never written.
-# Any failure keeps the stock program: a failing hook would stop the container from starting.
-mark_automatic_text() {
-  local program
-  program="$(sed -n 's/^# cmd-shim-target=//p' "$(command -v claude)")"
-  rm -f "${program}.marked"
-  timeout 300 python3 /etc/paseo-mods/claude-code/patcher/patch.py "$program" "${program}.marked" &&
-    { timeout 60 "${program}.marked" --help >/dev/null 2>&1 ||
-      { echo "the patched copy does not run"; false; }; } &&
-    mv -f "${program}.marked" "$program" &&
-    return
-  rm -f "${program}.marked"
+# Mark the text Claude Code adds to the user turn on its own: the mod ships a Claude Code plugin, and the
+# program that starts Claude Code is replaced by a short wrapper script that adds the plugin to the plugin
+# directories (after any the person set) and runs the installed program, which is kept beside it as
+# "<name>.stock". Reinstalling with pnpm rewrites the program, so this runs after every install.
+# Any failure puts the stock program back: a failing hook would stop the container from starting.
+enable_marking_plugin() {
+  local shim stock wrapper plugin_dir="/etc/paseo-mods/claude-code/plugin"
+  shim="$(command -v claude)" || { echo "claude is not on PATH"; return 1; }
+  stock="${shim}.stock"
+  wrapper="${shim}.wrapper"
+  [[ -d "$plugin_dir" ]] || { echo "the plugin is missing at ${plugin_dir}"; return 1; }
+  rm -f "$stock" "$wrapper"
+  {
+    printf '%s\n' '#!/bin/sh'
+    printf '%s\n' "CLAUDE_CODE_PLUGIN_DIRS=\"\${CLAUDE_CODE_PLUGIN_DIRS:+\$CLAUDE_CODE_PLUGIN_DIRS:}${plugin_dir}\""
+    printf '%s\n' 'export CLAUDE_CODE_PLUGIN_DIRS'
+    printf '%s\n' 'exec "$(dirname "$0")/claude.stock" "$@"'
+  } > "$wrapper" || { rm -f "$wrapper"; echo "cannot write ${wrapper}"; return 1; }
+  chmod 755 "$wrapper" || { rm -f "$wrapper"; return 1; }
+  mv -f "$shim" "$stock" || { rm -f "$wrapper"; echo "cannot move ${shim}"; return 1; }
+  if mv -f "$wrapper" "$shim" && timeout 60 "$shim" --version >/dev/null 2>&1; then
+    return 0
+  fi
+  rm -f "$wrapper"
+  mv -f "$stock" "$shim"
+  echo "the wrapper does not run"
   return 1
 }
 
-if output="$(mark_automatic_text 2>&1)"; then
-  echo "[mod:claude-code] automatic text is marked (${output% -> *})"
+if output="$(enable_marking_plugin 2>&1)"; then
+  echo "[mod:claude-code] automatic text is marked by the plugin in /etc/paseo-mods/claude-code/plugin"
 else
   echo "[mod:claude-code] WARNING: automatic text is not marked; keeping the stock claude (${output##*$'\n'})" >&2
 fi
