@@ -29,54 +29,20 @@ jobs:
     outputs:
       trees: ${{ steps.resolve.outputs.trees }}
     steps:
-      # The trees the series is applied to: the main slot (upstream main, or the dispatched upstream_ref),
-      # the newest stable release and the newest prerelease (GitHub's prerelease flag, not a draft).
-      # A tree whose commit an earlier slot already covers is left out. `trees` is a matrix include list
-      # with slot, label, ref and sha, so other jobs can reuse it with fromJSON(needs.resolve.outputs.trees).
+      - name: Checkout patchset revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          sparse-checkout: scripts
+
+      # The trees the series is applied to; App Checks resolves them with the same script.
+      # `trees` is a matrix include list with slot, label, ref and sha.
       - name: Resolve main, newest stable and newest prerelease
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MAIN_REF: ${{ inputs.upstream_ref || 'main' }}
-        run: |
-          set -euo pipefail
-          releases="$(gh api --paginate 'repos/getpaseo/paseo/releases?per_page=100' | jq --slurp '[.[][] | select(.draft | not)]')"
-          stable="$(jq -r '[.[] | select(.prerelease | not)] | max_by(.published_at) | .tag_name // empty' <<<"${releases}")"
-          prerelease="$(jq -r '[.[] | select(.prerelease)] | max_by(.published_at) | .tag_name // empty' <<<"${releases}")"
-          if [[ -z "${stable}" ]]; then
-            echo "::error::No published upstream stable release was found."
-            exit 1
-          fi
-
-          trees='[]'
-          seen=' '
-          add_tree() {
-            local slot="$1" label="$2" ref="$3" sha
-            sha="$(gh api "repos/getpaseo/paseo/commits/${ref}" --jq .sha)"
-            if [[ "${seen}" == *" ${sha} "* ]]; then
-              echo "::notice::${label} (${ref}) is commit ${sha}, which is already covered; skipped."
-              return 0
-            fi
-            seen+="${sha} "
-            trees="$(jq -c --arg slot "${slot}" --arg label "${label}" --arg ref "${ref}" --arg sha "${sha}" \
-              '. + [{slot: $slot, label: $label, ref: $ref, sha: $sha}]' <<<"${trees}")"
-            printf '| %s | %s | %s | `%s` |\n' "${slot}" "${label}" "${ref}" "${sha}" >>"${GITHUB_STEP_SUMMARY}"
-          }
-
-          printf '### Upstream trees\n\n| slot | tree | ref | commit |\n|---|---|---|---|\n' >>"${GITHUB_STEP_SUMMARY}"
-          if [[ "${MAIN_REF}" == main ]]; then
-            add_tree main main "${MAIN_REF}"
-          else
-            add_tree main "ref ${MAIN_REF}" "${MAIN_REF}"
-          fi
-          add_tree stable "stable ${stable}" "${stable}"
-          if [[ -n "${prerelease}" ]]; then
-            add_tree prerelease "prerelease ${prerelease}" "${prerelease}"
-          else
-            echo "::notice::No published upstream prerelease was found."
-          fi
-          jq -r '.[] | "\(.slot): \(.label) -> \(.sha)"' <<<"${trees}"
-          echo "trees={\"include\":${trees}}" >>"${GITHUB_OUTPUT}"
+        run: bash scripts/resolve-upstream-trees.sh
 
   apply:
     name: Apply series to ${{ matrix.label }}
@@ -165,6 +131,7 @@ jobs:
           bash tests/apply-series.test.sh
           bash tests/docker-only-patch.test.sh
           bash tests/publish-mods-policy.test.sh
+          bash tests/app-checks.test.sh
 
       - name: Dispatch development image publish
         # Docker images do not wait for the app and desktop patches: a Docker-only series still publishes.

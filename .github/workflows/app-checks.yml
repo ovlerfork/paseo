@@ -1,0 +1,152 @@
+name: App Checks
+
+# Runs the app's typecheck and unit tests on each upstream tree Patch Check checks, with the patch
+# series applied and without it, and fails only on failures the patches cause. It is a separate
+# workflow so the development build that follows a successful Patch Check neither waits for it nor
+# is blocked by it.
+on:
+  push:
+    branches: [patchset]
+  pull_request:
+    branches: [patchset, main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream ref to check in place of main"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve upstream trees
+    runs-on: ubuntu-latest
+    outputs:
+      trees: ${{ steps.resolve.outputs.trees }}
+    steps:
+      - name: Checkout patchset revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          sparse-checkout: scripts
+
+      - name: Resolve main, newest stable and newest prerelease
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_REF: ${{ inputs.upstream_ref || 'main' }}
+        run: bash scripts/resolve-upstream-trees.sh
+
+  app:
+    name: App checks on ${{ matrix.tree.label }}, ${{ matrix.variant }}
+    needs: resolve
+    # Upstream's app tests run here too: Playwright's installers do not support ubuntu-latest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: ${{ fromJSON(needs.resolve.outputs.trees).include }}
+        variant: [patched, unpatched]
+    steps:
+      - name: Checkout patchset revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: patchset
+
+      - name: Checkout upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: getpaseo/paseo
+          ref: ${{ matrix.tree.sha }}
+          path: source
+          fetch-depth: 0
+
+      # Both variants apply the series, so a tree is checked only when the full series applies to
+      # it; the unpatched variant then goes back to the upstream commit.
+      - name: Apply patches
+        id: apply
+        working-directory: source
+        env:
+          UPSTREAM_SHA: ${{ matrix.tree.sha }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! bash ../patchset/scripts/apply-series.sh ../patchset; then
+            echo "scope=none" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "${VARIANT}" == unpatched ]]; then
+            git reset --hard --quiet "${UPSTREAM_SHA}"
+            git clean -fdxq
+          fi
+          echo "Checking ${VARIANT} tree at $(git rev-parse HEAD)"
+
+      - name: Skip a tree the full series does not apply to
+        if: steps.apply.outputs.scope != 'full'
+        env:
+          FAILED_PATCH: ${{ steps.apply.outputs.failed_patch }}
+          SCOPE: ${{ steps.apply.outputs.scope }}
+          TREE: ${{ matrix.tree.label }}
+          RESULTS: ${{ runner.temp }}/app-checks
+        run: |
+          set -euo pipefail
+          mkdir -p "${RESULTS}"
+          if [[ "${SCOPE}" == docker ]]; then
+            reason="${FAILED_PATCH} does not apply, only the Docker patches do"
+          else
+            reason="${FAILED_PATCH:-a Docker patch} does not apply"
+          fi
+          echo "${reason}" >"${RESULTS}/skipped"
+          echo "::notice::App checks skipped on ${TREE}: ${reason} (see Patch Check)."
+
+      - name: Set up Node
+        if: steps.apply.outputs.scope == 'full'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+
+      - name: Run app checks
+        if: steps.apply.outputs.scope == 'full'
+        working-directory: source
+        env:
+          RESULTS: ${{ runner.temp }}/app-checks
+        run: bash ../patchset/scripts/run-app-checks.sh "${RESULTS}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-checks-${{ matrix.tree.slot }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/app-checks/
+
+  summary:
+    name: Compare patched and unpatched results
+    needs: [resolve, app]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patchset revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          sparse-checkout: scripts
+
+      - name: Download results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: app-checks-*
+          path: results
+
+      - name: Report failures caused by the patches
+        env:
+          TREES: ${{ needs.resolve.outputs.trees }}
+        run: bash scripts/summarize-app-checks.sh results "${TREES}"
