@@ -17,6 +17,13 @@ on:
         required: false
         default: "main"
 
+# A newer run replaces an older one for the same target: pushes to patchset share a group (with a
+# dispatch on the default ref), a pull request has its own, and a dispatch for another upstream ref
+# keeps its own run. The summary job does not run for a cancelled run, so the run is not red.
+concurrency:
+  group: app-checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.ref, inputs.upstream_ref || 'main') }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
