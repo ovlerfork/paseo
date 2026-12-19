@@ -10,6 +10,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SearchField } from "@/components/ui/search-field";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
 
 const ThemedCheck = withUnistyles(Check);
 const accentForegroundCheckColor = (theme: Theme) => ({ color: theme.colors.accentForeground });
@@ -21,7 +22,13 @@ export interface ProjectGroupProject {
   iconWorkingDir: string;
   /** The group every host placement shares, or null when they differ or none is set. */
   groupName?: string | null;
-  hosts: readonly { serverId: string; projectId: string; groupName?: string | null }[];
+  hosts: readonly {
+    serverId: string;
+    projectId: string;
+    /** Same-host projects merged into this placement; a group write reaches all of them. */
+    extraProjectIds?: readonly string[];
+    groupName?: string | null;
+  }[];
 }
 
 export interface ProjectGroupsSheetProps {
@@ -37,6 +44,22 @@ interface GroupWrite {
   projectId: string;
   projectName: string;
   groupName: string | null;
+}
+
+/** One write per project behind each host placement: the primary and every merged project. */
+function groupWritesFor(
+  project: ProjectGroupProject,
+  hosts: ProjectGroupProject["hosts"],
+  groupName: string | null,
+): GroupWrite[] {
+  return hosts.flatMap((host) =>
+    allProjectIdsOfPlacement(host).map((projectId) => ({
+      serverId: host.serverId,
+      projectId,
+      projectName: project.projectName,
+      groupName,
+    })),
+  );
 }
 
 interface PendingGroupOperation {
@@ -208,24 +231,12 @@ export function ProjectGroupsSheet({
       return;
     }
     const targets: GroupWrite[] = selectedProjects.flatMap((project) =>
-      project.hosts.map((host) => ({
-        serverId: host.serverId,
-        projectId: host.projectId,
-        projectName: project.projectName,
-        groupName: trimmedName,
-      })),
+      groupWritesFor(project, project.hosts, trimmedName),
     );
     for (const project of existingMembers) {
       if (members.has(project.viewKey)) continue;
-      for (const host of project.hosts) {
-        if (host.groupName !== initialGroupName) continue;
-        targets.push({
-          serverId: host.serverId,
-          projectId: host.projectId,
-          projectName: project.projectName,
-          groupName: null,
-        });
-      }
+      const groupHosts = project.hosts.filter((host) => host.groupName === initialGroupName);
+      targets.push(...groupWritesFor(project, groupHosts, null));
     }
     await runOperation({ action: "save", targets });
   }, [
@@ -254,14 +265,11 @@ export function ProjectGroupsSheet({
     });
     if (!confirmed) return;
     const targets: GroupWrite[] = existingMembers.flatMap((project) =>
-      project.hosts
-        .filter((host) => host.groupName === initialGroupName)
-        .map((host) => ({
-          serverId: host.serverId,
-          projectId: host.projectId,
-          projectName: project.projectName,
-          groupName: null,
-        })),
+      groupWritesFor(
+        project,
+        project.hosts.filter((host) => host.groupName === initialGroupName),
+        null,
+      ),
     );
     await runOperation({ action: "delete", targets });
   }, [existingMembers, initialGroupName, pending, runOperation, saving]);
