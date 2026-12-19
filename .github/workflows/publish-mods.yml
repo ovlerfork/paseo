@@ -9,6 +9,12 @@ on:
         description: Publish mod images to GHCR
         type: boolean
         default: true
+      mods:
+        description: >-
+          Mods to build, separated by commas or spaces (for example claude-code). Named mods are built even when
+          their image already exists and all others are skipped. Empty builds only mods that are not published yet.
+        type: string
+        default: ""
 
 concurrency:
   group: publish-docker-mods
@@ -122,10 +128,12 @@ jobs:
           AGENT: ${{ matrix.agent }}
           CHECKED_VERSION: ${{ needs.check-claude-code-arm64.outputs.version }}
           EVENT_NAME: ${{ github.event_name }}
+          MODS: ${{ inputs.mods }}
           IMAGE_BASE: ghcr.io/${{ steps.owner.outputs.value }}/mods
           NPM_PACKAGE: ${{ matrix.npm_package }}
         run: |
           set -euo pipefail
+          source .github/workflows/mod-publish-policy.sh
           mod_package="${NPM_PACKAGE:-${AGENT}}"
           if [[ "${AGENT}" == "agy" ]]; then
             manifest_base="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
@@ -164,10 +172,11 @@ jobs:
             skip_ref="${package_ref}-src-$(git rev-parse --short=12 HEAD:docker/mods/claude-code)"
           fi
 
-          should_build=true
-          if [[ "${EVENT_NAME}" == "schedule" ]] && docker buildx imagetools inspect "${skip_ref}" >/dev/null 2>&1; then
-            should_build=false
+          skip_exists=false
+          if docker buildx imagetools inspect "${skip_ref}" >/dev/null 2>&1; then
+            skip_exists=true
           fi
+          should_build="$(mod_publish_should_build "${EVENT_NAME}" "${AGENT}" "${MODS:-}" "${skip_exists}")"
 
           tags="${IMAGE_BASE}:${AGENT}"
           tags="${tags}"$'\n'"${package_ref}"
@@ -189,7 +198,11 @@ jobs:
           if [[ "${should_build}" == "true" ]]; then
             echo "Will publish ${AGENT} for ${mod_package}@${package_version}."
           else
-            echo "Skipping ${AGENT}; ${skip_ref} already exists."
+            if [[ "${skip_exists}" == "true" ]]; then
+              echo "Skipping ${AGENT}; ${skip_ref} already exists."
+            else
+              echo "Skipping ${AGENT}; not named in mods."
+            fi
           fi
 
       - name: Check the marking plugin on Claude Code

@@ -85,7 +85,7 @@ jobs:
         working-directory: patchset
         run: |
           set -euo pipefail
-          bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh tests/*.sh
+          bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh .github/workflows/mod-publish-policy.sh tests/*.sh
 
       - name: Run publish policy tests
         if: steps.apply.outputs.scope != 'none'
@@ -97,6 +97,7 @@ jobs:
           bash tests/check-no-upstream-refs.test.sh
           bash tests/apply-series.test.sh
           bash tests/docker-only-patch.test.sh
+          bash tests/publish-mods-policy.test.sh
 
       - name: Dispatch development image publish
         # Docker images do not wait for the app and desktop patches: a Docker-only series still publishes.
