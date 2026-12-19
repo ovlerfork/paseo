@@ -1105,11 +1105,11 @@ index 0000000000..80fe934048
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 new file mode 100644
-index 0000000000..daa34cbc8c
+index 0000000000..a0e7aae51f
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
-@@ -0,0 +1,194 @@
-+import { useCallback, useMemo } from "react";
+@@ -0,0 +1,203 @@
++import { useCallback, useMemo, useSyncExternalStore } from "react";
 +import { Text, View, type GestureResponderEvent } from "react-native";
 +import { StyleSheet, withUnistyles } from "react-native-unistyles";
 +import { create } from "zustand";
@@ -1123,7 +1123,7 @@ index 0000000000..daa34cbc8c
 +import { useHostFeatureMap } from "@/runtime/host-features";
 +import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 +import type { Theme } from "@/styles/theme";
-+import { useSidebarDisplayModel } from "./model-provider";
++import { useSidebarDisplayModel, useSidebarModelStores } from "./model-provider";
 +import { usePlacementGroupNames } from "./project-group-names";
 +import { placementKey, projectGroupNameForHosts, type ProjectGroupHeader } from "./project-groups";
 +
@@ -1156,11 +1156,20 @@ index 0000000000..daa34cbc8c
 +  return useHostFeatureMap(serverIds, "projectGroups");
 +}
 +
++const subscribeNever = () => () => {};
++
 +/** The group editor, opened from the Workspaces header or a group folder header. */
 +export function ProjectGroupsEditor() {
 +  const editingGroupName = useProjectGroupsEditorStore((state) => state.editingGroupName);
 +  const close = useProjectGroupsEditorStore((state) => state.close);
-+  const { allProjects } = useSidebarDisplayModel();
++  const { displayStore } = useSidebarModelStores();
++  const getAllProjects = useCallback(() => displayStore.getSnapshot().allProjects, [displayStore]);
++  // Follows the project list only while open, so a closed editor does not re-render the list.
++  const allProjects = useSyncExternalStore(
++    editingGroupName === undefined ? subscribeNever : displayStore.subscribe,
++    getAllProjects,
++    getAllProjects,
++  );
 +  const groupNameByPlacement = usePlacementGroupNames(allProjects);
 +  const capableHosts = useGroupCapableHosts(allProjects);
 +  const editorProjects = useMemo(

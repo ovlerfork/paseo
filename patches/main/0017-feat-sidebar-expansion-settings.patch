@@ -5,6 +5,30 @@ Subject: [PATCH] Configure sidebar expansion around task activity
 
 Collapse idle sidebar sections and expand running task branches by default. Keep a manual fold until the branch's activity changes, and keep the branch being viewed open until navigation moves elsewhere, including while the sidebar is hidden. Expansion settings persist and are edited from the Workspaces header context menu.
 
+diff --git a/packages/app/src/components/sidebar/phone/index.browser.test.tsx b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
+index 33d3096986..740e8064b0 100644
+--- a/packages/app/src/components/sidebar/phone/index.browser.test.tsx
++++ b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
+@@ -40,6 +40,8 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
+ import { usePanelStore } from "@/stores/panel-store";
+ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
+ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+ import { seedSessionWorkspaces } from "@/test/seed-session";
+ import { useUsageSummaryLines } from "@/usage/summary-lines";
+@@ -92,6 +94,10 @@ beforeEach(() => {
+   vi.stubGlobal("React", React);
+   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+   pointerControl = createControllablePointerSource();
++  // Folds that follow task activity are a structural change; these tests hold the folds still.
++  useSidebarExpansionStore
++    .getState()
++    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
+ });
+ 
+ const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
 new file mode 100644
 index 0000000000..b31e55a860
@@ -185,6 +209,30 @@ index 0000000000..dc5a2903d0
 +    </ContextMenuItem>
 +  );
 +}
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
+index 830e0a304e..c579003f68 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
+@@ -19,6 +19,8 @@ import { CompactViewportContext } from "@/shell-layout/viewport-context";
+ import { ViewportProvider } from "@/shell-layout/viewport-provider";
+ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
+ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+ import { seedRuntimeWorkspaces } from "@/test/seed-session";
+@@ -36,6 +38,10 @@ beforeAll(async () => {
+ beforeEach(() => {
+   vi.stubGlobal("React", React);
+   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++  // Folds that follow task activity are a structural change; these tests hold the folds still.
++  useSidebarExpansionStore
++    .getState()
++    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
+ });
+ 
+ const SERVER_ID = "srv-mobile-cleanup";
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
 index 266de578e2..785b4552ff 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
@@ -618,6 +666,59 @@ index bb5527ba6e..911f7c4b5e 100644
  }
  
  function GroupLevelHeader({
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
+index 06303cd3a0..b6af01d954 100644
+--- a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
++++ b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
+@@ -84,6 +84,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
+ import type { MobilePanelSelection } from "@/stores/panel-store";
+ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
+ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+ import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+ import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
+@@ -100,6 +102,10 @@ beforeAll(async () => {
+ beforeEach(() => {
+   vi.stubGlobal("React", React);
+   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++  // Folds that follow task activity are a structural change; these tests hold the folds still.
++  useSidebarExpansionStore
++    .getState()
++    .setSettings({ ...DEFAULT_SIDEBAR_EXPANSION_SETTINGS, idle: "expanded" });
+ });
+ 
+ const SERVER_A = "srv-switch-a";
+@@ -1178,13 +1184,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+       testRouter.setRoute(input.initialRoute ?? "/");
+     });
+     seedHosts(input.hosts, { groupMode: input.groupMode });
+-    if (input.collapsedProjectKeys) {
+-      act(() => {
+-        useSidebarCollapsedSectionsStore.setState({
+-          collapsedProjectKeys: input.collapsedProjectKeys,
+-        });
+-      });
+-    }
+ 
+     let setActive!: (active: boolean) => void;
+     let visualRenders = 0;
+@@ -1247,6 +1246,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+     await expect
+       .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
+       .not.toBeNull();
++    // Folds set before the sidebar shows are decided again by task activity; fold them once shown.
++    if (input.collapsedProjectKeys) {
++      act(() => {
++        useSidebarCollapsedSectionsStore.setState({
++          collapsedProjectKeys: input.collapsedProjectKeys,
++        });
++      });
++    }
+ 
+     return {
+       container,
 diff --git a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx b/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
 index ada4ba4cb7..2983b54256 100644
 --- a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
