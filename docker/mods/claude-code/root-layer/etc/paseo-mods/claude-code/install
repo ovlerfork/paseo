@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if command -v claude >/dev/null 2>&1; then
-  echo "[mod:claude-code] claude already on PATH; skipping install."
-  exit 0
-fi
-
 package="@anthropic-ai/claude-code"
+version=""
 version_file="/etc/paseo-mods/claude-code/package-version"
 if [[ -r "$version_file" ]]; then
   version="$(tr -d '[:space:]' < "$version_file")"
@@ -15,8 +11,44 @@ if [[ -r "$version_file" ]]; then
   fi
 fi
 
-echo "[mod:claude-code] installing ${package} with pnpm"
-paseo-mod-install node --allow-build=@anthropic-ai/claude-code "$package"
+# The version of Claude Code that this mod installed with pnpm, read from the package the pnpm shim runs (the
+# shim itself, or the stock program beside the marking wrapper). Fails for any other claude.
+mod_installed_version() {
+  local shim="$1" target
+  for shim in "$shim" "${shim}.stock"; do
+    target="$(sed -n 's/^# cmd-shim-target=//p' "$shim" 2>/dev/null | head -n 1)"
+    case "$target" in
+      "${PNPM_HOME:-/usr/local/share/pnpm}"/global/*/node_modules/@anthropic-ai/claude-code/*)
+        node -p 'require(process.argv[1]).version' \
+          "${target%%/node_modules/@anthropic-ai/claude-code/*}/node_modules/@anthropic-ai/claude-code/package.json"
+        return
+        ;;
+    esac
+  done
+  return 1
+}
+
+# A container that already has Claude Code: move this mod's own install to the mod's version, which is the one
+# the marking check passed on, and leave any other claude alone. A failed upgrade keeps the installed program and
+# lets the container start.
+if existing="$(command -v claude)"; then
+  if ! installed="$(mod_installed_version "$existing")"; then
+    echo "[mod:claude-code] ${existing} was not installed by this mod; leaving it as it is."
+    exit 0
+  fi
+  if [[ "$installed" == "$version" ]]; then
+    echo "[mod:claude-code] Claude Code ${installed} is already the mod's version; leaving it as it is."
+    exit 0
+  fi
+  echo "[mod:claude-code] moving Claude Code ${installed} to ${package} with pnpm"
+  if ! paseo-mod-install node --allow-build=@anthropic-ai/claude-code "$package"; then
+    echo "[mod:claude-code] WARNING: installing ${package} failed; keeping Claude Code ${installed}." >&2
+    exit 0
+  fi
+else
+  echo "[mod:claude-code] installing ${package} with pnpm"
+  paseo-mod-install node --allow-build=@anthropic-ai/claude-code "$package"
+fi
 
 # Mark the text Claude Code adds to the user turn on its own: the mod ships a Claude Code plugin, and the
 # program that starts Claude Code is replaced by a short wrapper script that adds the plugin to the plugin
