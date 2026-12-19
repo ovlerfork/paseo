@@ -10,51 +10,14 @@ now counts the workspaces of the projects inside it. Right-clicking or
 long-pressing the New project group button opens the sidebar expansion
 settings; a plain click still creates a group.
 ---
- .../sidebar/sidebar-expansion-menu.test.tsx   | 16 ++++++-
  .../sidebar/sidebar-expansion-menu.tsx        |  4 +-
+ .../internal/project-groups-view.test.tsx     | 43 +++++++++++++++++
  .../internal/project-groups-view.tsx          | 48 ++++++++++++-------
  .../internal/sidebar-expansion-sync.test.tsx  | 41 ++++++++++++++++
  .../internal/sidebar-expansion-sync.tsx       | 18 ++++---
- 5 files changed, 101 insertions(+), 26 deletions(-)
+ 5 files changed, 129 insertions(+), 25 deletions(-)
+ create mode 100644 packages/app/src/components/sidebar/workspaces/internal/project-groups-view.test.tsx
 
-diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
-index b31e55a860..8f10d6a8f2 100644
---- a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
-+++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
-@@ -3,6 +3,7 @@ import React from "react";
- import { cleanup, fireEvent, render, screen } from "@testing-library/react";
- import { afterEach, beforeEach, expect, it, vi } from "vitest";
- import { Pressable, Text } from "react-native";
-+import { NewProjectGroupButton } from "@/components/sidebar/workspaces/internal/project-groups-view";
- import { SidebarExpansionMenu } from "./sidebar-expansion-menu";
- import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
- import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
-@@ -14,7 +15,8 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
-     removeItem: vi.fn(),
-   },
- }));
--vi.mock("react-i18next", () => ({
-+vi.mock("react-i18next", async (importOriginal) => ({
-+  ...(await importOriginal<typeof import("react-i18next")>()),
-   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
- }));
- vi.mock("@/actions", () => ({
-@@ -54,3 +56,15 @@ it("opens expansion settings with right click, applies choices without closing,
-   );
-   expect(onToggle).toHaveBeenCalledTimes(1);
- });
-+
-+it("opens the expansion settings from the New project group button without creating a group", () => {
-+  const onCreate = vi.fn();
-+  render(<NewProjectGroupButton onPress={onCreate} />);
-+  const button = screen.getByTestId("sidebar-create-project-group");
-+  fireEvent.click(button);
-+  expect(onCreate).toHaveBeenCalledTimes(1);
-+  fireEvent.contextMenu(button, { clientX: 100, clientY: 100 });
-+  fireEvent.click(screen.getByTestId("sidebar-expansion-idle-expanded"));
-+  expect(useSidebarExpansionStore.getState().settings.idle).toBe("expanded");
-+  expect(onCreate).toHaveBeenCalledTimes(1);
-+});
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
 index dc5a2903d0..3559140fa0 100644
 --- a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
@@ -82,6 +45,55 @@ index dc5a2903d0..3559140fa0 100644
    const { i18n } = useTranslation();
    return i18n.language === "zh-CN" ? STRINGS["zh-CN"] : STRINGS.en;
  }
+diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.test.tsx
+new file mode 100644
+index 0000000000..ade91a36bb
+--- /dev/null
++++ b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.test.tsx
+@@ -0,0 +1,43 @@
++/** @vitest-environment jsdom */
++import React from "react";
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
++import { NewProjectGroupButton } from "./project-groups-view";
++
++vi.mock("@react-native-async-storage/async-storage", () => ({
++  default: {
++    getItem: vi.fn().mockResolvedValue(null),
++    setItem: vi.fn().mockResolvedValue(undefined),
++    removeItem: vi.fn(),
++  },
++}));
++vi.mock("react-i18next", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("react-i18next")>()),
++  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
++}));
++vi.mock("@/actions", () => ({
++  useActionScope: () => null,
++  ActionScope: ({ children }: { children: React.ReactNode }) => children,
++}));
++
++beforeEach(() => {
++  vi.stubGlobal("React", React);
++  useSidebarExpansionStore
++    .getState()
++    .synchronize([{ kind: "project", key: "project", activity: 0 }]);
++  useSidebarExpansionStore.getState().resetSettings();
++});
++afterEach(cleanup);
++
++it("opens the expansion settings from the New project group button without creating a group", () => {
++  const onCreate = vi.fn();
++  render(<NewProjectGroupButton onPress={onCreate} />);
++  const button = screen.getByTestId("sidebar-create-project-group");
++  fireEvent.click(button);
++  expect(onCreate).toHaveBeenCalledTimes(1);
++  fireEvent.contextMenu(button, { clientX: 100, clientY: 100 });
++  fireEvent.click(screen.getByTestId("sidebar-expansion-idle-expanded"));
++  expect(useSidebarExpansionStore.getState().settings.idle).toBe("expanded");
++  expect(onCreate).toHaveBeenCalledTimes(1);
++});
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx b/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx
 index 73749ff969..dc630ced7f 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/project-groups-view.tsx

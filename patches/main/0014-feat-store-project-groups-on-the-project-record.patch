@@ -16,6 +16,26 @@ already carry groups load and save without losing them.
 - app: carry `projectGroupName` through the session store and the
   replica cache
 
+diff --git a/packages/app/src/hooks/use-open-project.test.ts b/packages/app/src/hooks/use-open-project.test.ts
+index d01602354d..aab2665891 100644
+--- a/packages/app/src/hooks/use-open-project.test.ts
++++ b/packages/app/src/hooks/use-open-project.test.ts
+@@ -97,6 +97,7 @@ describe("openProjectDirectly", () => {
+           projectDisplayName: "project",
+           projectCustomName: null,
+           projectCustomIconRevision: null,
++          projectGroupName: null,
+           projectKind: "git",
+           projectRootPath: PROJECT_PATH,
+         },
+@@ -195,6 +196,7 @@ describe("cloneGithubProjectDirectly", () => {
+           projectCustomName: null,
+           projectKey: null,
+           projectCustomIconRevision: null,
++          projectGroupName: null,
+         },
+       },
+     ]);
 diff --git a/packages/app/src/runtime/directory-sync/workspace-replica.ts b/packages/app/src/runtime/directory-sync/workspace-replica.ts
 index 0d245b6249..190e47c622 100644
 --- a/packages/app/src/runtime/directory-sync/workspace-replica.ts
