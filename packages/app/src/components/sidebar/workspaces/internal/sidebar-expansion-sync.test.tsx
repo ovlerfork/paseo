@@ -215,3 +215,44 @@ it("folds an unviewed project by its workspaces' activity and keeps a manual fol
   seedOther("done");
   expect(store.getState().collapsedProjectKeys.has(other())).toBe(true);
 });
+
+it("folds a project group folder by the activity of the projects inside it and keeps a manual fold until it changes", () => {
+  const groupKey = "project-group:Clients";
+  const seedGroup = (status: WorkspaceDescriptor["status"]) =>
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["selected", makeWorkspace("selected", "done")],
+          ["other", makeWorkspace("other", status, { projectId: "prj-2" })],
+        ]),
+        [
+          {
+            projectId: "prj-2",
+            projectKey: "prj-2",
+            projectDisplayName: "Project 2",
+            projectCustomName: null,
+            projectRootPath: "/repo/prj-2",
+            projectKind: "git",
+            projectGroupName: "Clients",
+          },
+        ],
+      );
+    });
+  render(sidebar(true));
+  seedGroup("done");
+  expect(store.getState().collapsedWorkspaceGroupKeys.has(groupKey)).toBe(true);
+
+  seedGroup("running");
+  expect(store.getState().collapsedWorkspaceGroupKeys.has(groupKey)).toBe(false);
+
+  act(() => {
+    store.getState().toggleWorkspaceGroupCollapsed(groupKey);
+  });
+  seedGroup("running");
+  expect(store.getState().collapsedWorkspaceGroupKeys.has(groupKey)).toBe(true);
+
+  seedGroup("done");
+  seedGroup("running");
+  expect(store.getState().collapsedWorkspaceGroupKeys.has(groupKey)).toBe(false);
+});
