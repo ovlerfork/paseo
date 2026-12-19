@@ -144,6 +144,57 @@ expect_eq "d2: exit status" "${status}" 1
 expect_eq "d2: failed_patch" "$(out failed_patch)" 0001-app.patch
 expect_eq "d2: scope unset" "$(out scope)" ""
 
+# --- (g) the app patch fails but has an alt/ variant that applies: full scope
+ps="${ws}/ps-g"
+mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+mkpatch "${ps}/patches/cur/alt" 0002-app server.txt server-alt
+new_target g app.txt
+base_count="$(git -C "${target}" rev-list --count HEAD)"
+run_series "${ps}"
+expect_eq "g: exit status" "${status}" 0
+expect_eq "g: scope" "$(out scope)" full
+expect_eq "g: applied" "$(out applied)" 2
+expect_eq "g: failed_patch" "$(out failed_patch)" ""
+expect_eq "g: alt change present" "$(cat "${target}/server.txt")" server-alt
+expect_eq "g: main patch not applied" "$(cat "${target}/app.txt")" diverged
+expect_eq "g: Docker change present" "$(cat "${target}/docker/Dockerfile")" docker-new
+grep -q 'Applied the alt/ variant of 0002-app.patch' "${ws}/log" || fail "g: log does not say the alt variant was applied"
+[[ -z "$(git -C "${target}" status --porcelain)" ]] || fail "g: tree not clean"
+[[ ! -d "${target}/.git/rebase-apply" ]] || fail "g: git am left a session behind"
+expect_eq "g: commits on top of base" "$(git -C "${target}" rev-list --count HEAD)" $((base_count + 2))
+
+# --- (g2) the app patch applies: the alt/ variant is not used
+new_target g2
+run_series "${ps}"
+expect_eq "g2: exit status" "${status}" 0
+expect_eq "g2: scope" "$(out scope)" full
+expect_eq "g2: applied" "$(out applied)" 2
+expect_eq "g2: main patch applied" "$(cat "${target}/app.txt")" app-new
+expect_eq "g2: alt change absent" "$(cat "${target}/server.txt")" original
+! grep -q 'alt/' "${ws}/log" || fail "g2: log mentions alt/"
+
+# --- (g3) the app patch and its alt/ variant both fail: Docker patches only
+new_target g3 app.txt server.txt
+run_series "${ps}"
+expect_eq "g3: exit status" "${status}" 0
+expect_eq "g3: scope" "$(out scope)" docker
+expect_eq "g3: failed_patch" "$(out failed_patch)" 0002-app.patch
+expect_eq "g3: applied" "$(out applied)" 1
+expect_eq "g3: Docker change present" "$(cat "${target}/docker/Dockerfile")" docker-new
+expect_eq "g3: server file untouched" "$(cat "${target}/server.txt")" diverged
+expect_eq "g3: app file untouched" "$(cat "${target}/app.txt")" diverged
+[[ -z "$(git -C "${target}" status --porcelain)" ]] || fail "g3: tree not clean"
+[[ ! -d "${target}/.git/rebase-apply" ]] || fail "g3: git am left a session behind"
+
+# --- (g4) a Docker patch fails while an alt/ variant exists for another patch: exit 1 as before
+new_target g4 docker/Dockerfile
+run_series "${ps}"
+expect_eq "g4: exit status" "${status}" 1
+expect_eq "g4: failed_patch" "$(out failed_patch)" 0001-docker.patch
+expect_eq "g4: scope unset" "$(out scope)" ""
+grep -q '::error::Docker patch 0001-docker.patch does not apply' "${ws}/log" || fail "g4: error annotation missing"
+
 # --- (e) series selection from the upstream tree
 sidebar=packages/app/src/components/sidebar
 # expect_series <name> <series> [-r|-o|<file> ...]: tree = base (v0.20.x layout: resolver present, no sidebar header file or workspaces dir), with -r removing the

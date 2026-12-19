@@ -20,7 +20,7 @@ if [ ! -d "${PATCH_DIR}" ]; then
 fi
 
 shopt -s nullglob
-PATCHES=("${PATCH_DIR}"/*.patch "${PATCH_DIR}"/docker-only/*.patch)
+PATCHES=("${PATCH_DIR}"/*.patch "${PATCH_DIR}"/docker-only/*.patch "${PATCH_DIR}"/alt/*.patch)
 TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEMP_DIR}"' EXIT
 
