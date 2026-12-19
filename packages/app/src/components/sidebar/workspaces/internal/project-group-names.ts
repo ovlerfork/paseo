@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
 import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { placementGroupName } from "@/projects/same-host-projects";
 import { useSessionStore } from "@/stores/session-store";
 import { placementKey, projectGroupNameForHosts } from "./project-groups";
 
@@ -11,9 +12,11 @@ export function usePlacementGroupNames(
   const placements = useMemo(() => projects.flatMap((project) => project.hosts), [projects]);
   const names = useSessionStore(
     useShallow((state) =>
-      placements.map(
-        (host) =>
-          state.sessions[host.serverId]?.projects.get(host.projectId)?.projectGroupName ?? null,
+      placements.map((host) =>
+        placementGroupName(
+          host,
+          (projectId) => state.sessions[host.serverId]?.projects.get(projectId)?.projectGroupName,
+        ),
       ),
     ),
   );
