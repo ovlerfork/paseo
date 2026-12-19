@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PATCH_DIR="${PATCH_DIR:-${SCRIPT_DIR}/../patches/cur}"
+PATCH_DIR="${PATCH_DIR:-${SCRIPT_DIR}/../patches/main}"
 
 if [ ! -d "$PATCH_DIR" ]; then
   echo "No patch directory found at $PATCH_DIR"

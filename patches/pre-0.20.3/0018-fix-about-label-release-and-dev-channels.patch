@@ -1,1 +1,24 @@
-../cur/0018-fix-about-label-release-and-dev-channels.patch
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Tue, 6 Oct 2026 09:03:39 +0000
+Subject: [PATCH] Label About update channels Release and Dev
+
+
+diff --git a/packages/app/src/screens/settings-screen.tsx b/packages/app/src/screens/settings-screen.tsx
+index ee372f280b..09a30616c3 100644
+--- a/packages/app/src/screens/settings-screen.tsx
++++ b/packages/app/src/screens/settings-screen.tsx
+@@ -725,10 +725,10 @@ function DesktopAppUpdateRow() {
+   );
+   const releaseChannelOptions = useMemo(
+     () => [
+-      { value: "stable" as const, label: t("settings.about.releaseChannel.stable") },
+-      { value: "beta" as const, label: t("settings.about.releaseChannel.beta") },
++      { value: "stable" as const, label: "Release" },
++      { value: "beta" as const, label: "Dev" },
+     ],
+-    [t],
++    [],
+   );
+ 
+   const handleUpdateModeChange = useCallback(

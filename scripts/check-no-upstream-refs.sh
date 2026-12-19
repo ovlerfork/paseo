@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="${SCRIPT_DIR}/.."
-PATCH_DIR="${PATCH_DIR:-${REPO_ROOT}/patches/cur}"
+PATCH_DIR="${PATCH_DIR:-${REPO_ROOT}/patches/main}"
 
 FORBIDDEN_PATTERNS=(
   '#[0-9]+'

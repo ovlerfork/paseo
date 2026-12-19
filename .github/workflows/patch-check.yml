@@ -109,7 +109,6 @@ jobs:
         working-directory: patchset
         run: |
           set -euo pipefail
-          PATCH_DIR=patches/cur bash scripts/check-no-upstream-refs.sh
           PATCH_DIR=patches/main bash scripts/check-no-upstream-refs.sh
           PATCH_DIR=patches/pre-0.20.3 bash scripts/check-no-upstream-refs.sh
 

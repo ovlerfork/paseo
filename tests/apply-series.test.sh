@@ -70,9 +70,9 @@ has_file() { [[ -e "${target}/$1" ]]; }
 
 # --- (a) every patch applies: full scope
 ps="${ws}/ps-a"
-mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
-mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
-mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
+mkpatch "${ps}/patches/main" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0002-app app.txt app-new
+mkpatch "${ps}/patches/main/docker-only" 0001-server server.txt server-new
 new_target a
 run_series "${ps}"
 expect_eq "a: exit status" "${status}" 0
@@ -84,10 +84,10 @@ expect_eq "a: docker-only patch not applied in the full run" "$(cat "${target}/s
 
 # --- (b) an app patch fails: Docker patches only, exit 0
 ps="${ws}/ps-b"
-mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
-mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
-mkpatch "${ps}/patches/cur" 0003-docs docs/docker.md docs-new
-mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
+mkpatch "${ps}/patches/main" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0002-app app.txt app-new
+mkpatch "${ps}/patches/main" 0003-docs docs/docker.md docs-new
+mkpatch "${ps}/patches/main/docker-only" 0001-server server.txt server-new
 new_target b app.txt
 run_series "${ps}"
 expect_eq "b: exit status" "${status}" 0
@@ -104,9 +104,9 @@ expect_eq "b: commits on top of base" "$(git -C "${target}" rev-list --count HEA
 
 # --- (b2) the docker-only patch fails in the retry: exit 1 naming it, like a Docker patch
 ps="${ws}/ps-b2"
-mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
-mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
-mkpatch "${ps}/patches/cur/docker-only" 0001-server server.txt server-new
+mkpatch "${ps}/patches/main" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0002-app app.txt app-new
+mkpatch "${ps}/patches/main/docker-only" 0001-server server.txt server-new
 new_target b2 app.txt server.txt
 run_series "${ps}"
 expect_eq "b2: exit status" "${status}" 1
@@ -116,8 +116,8 @@ grep -q '::error::Docker patch 0001-server.patch does not apply' "${ws}/log" || 
 
 # --- (c) a Docker patch fails in the full run: exit 1 and no fallback
 ps="${ws}/ps-c"
-mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
-mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
+mkpatch "${ps}/patches/main" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0002-app app.txt app-new
 new_target c docker/Dockerfile
 run_series "${ps}"
 expect_eq "c: exit status" "${status}" 1
@@ -127,8 +127,8 @@ grep -q '::error::Docker patch 0001-docker.patch does not apply' "${ws}/log" || 
 
 # --- (d) an app patch fails, then a Docker patch fails in the retry: names the Docker patch
 ps="${ws}/ps-d"
-mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
-mkpatch "${ps}/patches/cur" 0002-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0001-app app.txt app-new
+mkpatch "${ps}/patches/main" 0002-docker docker/Dockerfile docker-new
 new_target d app.txt docker/Dockerfile
 run_series "${ps}"
 expect_eq "d: exit status" "${status}" 1
@@ -137,7 +137,7 @@ expect_eq "d: scope unset" "$(out scope)" ""
 
 # --- (d2) an app patch fails and the series has no Docker patch: exit 1
 ps="${ws}/ps-d2"
-mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
+mkpatch "${ps}/patches/main" 0001-app app.txt app-new
 new_target d2 app.txt
 run_series "${ps}"
 expect_eq "d2: exit status" "${status}" 1
@@ -146,9 +146,9 @@ expect_eq "d2: scope unset" "$(out scope)" ""
 
 # --- (g) the app patch fails but has an alt/ variant that applies: full scope
 ps="${ws}/ps-g"
-mkpatch "${ps}/patches/cur" 0001-docker docker/Dockerfile docker-new
-mkpatch "${ps}/patches/cur" 0002-app app.txt app-new
-mkpatch "${ps}/patches/cur/alt" 0002-app server.txt server-alt
+mkpatch "${ps}/patches/main" 0001-docker docker/Dockerfile docker-new
+mkpatch "${ps}/patches/main" 0002-app app.txt app-new
+mkpatch "${ps}/patches/main/alt" 0002-app server.txt server-alt
 new_target g app.txt
 base_count="$(git -C "${target}" rev-list --count HEAD)"
 run_series "${ps}"
@@ -220,13 +220,13 @@ expect_series() {
   done
   git -C "${target}" commit -q --allow-empty -m "tree ${name}"
   ps="${ws}/ps-sel-${name}"
-  mkdir -p "${ps}/patches/cur" "${ps}/patches/main" "${ps}/patches/pre-0.20.3"
+  mkdir -p "${ps}/patches/main" "${ps}/patches/pre-0.20.3"
   run_series "${ps}"
   expect_eq "e ${name}: exit status" "${status}" 0
   expect_eq "e ${name}: series" "$(out series)" "patches/${want}"
 }
-expect_series v0.20.x cur
-expect_series release-header cur "${sidebar}/workspaces-section-header.tsx"
+expect_series v0.20.x main
+expect_series release-header main "${sidebar}/workspaces-section-header.tsx"
 expect_series main-dir main "${sidebar}/workspaces/index.tsx"
 expect_series pre-0.20.3 pre-0.20.3 -o
 expect_series pre-0.20.3-no-resolver-file pre-0.20.3 -r
@@ -234,12 +234,12 @@ expect_series main-dir-and-header main "${sidebar}/workspaces/index.tsx" "${side
 
 # --- (f) Docker patch classification
 ps="${ws}/ps-f"
-mkpatch "${ps}/patches/cur" 0001-app app.txt app-new
-mkpatch "${ps}/patches/cur" 0002-docker docker/new.txt docker-new
-mkpatch "${ps}/patches/cur" 0003-docs docs/docker.md docs-new
-mkpatch "${ps}/patches/cur" 0004-mixed docker/mixed.txt mixed-new other/mixed.txt mixed-new
-mkpatch "${ps}/patches/cur" 0005-lookalike docker-extra/file.txt lookalike-new
-mkpatch "${ps}/patches/cur" 0006-other-docs docs/other.md other-new
+mkpatch "${ps}/patches/main" 0001-app app.txt app-new
+mkpatch "${ps}/patches/main" 0002-docker docker/new.txt docker-new
+mkpatch "${ps}/patches/main" 0003-docs docs/docker.md docs-new
+mkpatch "${ps}/patches/main" 0004-mixed docker/mixed.txt mixed-new other/mixed.txt mixed-new
+mkpatch "${ps}/patches/main" 0005-lookalike docker-extra/file.txt lookalike-new
+mkpatch "${ps}/patches/main" 0006-other-docs docs/other.md other-new
 new_target f app.txt
 run_series "${ps}"
 expect_eq "f: exit status" "${status}" 0

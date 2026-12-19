@@ -313,7 +313,7 @@ fi
 
 printf 'auto docker publish release workflow layout test passed\n'
 
-updater_patch="$(dirname "${workflow_file}")/../../patches/cur/0013-fix-desktop-use-fork-github-releases.patch"
+updater_patch="$(dirname "${workflow_file}")/../../patches/main/0013-fix-desktop-use-fork-github-releases.patch"
 if ! grep -Fqx '+  owner: ovlerfork' "${updater_patch}"; then
   printf 'desktop updater patch must target the fork GitHub releases\n' >&2
   exit 1
@@ -592,7 +592,7 @@ if ! grep -Fqx '          name: patch-conflict-${{ matrix.slot }}' "${patch_chec
   printf 'patch check conflict artifacts need a name per tree\n' >&2
   exit 1
 fi
-for series in cur main pre-0.20.3; do
+for series in main pre-0.20.3; do
   if ! grep -Fqx "          PATCH_DIR=patches/${series} bash scripts/check-no-upstream-refs.sh" "${patch_check_file}"; then
     printf 'patch check must sanitize patches/%s\n' "${series}" >&2
     exit 1

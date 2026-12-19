@@ -1,1 +1,19 @@
-../cur/0013-fix-desktop-use-fork-github-releases.patch
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Tue, 29 Sep 2026 05:04:40 +0000
+Subject: [PATCH] Use fork releases for desktop updates
+
+
+diff --git a/packages/desktop/electron-builder.yml b/packages/desktop/electron-builder.yml
+index 8634d1f05..69729f1d6 100644
+--- a/packages/desktop/electron-builder.yml
++++ b/packages/desktop/electron-builder.yml
+@@ -37,7 +37,7 @@ extraResources:
+     to: editor-target-icons
+ publish:
+   provider: github
+-  owner: getpaseo
++  owner: ovlerfork
+   repo: paseo
+ mac:
+   artifactName: "Paseo-${version}-${arch}.${ext}"
