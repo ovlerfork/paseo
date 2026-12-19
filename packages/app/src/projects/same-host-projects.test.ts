@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
-import { expandSameHostTargets, mergeSameHostProjects } from "./same-host-projects";
+import {
+  expandSameHostTargets,
+  mergeSameHostProjects,
+  placementGroupName,
+} from "./same-host-projects";
 import { buildWorkspaceStructure } from "./workspace-structure";
 import { resolveExactHostProjectCandidate, type HostProjectListItem } from "./host-project-model";
 import { getProjectRemoveReadiness } from "./project-remove";
@@ -20,6 +24,10 @@ function project(id: string, root: string, custom: string | null = null, key: st
     projectRootPath: root,
     projectKind: "git",
   } as ProjectDescriptor;
+}
+
+function groupedProject(id: string, root: string, groupName: string | null) {
+  return { ...project(id, root), projectGroupName: groupName };
 }
 
 function workspace(id: string, projectId: string, root: string, archivingAt: string | null = null) {
@@ -84,6 +92,62 @@ describe("same-host project merge", () => {
       projectId: "p-a",
       projectCustomName: "Mine",
     });
+  });
+
+  test("prefers the project that has a group after live workspaces and before a custom name", () => {
+    const candidates = [
+      project("p-a", "/a", "Mine"),
+      groupedProject("p-b", "/b", "Clients"),
+      project("p-c", "/c"),
+    ];
+    expect(
+      mergeSameHostProjects({ projects: candidates, workspaces: [] }).projects[0],
+    ).toMatchObject({ projectId: "p-b" });
+    expect(
+      mergeSameHostProjects({
+        projects: candidates,
+        workspaces: [workspace("w", "p-c", "/c")],
+      }).projects[0],
+    ).toMatchObject({ projectId: "p-c" });
+  });
+
+  test("keeps the entry in the group set on the first clone while agent clones have none", () => {
+    // The user added p-a and grouped it; agents made p-b and p-c, which hold the live workspaces.
+    const merged = mergeSameHostProjects({
+      projects: [
+        groupedProject("p-a", "/a", "Clients"),
+        groupedProject("p-b", "/b", null),
+        groupedProject("p-c", "/c", null),
+      ],
+      workspaces: [workspace("w-b", "p-b", "/b"), workspace("w-c", "p-c", "/c")],
+    });
+    const primary = merged.projects[0];
+    expect(primary?.projectId).toBe("p-b");
+    const groupNames = new Map([
+      ["p-a", "Clients"],
+      ["p-b", null],
+      ["p-c", null],
+    ]);
+    expect(
+      placementGroupName(
+        { projectId: "p-b", extraProjectIds: merged.extraProjectIdsByPrimary.get("p-b") },
+        (id) => groupNames.get(id),
+      ),
+    ).toBe("Clients");
+  });
+
+  test("reads the primary's group first, else the first group among the merged projects", () => {
+    const groupNames = new Map<string, string | null>([
+      ["p-a", null],
+      ["p-b", "Second"],
+      ["p-c", "Third"],
+      ["p-d", "Primary"],
+    ]);
+    const read = (placement: { projectId: string; extraProjectIds?: string[] }) =>
+      placementGroupName(placement, (id) => groupNames.get(id));
+    expect(read({ projectId: "p-d", extraProjectIds: ["p-a", "p-b", "p-c"] })).toBe("Primary");
+    expect(read({ projectId: "p-a", extraProjectIds: ["p-b", "p-c"] })).toBe("Second");
+    expect(read({ projectId: "p-a" })).toBeNull();
   });
 
   test("expands placements into one target per project id without repeats", () => {
