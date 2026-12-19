@@ -1,9 +1,9 @@
 /**
  * Marks the text Claude Code adds to the user turn on its own (reminders, mentioned files, command output,
  * tool denials, a compaction summary, skill and command prompts), so the model can tell it from what the
- * person typed. The person's prompts, typed slash commands and the arguments typed after a skill or command
- * stay unmarked. A hook that throws is skipped by Claude Code, so a failure leaves text unmarked, never a
- * broken session.
+ * person typed. The person's prompts, typed slash commands, the arguments typed after a skill or command and
+ * the reason typed when rejecting a tool call stay unmarked. A hook that throws is skipped by Claude Code, so
+ * a failure leaves text unmarked, never a broken session.
  * @type {import('claude-code').Register}
  */
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
@@ -117,11 +117,25 @@ const markText = (b) => {
 };
 const wrapTexts = (content, keep = () => false) =>
   content.flatMap((b) => (b && b.type === "text" && !keep(b.text) ? markText(b) : [b]));
+// a rejected tool call the person explained: the line up to "the user said:" is Claude Code's, what follows
+// is the reason the person typed
+const REJECTION_LEAD = /^(?:The user doesn't want to proceed with this tool use\.|Permission for this tool use was denied\.)[^\n]*[Tt]he user said:\n/;
+/** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason as typed. */
+const markResult = (t) => {
+  const lead = t.match(REJECTION_LEAD)?.[0];
+  // a blank reason stays with the marked part: a block of only whitespace is refused by the API
+  if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
+  return [ENGINE_RESULT.some((r) => r.test(t)) ? wrap(t) : t];
+};
 const wrapResult = (b) => {
   if (!b || b.type !== "tool_result") return b;
-  const mark = (t) => (ENGINE_RESULT.some((r) => r.test(t)) ? wrap(t) : t);
-  if (typeof b.content === "string") return { ...b, content: mark(b.content) };
-  if (Array.isArray(b.content)) return { ...b, content: b.content.map((x) => (x?.type === "text" ? { ...x, text: mark(x.text) } : x)) };
+  if (typeof b.content === "string") {
+    const parts = markResult(b.content);
+    return { ...b, content: parts.length === 1 ? parts[0] : parts.map((text) => ({ type: "text", text })) };
+  }
+  if (Array.isArray(b.content)) {
+    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text).map((text) => ({ ...x, text })) : [x])) };
+  }
   return b;
 };
 const markSummary = (s) => {

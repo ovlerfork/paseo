@@ -4,17 +4,26 @@
 Run a Claude Code binary with the marking plugin against a stand-in Messages API on 127.0.0.1 and check the
 request bodies it sends: the text Claude Code adds on its own (reminders, a mentioned file, tool denials,
 command output, a compaction summary, skill and command prompts) is marked; the person's prompts, typed
-slash commands and the arguments typed after a skill or command are not. Offline, with a scratch HOME and a
-dummy key; Claude Code runs as Paseo runs it (stream-json in and out). Needs python3 only. Exits 1 and lists
-the failed checks when one fails.
+slash commands, the arguments typed after a skill or command and a reason typed when rejecting a tool call
+are not. Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and
+out), and once in its interactive UI on a pseudo-terminal, the only place a typed rejection reason comes
+from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
 """
 
+import codecs
+import fcntl
 import json
+import os
+import pty
 import re
+import select
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +40,9 @@ COMMAND = "---\ndescription: test command\n---\nCMDBODY all=$ARGUMENTS first=$1 
 MODEL_SKILL_ARGS = "modelarg1 modelarg2"
 SUMMARY = "fake summary of the conversation"
 COMPACT_HEAD = "This session is being continued from a previous conversation"
+API_KEY = "not-a-key"
+REASON = "please use ls instead, zz must not be created"
+REJECTION_LEAD = "The user doesn't want to proceed with this tool use."
 
 
 # --- the stand-in API ------------------------------------------------------------------------------------
@@ -89,11 +101,16 @@ def sse(blocks, stop):
     ).encode()
 
 
+def last_turn(body):
+    """The content of the newest turn: Claude Code may send its environment as a system message after it."""
+    return [m for m in body["messages"] if m["role"] != "system"][-1]["content"]
+
+
 def answer(body, n):
     """The scripted reply: a summary for a compaction request, a tool call when the prompt asks for one."""
-    # the newest block of the turn: Claude Code may send its environment as a system message after the
-    # user turn, and puts a new prompt in the same message as the tool results before it
-    turn = [m for m in body["messages"] if m["role"] != "system"][-1]["content"]
+    # the newest block of the turn: Claude Code puts a new prompt in the same message as the tool results
+    # before it
+    turn = last_turn(body)
     last = turn[-1] if isinstance(turn, list) else {"type": "text", "text": turn}
     if last.get("type") == "tool_result":
         return [{"type": "text", "text": "done"}], "end_turn"
@@ -165,7 +182,7 @@ def run_session(claude, plugin, port, root, name, prompts, args=()):
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_MAX_RETRIES": "0",
-        "ANTHROPIC_API_KEY": "not-a-key",
+        "ANTHROPIC_API_KEY": API_KEY,
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
     }
@@ -216,6 +233,216 @@ def run_session(claude, plugin, port, root, name, prompts, args=()):
         proc.wait()
     main_requests = [r for r in Api.requests if r.get("tools")]
     return main_requests[-1] if main_requests else {"messages": []}
+
+
+# --- one session in the interactive UI ---------------------------------------------------------------------
+ROWS, COLS = 50, 160
+CSI = re.compile(r"\x1b\[([0-9;?<=>]*)[ -/]*([@-~])")
+
+
+class Screen:
+    """The text a terminal shows for what Claude Code writes. Its renderer moves the cursor over cells it
+    leaves as they are, so the screen is rebuilt instead of reading the bytes as text."""
+
+    def __init__(self):
+        self.cells = [[" "] * COLS for _ in range(ROWS)]
+        self.y = self.x = 0
+        self.rest = ""
+        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.cells)
+
+    def line_feed(self):
+        if self.y == ROWS - 1:
+            self.cells = [*self.cells[1:], [" "] * COLS]
+        else:
+            self.y += 1
+
+    def feed(self, data):
+        s, i = self.rest + self.decode(data), 0
+        self.rest = ""
+        while i < len(s):
+            c = s[i]
+            if c == "\x1b":
+                if i + 1 >= len(s):
+                    break
+                if s[i + 1] == "[":
+                    m = CSI.match(s, i)
+                    if not m:
+                        break
+                    self.csi(m.group(1), m.group(2))
+                    i = m.end()
+                elif s[i + 1] in "]P_^":  # a string sequence: title, terminal queries
+                    end = min(
+                        (j for j in (s.find("\x07", i), s.find("\x1b\\", i)) if j >= 0),
+                        default=-1,
+                    )
+                    if end < 0:
+                        break
+                    i = end + (1 if s[end] == "\x07" else 2)
+                elif s[i + 1] in "()":  # character set
+                    if i + 2 >= len(s):
+                        break
+                    i += 3
+                else:
+                    i += 2
+                continue
+            if c == "\r":
+                self.x = 0
+            elif c == "\n":
+                self.line_feed()
+            elif c == "\b":
+                self.x = max(self.x - 1, 0)
+            elif c >= " ":
+                if self.x >= COLS:
+                    self.x = 0
+                    self.line_feed()
+                self.cells[self.y][self.x] = c
+                self.x += 1
+            i += 1
+        self.rest = s[i:]
+
+    def csi(self, params, final):
+        if params.startswith(("?", "<", "=", ">")):
+            return
+        n = [int(p) if p else 0 for p in params.split(";")]
+        k = n[0] or 1
+        if final == "A":
+            self.y = max(self.y - k, 0)
+        elif final == "B":
+            self.y = min(self.y + k, ROWS - 1)
+        elif final == "C":
+            self.x = min(self.x + k, COLS - 1)
+        elif final == "D":
+            self.x = max(self.x - k, 0)
+        elif final == "G":
+            self.x = min(k, COLS) - 1
+        elif final in "Hf":
+            self.y = min(k, ROWS) - 1
+            self.x = min((n[1] if len(n) > 1 else 0) or 1, COLS) - 1
+        elif final == "K":
+            start = self.x if n[0] == 0 else 0
+            end = self.x + 1 if n[0] == 1 else COLS
+            self.cells[self.y][start:end] = [" "] * (end - start)
+        elif final == "J":
+            rows = {0: range(self.y + 1, ROWS), 2: range(ROWS)}.get(n[0], ())
+            if n[0] == 0:
+                self.cells[self.y][self.x :] = [" "] * (COLS - self.x)
+            for y in rows:
+                self.cells[y] = [" "] * COLS
+
+
+def run_rejection(claude, plugin, port, root):
+    """Reject a Bash call in the permission dialog with a typed reason. Returns the request that carries the
+    rejection, or None and the step that did not happen in time."""
+    home, cwd = root / "rejection" / "home", root / "rejection" / "cwd"
+    home.mkdir(parents=True)
+    cwd.mkdir(parents=True)
+    # a profile past onboarding that trusts the folder and the key, so the session opens on the prompt
+    profile = {
+        "hasCompletedOnboarding": True,
+        "theme": "dark",
+        "numStartups": 5,
+        "customApiKeyResponses": {"approved": [API_KEY[-20:]], "rejected": []},
+        "projects": {str(cwd): {"hasTrustDialogAccepted": True}},
+    }
+    (home / ".claude.json").write_text(json.dumps(profile))
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "TERM": "xterm-256color",
+        "DISABLE_AUTOUPDATER": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_MAX_RETRIES": "0",
+        "ANTHROPIC_API_KEY": API_KEY,
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
+        "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
+    }
+    # without --permission-mode a fresh profile may run the command unasked
+    argv = [str(claude), "--model", MODEL, "--permission-mode", "default"]
+    Api.requests = []
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+            os.chdir(cwd)
+            os.execve(argv[0], argv, env)
+        finally:
+            os._exit(127)
+    screen = Screen()
+
+    def wait(done, seconds):
+        deadline = time.monotonic() + seconds
+        while not done():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if select.select([fd], [], [], min(left, 0.2))[0]:
+                try:
+                    screen.feed(os.read(fd, 65536))
+                except OSError:  # Claude Code exited
+                    return done()
+        return True
+
+    def shown(text):
+        return lambda: text in screen.text()
+
+    def rejected():
+        return next(
+            (
+                r
+                for r in Api.requests
+                if r.get("tools") and REJECTION_LEAD in json.dumps(last_turn(r))
+            ),
+            None,
+        )
+
+    def press(keys):
+        os.write(fd, keys)
+
+    try:
+        if not wait(shown("\u276f"), 60):
+            return None, "the prompt did not appear"
+        press(b"please RUNTOOL[touch zz] now")
+        if not wait(shown("RUNTOOL[touch zz]"), 10):
+            return None, "the typed prompt was not echoed"
+        press(b"\r")
+        if not wait(shown("Do you want to proceed?"), 60):
+            return None, "the permission dialog did not appear"
+        no = re.search(r"(\d)\. No\b", screen.text())
+        if not no:
+            return None, "the dialog has no 'No' option"
+        press(b"\x1b[B" * (int(no.group(1)) - 1))
+        # Tab on "No" opens the line for telling Claude what to do instead
+        if not wait(shown("\u276f " + no.group(0)), 10):
+            return None, "'No' was not selected"
+        press(b"\t")
+        if not wait(shown("tell Claude what to do differently"), 10):
+            return None, "the reason line did not open"
+        press(REASON.encode())
+        if not wait(shown(REASON), 10):
+            return None, "the typed reason was not echoed"
+        # an Enter that follows the typed text at once counts as part of it, not as sending it
+        wait(lambda: False, 1)
+        press(b"\r")
+        if not wait(lambda: rejected() is not None, 60):
+            return None, "no request carried the rejection"
+        return rejected(), None
+    finally:
+        # the session leads its own process group: stop it and what it started, nothing else. The leader
+        # is reaped last, so its group id cannot pass to another process in between
+        os.killpg(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 10
+        exited = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        while time.monotonic() < deadline and not os.waitid(os.P_PID, pid, exited):
+            time.sleep(0.1)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+        os.close(fd)
 
 
 # --- reading a request body -------------------------------------------------------------------------------
@@ -447,6 +674,30 @@ def main():
         check(
             "model skill: none of the model's args is unmarked",
             not any("modelarg" in p for p in unmarked(blocks)),
+        )
+
+        body, missed = run_rejection(claude, plugin, port, Path(tmp))
+        if missed:
+            print(f"rejection: {missed}", file=sys.stderr)
+        turn = last_turn(body) if body else []
+        result = next(
+            (b["content"] for b in turn if b.get("type") == "tool_result"), []
+        )
+        blocks = texts(result)
+        check(
+            "rejection: Claude Code's text before the typed reason is marked",
+            blocks
+            and is_marked(blocks[0])
+            and blocks[0].startswith(OPEN + REJECTION_LEAD)
+            and blocks[0].endswith("said:\n" + CLOSE),
+        )
+        check(
+            "rejection: the typed reason is sent in its own block, unmarked and as typed",
+            REASON in blocks,
+        )
+        check(
+            "rejection: nothing else in the result is unmarked",
+            unmarked(blocks) == [REASON],
         )
     server.shutdown()
 
