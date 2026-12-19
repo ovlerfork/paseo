@@ -252,28 +252,21 @@ index b807785038..0ee0c32630 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 5e7acdaa57..7c76cf9da5 100644
+index 9d47cad467..a352e86995 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2810,7 +2810,17 @@ export const zhCN: TranslationResources = {
-       addRoute: "添加路径",
-       activeRoute: "当前使用",
-     },
--    layout: en.settings.layout,
-+    layout: {
-+      ...en.settings.layout,
-+      openInSidePane: {
-+        ...en.settings.layout.openInSidePane,
+@@ -2832,6 +2832,11 @@ export const zhCN: TranslationResources = {
+           side: "侧边面板",
+           explorer: "资源管理器侧边栏",
+         },
 +        messageLinks: {
 +          label: "点击 AI 消息中的链接",
 +          external: "系统默认浏览器",
 +          inApp: "Paseo 浏览器",
 +        },
-+      },
-+    },
-     editor: {
-       title: "编辑器",
-       vimKeybindings: "Vim 键位",
+         sources: {
+           explorerFiles: {
+             label: "点击资源管理器侧边栏中的文件",
 diff --git a/packages/app/src/screens/settings/open-location/open-location-section.tsx b/packages/app/src/screens/settings/open-location/open-location-section.tsx
 index fddc3e1f4b..2b75cfbeae 100644
 --- a/packages/app/src/screens/settings/open-location/open-location-section.tsx
