@@ -325,14 +325,14 @@ index fddc3e1f4b..2b75cfbeae 100644
      </SettingsSection>
    );
 diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
-index a0f1227ef9..9c65d6dfa8 100644
+index b04f2a6d2c..85acd349b5 100644
 --- a/packages/app/src/screens/workspace/workspace-screen.tsx
 +++ b/packages/app/src/screens/workspace/workspace-screen.tsx
-@@ -3323,6 +3323,7 @@ function WorkspaceScreenContent({
-         onOpenWorkspaceFile={openMarkdownPath}
-         onOpenBrowserUrl={handleOpenUrlInBrowserTab}
-         toast={toast}
-+        onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
-       >
-         {renderedWorkspaceScreen}
-       </WorkspaceMarkdownLinks>
+@@ -1305,6 +1305,7 @@ function WorkspaceScreenContent({
+       onOpenWorkspaceFile={openMarkdownPath}
+       onOpenBrowserUrl={commands.create.browserUrl}
+       toast={toast}
++      onOpenUrlInBrowserTab={commands.create.browserUrl}
+     >
+       {renderedWorkspaceScreen}
+     </WorkspaceMarkdownLinks>
