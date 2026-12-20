@@ -36,7 +36,9 @@ cat >"${work}/bin/npx" <<'STUB'
 #!/usr/bin/env bash
 exit 0
 STUB
-# `node -p` resolves vitest; `node <vitest> run ...` writes the report in STUB_<PROJECT><shard>.
+# `node -p` resolves vitest; `node <vitest> run ...` writes the report in STUB_<PROJECT><shard>. A
+# browser run without a shard is the rerun of failed files, which reads STUB_BROWSER. Names listed
+# in STUB_NO_REPORT (browser1, browser) write no report; STUB_LOG gets the file arguments of each run.
 cat >"${work}/bin/node" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
@@ -52,6 +54,12 @@ for arg; do
     unit|browser) project="${arg}" ;;
   esac
 done
+if [[ -n "${STUB_LOG:-}" ]]; then
+  files=()
+  for arg; do [[ "${arg}" == -* || "${arg}" == unit || "${arg}" == browser ]] || files+=("${arg}"); done
+  echo "${project}${shard} ${files[*]}" >>"${STUB_LOG}"
+fi
+case " ${STUB_NO_REPORT:-} " in *" ${project}${shard} "*) exit 1 ;; esac
 var="STUB_${project^^}${shard}"
 empty='{"testResults":[]}'
 sed "s|@APP@|${PWD}|g" <<<"${!var:-${empty}}" >"${out}"
@@ -74,13 +82,14 @@ report() { # status file:fullName:status ...
   printf '{"testResults":[%s]}' "${results%,}"
 }
 
+results_root="${work}/results"
 run_tree() { # variant, then VAR=value settings for the stubs
   local variant="$1"
   shift
   mkdir -p "${work}/${variant}/packages/app"
   (
     cd "${work}/${variant}"
-    env PATH="${work}/bin:${PATH}" "$@" bash "${root}/scripts/run-app-checks.sh" "${work}/results/app-checks-stable-${variant}"
+    env PATH="${work}/bin:${PATH}" "$@" bash "${root}/scripts/run-app-checks.sh" "${results_root}/app-checks-stable-${variant}"
   ) >/dev/null
 }
 
@@ -172,5 +181,75 @@ rm -r "${work}/results/app-checks-stable-patched"
 if GITHUB_STEP_SUMMARY=/dev/null bash "${root}/scripts/summarize-app-checks.sh" "${work}/results" "${trees}" >/dev/null; then
   fail 'a tree without results must fail the run'
 fi
+
+# A browser test file that fails is run once more. The scenarios below give the patched tree one
+# failing browser test (the unpatched tree passes unless the scenario says otherwise) and set what
+# the rerun reports: STUB_BROWSER is the report of the unsharded rerun.
+stable_tree='{"include":[{"slot":"stable","label":"stable v0.22.1"}]}'
+held_fail="$(report 'src/h.browser.test.tsx:h holds a row:failed')"
+held_pass="$(report 'src/h.browser.test.tsx:h holds a row:passed')"
+scenario() { # name, patched settings...; leaves the summary in ${summary_out} and its status in ${summary_status}
+  local name="$1"
+  shift
+  results_root="${work}/scenario-${name}"
+  run_tree unpatched
+  run_tree patched "$@"
+  summary_status=0
+  summary_out="$(GITHUB_STEP_SUMMARY="${work}/summary-${name}.md" bash "${root}/scripts/summarize-app-checks.sh" "${results_root}" "${stable_tree}")" || summary_status=$?
+  summary_md="$(cat "${work}/summary-${name}.md")"
+  patched_dir="${results_root}/app-checks-stable-patched"
+}
+
+# Fails once and passes on the rerun: the run stays green and says so.
+scenario recovers STUB_LOG="${work}/recovers.log" STUB_BROWSER1="${held_fail}" STUB_BROWSER="${held_pass}"
+((summary_status == 0)) || fail 'a test that passes on rerun must not fail the run'
+[[ ! -s "${patched_dir}/browser.failures" ]] || fail 'a test that passes on rerun is no failure'
+[[ "$(cat "${patched_dir}/browser.rerun-passed")" == 'src/h.browser.test.tsx > h holds a row' ]] || fail 'the recovered test must be recorded'
+[[ "$(cat "${work}/recovers.log")" == *$'browser src/h.browser.test.tsx' ]] || fail "only the failed file is rerun: $(cat "${work}/recovers.log")"
+[[ "${summary_md}" == *'| stable v0.22.1 | browser tests | 0 failed (1 passed on rerun) | 0 failed | 0 |'* ]] || fail "the table must say a test passed on rerun: ${summary_md}"
+[[ "${summary_md}" == *$'Failed once and passed on rerun, patched tree (1):\n\n```\nsrc/h.browser.test.tsx > h holds a row\n'* ]] ||
+  fail "the run summary must list the test that passed on rerun: ${summary_md}"
+[[ "${summary_out}" == *'::notice title=App checks on stable v0.22.1::Passed on rerun, browser tests, patched tree: 1 failed once'* ]] ||
+  fail "a passed-on-rerun notice is missing: ${summary_out}"
+[[ "${summary_out}" != *'::error'* ]] || fail "no error expected: ${summary_out}"
+
+# Fails again on the rerun: still caused by the patches.
+scenario fails-twice STUB_BROWSER1="${held_fail}" STUB_BROWSER="${held_fail}"
+((summary_status != 0)) || fail 'a test that fails on the rerun too must fail the run'
+[[ "$(cat "${patched_dir}/browser.failures")" == 'src/h.browser.test.tsx > h holds a row' ]] || fail 'the failure must stay'
+[[ ! -e "${patched_dir}/browser.rerun-passed" ]] || fail 'nothing passed on rerun'
+[[ "${summary_out}" == *'::error title=App checks on stable v0.22.1::Caused by the patches, browser tests: src/h.browser.test.tsx > h holds a row'* ]] ||
+  fail "the failure must be caused by the patches: ${summary_out}"
+
+# A failure upstream has too is upstream's own, whether or not the rerun passes.
+results_root="${work}/scenario-unpatched-only"
+run_tree unpatched STUB_BROWSER1="${held_fail}" STUB_BROWSER="${held_fail}"
+run_tree patched
+summary_out="$(GITHUB_STEP_SUMMARY=/dev/null bash "${root}/scripts/summarize-app-checks.sh" "${results_root}" "${stable_tree}")" ||
+  fail 'a failure only the unpatched tree has must not fail the run'
+[[ "${summary_out}" == *"::warning title=App checks on stable v0.22.1::Upstream's own, browser tests: 1 failures"* ]] ||
+  fail "the unpatched failure must be a warning: ${summary_out}"
+results_root="${work}/scenario-unpatched-recovers"
+run_tree unpatched STUB_BROWSER1="${held_fail}" STUB_BROWSER="${held_pass}"
+run_tree patched
+summary_out="$(GITHUB_STEP_SUMMARY="${work}/summary-unpatched-recovers.md" bash "${root}/scripts/summarize-app-checks.sh" "${results_root}" "${stable_tree}")" ||
+  fail 'a test that passes on rerun in the unpatched tree must not fail the run'
+[[ "${summary_out}" == *'Passed on rerun, browser tests, unpatched tree: 1 failed once'* ]] || fail "the unpatched notice is missing: ${summary_out}"
+[[ "$(cat "${work}/summary-unpatched-recovers.md")" == *'| stable v0.22.1 | browser tests | 0 failed | 0 failed (1 passed on rerun) | 0 |'* ]] ||
+  fail 'the unpatched column must say a test passed on rerun'
+
+# A failure that names no file is not rerun and stays, next to a recovered test.
+scenario no-file STUB_LOG="${work}/no-file.log" STUB_NO_REPORT=browser2 STUB_BROWSER1="${held_fail}" STUB_BROWSER="${held_pass}"
+[[ "$(cat "${patched_dir}/browser.failures")" == 'browser tests wrote no report' ]] || fail "a failure without a file must stay: $(cat "${patched_dir}/browser.failures")"
+[[ "$(cat "${work}/no-file.log")" == *$'browser src/h.browser.test.tsx' && "$(cat "${work}/no-file.log")" != *wrote* ]] ||
+  fail "only files are rerun: $(cat "${work}/no-file.log")"
+((summary_status != 0)) || fail 'a failure without a file must still fail the run'
+
+# A rerun that writes no report keeps the first failure.
+scenario rerun-no-report STUB_NO_REPORT=browser STUB_BROWSER1="${held_fail}"
+[[ "$(cat "${patched_dir}/browser.failures")" == 'src/h.browser.test.tsx > h holds a row' ]] ||
+  fail "a rerun without a report must keep the failure: $(cat "${patched_dir}/browser.failures")"
+[[ ! -e "${patched_dir}/browser.rerun-passed" ]] || fail 'nothing passed on rerun'
+((summary_status != 0)) || fail 'a rerun without a report must not turn a failure green'
 
 printf 'app checks tests passed\n'

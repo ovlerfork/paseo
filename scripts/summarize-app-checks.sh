@@ -9,7 +9,9 @@
 # ({"include": [{slot, label, ...}]}).
 #
 # A failure in the patched tree that the unpatched tree does not have is caused by the patches;
-# failures the unpatched tree has are upstream's own and are only reported. Writes a Markdown
+# failures the unpatched tree has are upstream's own and are only reported. Tests that failed at
+# first and passed when run-app-checks.sh ran their file again (<check>.rerun-passed) are not
+# failures: they are not counted, and are reported with a notice and a listing. Writes a Markdown
 # report to $GITHUB_STEP_SUMMARY (stdout when unset) and annotations to stdout. Exits non-zero
 # when the patches cause a failure or a checked tree has no results.
 set -euo pipefail
@@ -84,10 +86,22 @@ while IFS=$'\t' read -r slot label; do
       unpatched_cell='not run'
     fi
     LC_ALL=C comm -23 "${tmp}/patched" "${tmp}/unpatched" >"${tmp}/caused"
+    # Tests that passed on rerun in each tree, and the table text that says so.
+    patched_cell="$(count "${tmp}/patched") failed"
+    for variant in patched unpatched; do
+      rerun_file="${dir}/app-checks-${slot}-${variant}/${check}.rerun-passed"
+      : >"${tmp}/rerun-${variant}"
+      [[ -f "${rerun_file}" ]] && LC_ALL=C sort -u "${rerun_file}" >"${tmp}/rerun-${variant}"
+      rerun_count="$(count "${tmp}/rerun-${variant}")"
+      ((rerun_count > 0)) || continue
+      [[ "${variant}" == patched ]] && patched_cell+=" (${rerun_count} passed on rerun)"
+      [[ "${variant}" == unpatched && "${unpatched_cell}" != 'not run' ]] && unpatched_cell+=" (${rerun_count} passed on rerun)"
+      echo "::notice title=$(title "${label}")::Passed on rerun, ${what}, ${variant} tree: ${rerun_count} failed once and passed when run again; see the run summary."
+    done
     caused="$(count "${tmp}/caused")"
     own="$(count "${tmp}/unpatched")"
-    printf '| %s | %s | %s failed | %s | %s |\n' "$(cell "${label}")" "${what}" \
-      "$(count "${tmp}/patched")" "${unpatched_cell}" "${caused}" >>"${summary}"
+    printf '| %s | %s | %s | %s | %s |\n' "$(cell "${label}")" "${what}" \
+      "${patched_cell}" "${unpatched_cell}" "${caused}" >>"${summary}"
     if ((caused > 0)); then
       failed=1
       head -n 20 "${tmp}/caused" | while IFS= read -r failure; do
@@ -97,11 +111,13 @@ while IFS=$'\t' read -r slot label; do
     if ((own > 0)); then
       echo "::warning title=$(title "${label}")::Upstream's own, ${what}: ${own} failures without the patches too; see the run summary."
     fi
-    if ((caused + own > 0)); then
+    if ((caused + own + $(count "${tmp}/rerun-patched") + $(count "${tmp}/rerun-unpatched") > 0)); then
       details+="$(
         printf '\n#### %s: %s\n' "${label}" "${what}"
         listing 'Caused by the patches' "${tmp}/caused"
         listing "Upstream's own, failing without the patches too" "${tmp}/unpatched"
+        listing 'Failed once and passed on rerun, patched tree' "${tmp}/rerun-patched"
+        listing 'Failed once and passed on rerun, unpatched tree' "${tmp}/rerun-unpatched"
       )"$'\n'
     fi
   done

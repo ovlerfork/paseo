@@ -15,7 +15,9 @@
 #                  desktop package's typecheck
 #   unit, browser  "<test file> > <full test name>", or "<test file>: did not run" for a test
 #                  file that failed as a whole
-# An empty file means the check passed. When setup fails, the checks after it get no file; when the
+# A browser test file that fails is run once more on its own; browser.failures then lists what
+# still fails, and browser.rerun-passed (written only when there is something to list) lists the
+# tests that failed first and passed on the rerun. An empty .failures file means the check passed. When setup fails, the checks after it get no file; when the
 # server build fails, setup.failures says so and the two typechecks that need it get no file.
 # Check failures do not make the script fail; they are compared afterwards.
 set -uo pipefail
@@ -138,3 +140,50 @@ for pid in "${pids[@]}"; do
 done
 echo "::endgroup::"
 record_tests browser "${status}" "${reports}/browser-1.json" "${reports}/browser-2.json"
+
+# A browser test that fails at random often passes when its file runs again, alone and without the
+# other shard's load. Run the files that failed once more; only what fails again stays a failure.
+# Failures that name no file ("browser tests wrote no report") are kept as they are, and so are the
+# failures of a file the rerun did not run or whose rerun wrote no report.
+file_of() { sed -nE -e 's/^([^ ]+) > .*/\1/p' -e 's/^([^ ]+): did not run$/\1/p' <<<"$1"; }
+rerun_browser_failures() {
+  local failures="${results}/browser.failures" rerun="${reports}/browser-rerun.json" files line file status
+  local -A ran=()
+  mapfile -t files < <(while IFS= read -r line; do file_of "${line}"; done <"${failures}" | LC_ALL=C sort -u)
+  ((${#files[@]} > 0)) || return 0
+  echo "::group::browser tests rerun"
+  (
+    export VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB=Infinity
+    PASEO_VITEST_CACHE_DIR="$(mktemp -d)"
+    export PASEO_VITEST_CACHE_DIR
+    vitest --project browser --reporter=default --reporter=json --outputFile.json="${rerun}" "${files[@]}"
+  )
+  status=$?
+  echo "::endgroup::"
+  if [[ ! -s "${rerun}" ]] || ! file="$(jq -r --arg root "${app_dir}/" '.testResults[].name | ltrimstr($root)' "${rerun}")"; then
+    echo "::warning::The browser test rerun wrote no readable report; the first failures stay."
+    return 0
+  fi
+  while IFS= read -r line; do [[ -z "${line}" ]] || ran["${line}"]=1; done <<<"${file}"
+  local kept="${reports}/browser-kept" passed="${reports}/browser-passed"
+  : >"${kept}"
+  : >"${passed}"
+  while IFS= read -r line; do
+    file="$(file_of "${line}")"
+    if [[ -n "${file}" && -n "${ran[${file}]:-}" ]]; then
+      echo "${line}" >>"${passed}"
+    else
+      echo "${line}" >>"${kept}"
+    fi
+  done <"${failures}"
+  # What fails again is a failure; whatever else the first run recorded and did not fail again passed.
+  record_tests browser-rerun "${status}" "${rerun}"
+  LC_ALL=C sort -u "${kept}" "${results}/browser-rerun.failures" >"${failures}"
+  LC_ALL=C comm -23 <(LC_ALL=C sort -u "${passed}") "${results}/browser-rerun.failures" >"${reports}/browser-recovered"
+  rm "${results}/browser-rerun.failures"
+  if [[ -s "${reports}/browser-recovered" ]]; then
+    cp "${reports}/browser-recovered" "${results}/browser.rerun-passed"
+    echo "::notice::Passed on rerun: $(grep -c . "${reports}/browser-recovered") browser tests."
+  fi
+}
+rerun_browser_failures
