@@ -63,7 +63,7 @@ index 026b00b49f..39721f2765 100644
              {tabItems}
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..ccd4ca494d
+index 0000000000..09aa7b6925
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 @@ -0,0 +1,144 @@
@@ -136,7 +136,7 @@ index 0000000000..ccd4ca494d
 +/** Sends one real wheel movement and waits for the browser's own scrolling to land. */
 +async function sendWheel(
 +  locator: ReturnType<typeof page.getByTestId>,
-+  delta: { x?: number; y?: number },
++  delta: { x: number } | { y: number },
 +) {
 +  const received = vi.fn();
 +  document.addEventListener("wheel", received);
@@ -155,7 +155,7 @@ index 0000000000..ccd4ca494d
 + * ends. The selection is only recorded and the active tab stays, so any scrolling comes from the
 + * wheel itself and not from revealing a newly selected tab.
 + */
-+async function wheelOverOverflowingRow(delta: { x?: number; y?: number }) {
++async function wheelOverOverflowingRow(delta: { x: number } | { y: number }) {
 +  const onSelect = vi.fn();
 +  const { locator, strip } = await renderOverflowingRow(onSelect);
 +  strip.scrollLeft = Math.round((strip.scrollWidth - strip.clientWidth) / 3);
