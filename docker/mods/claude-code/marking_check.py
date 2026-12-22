@@ -53,6 +53,12 @@ HOOK_REASON = "the hook's own reason: no files here"
 HOOK_STDERR = "the hook's own stderr: no files here"
 HOOK_ASK_REASON = "the hook asks: check first"
 SDK_MESSAGE = "the app's own denial message"
+# refusals that are one fixed sentence, with nothing in it that names the call
+APPROVAL = "This command requires approval"
+READ_BLOCK = (
+    "Reads outside the working directories are blocked (permissions.blockReadsOutsideWorkingDirectories). "
+    "Add the directory with /add-dir, or remove that setting and restart Claude Code."
+)
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -716,6 +722,8 @@ def main():
             "please RUNTOOL[ls > redirected-inside] now",
             f"please RUNTOOL[ls > {Path(tmp) / 'redirected-outside'}] now",
             "please RUNTOOL[cat < /etc/hostname] now",
+            # by its path, so no check of the paths it touches names it
+            f"please RUNTOOL[/usr/bin/touch {Path(tmp) / 'made-by-path'}] now",
         ]
         args = ["--permission-mode", "default", "--disallowedTools", "Bash(echo:*)"]
         results = result_blocks(
@@ -797,6 +805,28 @@ def main():
                 result_with(results, "permissions to write"),
                 "Claude requested permissions to write to ",
             ),
+        )
+
+        check(
+            "approval: a refusal that says only that the command requires approval is one marked block",
+            result_with(results, APPROVAL) == [marked(APPROVAL)],
+        )
+
+        block = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
+        prompts = ["please RUNTOOL[head -n1 /etc/hostname] now"]
+        args = ["--permission-mode", "default"]
+        read_block = result_blocks(session("read-block", prompts, args, settings=block))
+        check(
+            "read block: the refusal of a command is one marked block",
+            read_block == [[marked(READ_BLOCK)]],
+        )
+
+        prompts = [f"please RUNTOOL[echo '{t}'] now" for t in (APPROVAL, READ_BLOCK)]
+        args = ["--allowedTools", "Bash(echo:*)"]
+        quoted = result_blocks(session("quoted-refusals", prompts, args))
+        check(
+            "quoted refusals: a successful command's output that equals either refusal is not marked",
+            quoted == [[APPROVAL], [READ_BLOCK]],
         )
 
         # with more than five working directories Claude Code cuts the list it quotes short

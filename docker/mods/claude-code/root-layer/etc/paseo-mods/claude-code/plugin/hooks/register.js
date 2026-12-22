@@ -36,6 +36,12 @@ const ENGINE_RESULT = [
   /^(?:\S+ in|Output redirection to) '[^\n]*' needs approval\. The path is (?:inside the working directories for this session \('[^\n]*\), and Claude Code asks before a shell command creates, changes or removes files there|outside the working directories for this session \('[^\n]*\)\. Allowing runs the command as written)\.$/,
   /^(?:\S+ in|Output redirection to|Input redirection from) '[^\n]*' was blocked\. For security, Claude Code may only [^\n]* the allowed working directories for this session: '[^\n]*\.$/,
 ];
+// refusals that are one fixed sentence: a command's output can be the same string, so they count only on a
+// failed call
+const FAILED_RESULT = [
+  /^This command requires approval$/,
+  /^Reads outside the working directories are blocked \(permissions\.blockReadsOutsideWorkingDirectories\)\. Add the directory with \/add-dir, or remove that setting and restart Claude Code\.$/,
+];
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
 const COMPACT_HEAD = "This session is being continued from a previous conversation";
@@ -141,7 +147,7 @@ const HOOK_NO_TEXT = new Set(["Blocked by hook", "No stderr output"]);
 /** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason, the agent's
  * command and a hook's text as sent. A blank part stays with the marked part: a block of only whitespace is
  * refused by the API. */
-const markResult = (t) => {
+const markResult = (t, failed) => {
   const lead = t.match(REJECTION_LEAD)?.[0];
   if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
   const denied = t.match(DENIED_COMMAND);
@@ -152,16 +158,17 @@ const markResult = (t) => {
     const hookText = t.slice(hook.length + label.length);
     return hookText.trim() === "" || HOOK_NO_TEXT.has(hookText) ? [wrap(t)] : [wrap(hook + label), hookText];
   }
-  return [ENGINE_RESULT.some((r) => r.test(t)) ? wrap(t) : t];
+  const engine = ENGINE_RESULT.some((r) => r.test(t)) || (failed && FAILED_RESULT.some((r) => r.test(t)));
+  return [engine ? wrap(t) : t];
 };
 const wrapResult = (b) => {
   if (!b || b.type !== "tool_result") return b;
   if (typeof b.content === "string") {
-    const parts = markResult(b.content);
+    const parts = markResult(b.content, b.is_error);
     return { ...b, content: parts.length === 1 ? parts[0] : parts.map((text) => ({ type: "text", text })) };
   }
   if (Array.isArray(b.content)) {
-    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text).map((text) => ({ ...x, text })) : [x])) };
+    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text, b.is_error).map((text) => ({ ...x, text })) : [x])) };
   }
   return b;
 };
