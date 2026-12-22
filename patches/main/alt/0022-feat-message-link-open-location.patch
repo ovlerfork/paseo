@@ -5,7 +5,7 @@ Subject: [PATCH] Choose where AI message links open
 
 
 diff --git a/packages/app/src/assistant-file-links/provider.tsx b/packages/app/src/assistant-file-links/provider.tsx
-index 82ea2153dd..b1714e14cd 100644
+index 82ea2153d..b1714e14c 100644
 --- a/packages/app/src/assistant-file-links/provider.tsx
 +++ b/packages/app/src/assistant-file-links/provider.tsx
 @@ -31,6 +31,7 @@ export interface AssistantFileLinkResolverConfig {
@@ -37,7 +37,7 @@ index 82ea2153dd..b1714e14cd 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 92de798982..80bd05a194 100644
+index 92de79898..80bd05a19 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
 @@ -113,6 +113,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -68,7 +68,7 @@ index 92de798982..80bd05a194 100644
    });
    const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index a117f50ee1..9fc2743f52 100644
+index a117f50ee..9fc2743f5 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
 @@ -239,6 +239,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
@@ -82,7 +82,7 @@ index a117f50ee1..9fc2743f52 100644
        onMouseLeave={handleMouseLeave}
        onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index 1dee642087..da32daeb9c 100644
+index 1dee64208..da32daeb9 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
 @@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
@@ -135,7 +135,7 @@ index 1dee642087..da32daeb9c 100644
          occurrenceKey={occurrenceKey}
          itemTimestampMs={phase === "complete" ? timestamp : undefined}
 diff --git a/packages/app/src/hooks/use-settings/storage.test.ts b/packages/app/src/hooks/use-settings/storage.test.ts
-index 408c87a6ba..5e146a1ae2 100644
+index 408c87a6b..5e146a1ae 100644
 --- a/packages/app/src/hooks/use-settings/storage.test.ts
 +++ b/packages/app/src/hooks/use-settings/storage.test.ts
 @@ -101,6 +101,24 @@ describe("loadAppSettingsFromStorage", () => {
@@ -164,7 +164,7 @@ index 408c87a6ba..5e146a1ae2 100644
      const stored = {
        theme: "dark",
 diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
-index 58a2cf9d3e..20ca18c3f0 100644
+index 58a2cf9d3..20ca18c3f 100644
 --- a/packages/app/src/hooks/use-settings/storage.ts
 +++ b/packages/app/src/hooks/use-settings/storage.ts
 @@ -102,6 +102,7 @@ export interface AppSettings {
@@ -192,7 +192,7 @@ index 58a2cf9d3e..20ca18c3f0 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index a59ca53700..df5caf97a7 100644
+index a59ca5370..df5caf97a 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
 @@ -2879,6 +2879,11 @@ export const en = {
@@ -208,7 +208,7 @@ index a59ca53700..df5caf97a7 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 50d5783aa6..88a3378c56 100644
+index 50d5783aa..88a3378c5 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
 @@ -2926,6 +2926,11 @@ export const fr: TranslationResources = {
@@ -224,7 +224,7 @@ index 50d5783aa6..88a3378c56 100644
            explorerFiles: {
              label: "Clic sur un fichier dans la barre latérale de l’explorateur",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index e2be208734..c7f89cc9f6 100644
+index e2be20873..c7f89cc9f 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
 @@ -2878,6 +2878,7 @@ export const ko: TranslationResources = {
@@ -236,7 +236,7 @@ index e2be208734..c7f89cc9f6 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index b807785038..0ee0c32630 100644
+index b80778503..0ee0c3263 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
 @@ -2905,6 +2905,11 @@ export const ru: TranslationResources = {
@@ -252,30 +252,23 @@ index b807785038..0ee0c32630 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 5e7acdaa57..7c76cf9da5 100644
+index 9d47cad46..a352e8699 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2810,7 +2810,17 @@ export const zhCN: TranslationResources = {
-       addRoute: "添加路径",
-       activeRoute: "当前使用",
-     },
--    layout: en.settings.layout,
-+    layout: {
-+      ...en.settings.layout,
-+      openInSidePane: {
-+        ...en.settings.layout.openInSidePane,
+@@ -2832,6 +2832,11 @@ export const zhCN: TranslationResources = {
+           side: "侧边面板",
+           explorer: "资源管理器侧边栏",
+         },
 +        messageLinks: {
 +          label: "点击 AI 消息中的链接",
 +          external: "系统默认浏览器",
 +          inApp: "Paseo 浏览器",
 +        },
-+      },
-+    },
-     editor: {
-       title: "编辑器",
-       vimKeybindings: "Vim 键位",
+         sources: {
+           explorerFiles: {
+             label: "点击资源管理器侧边栏中的文件",
 diff --git a/packages/app/src/screens/settings/open-location/open-location-section.tsx b/packages/app/src/screens/settings/open-location/open-location-section.tsx
-index fddc3e1f4b..2b75cfbeae 100644
+index fddc3e1f4..2b75cfbea 100644
 --- a/packages/app/src/screens/settings/open-location/open-location-section.tsx
 +++ b/packages/app/src/screens/settings/open-location/open-location-section.tsx
 @@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
@@ -332,7 +325,7 @@ index fddc3e1f4b..2b75cfbeae 100644
      </SettingsSection>
    );
 diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
-index a0f1227ef9..9c65d6dfa8 100644
+index a0f1227ef..9c65d6dfa 100644
 --- a/packages/app/src/screens/workspace/workspace-screen.tsx
 +++ b/packages/app/src/screens/workspace/workspace-screen.tsx
 @@ -3323,6 +3323,7 @@ function WorkspaceScreenContent({

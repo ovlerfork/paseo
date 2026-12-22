@@ -5,7 +5,7 @@ Subject: [PATCH] Choose where AI message links open
 
 
 diff --git a/packages/app/src/assistant-file-links/provider.tsx b/packages/app/src/assistant-file-links/provider.tsx
-index 82ea2153dd..b1714e14cd 100644
+index 82ea2153d..b1714e14c 100644
 --- a/packages/app/src/assistant-file-links/provider.tsx
 +++ b/packages/app/src/assistant-file-links/provider.tsx
 @@ -31,6 +31,7 @@ export interface AssistantFileLinkResolverConfig {
@@ -37,7 +37,7 @@ index 82ea2153dd..b1714e14cd 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 92de798982..80bd05a194 100644
+index 9897bc9b5..a2e0dedfa 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
 @@ -113,6 +113,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -68,7 +68,7 @@ index 92de798982..80bd05a194 100644
    });
    const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index a117f50ee1..9fc2743f52 100644
+index a117f50ee..9fc2743f5 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
 @@ -239,6 +239,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
@@ -82,12 +82,12 @@ index a117f50ee1..9fc2743f52 100644
        onMouseLeave={handleMouseLeave}
        onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index 1dee642087..da32daeb9c 100644
+index 1ddf89d6f..affcbf5d8 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
 @@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
  import { useDisclosureHold } from "@/agent-stream/disclosure";
- import { MessagePreview, MessageSender } from "@/components/user-message";
+ import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
  import { useStableEvent } from "@/hooks/use-stable-event";
 +import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 +import { useAppSettings } from "@/hooks/use-settings";
@@ -102,10 +102,10 @@ index 1dee642087..da32daeb9c 100644
  import { useIsCompactFormFactor } from "@/constants/layout";
 -import { isNative, isWeb } from "@/constants/platform";
 +import { getIsElectron, isNative, isWeb } from "@/constants/platform";
+ import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
  import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
  import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
- import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
-@@ -1013,6 +1017,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1024,6 +1028,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -126,7 +126,7 @@ index 1dee642087..da32daeb9c 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1063,6 +1081,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1074,6 +1092,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -135,7 +135,7 @@ index 1dee642087..da32daeb9c 100644
          occurrenceKey={occurrenceKey}
          itemTimestampMs={phase === "complete" ? timestamp : undefined}
 diff --git a/packages/app/src/hooks/use-settings/storage.test.ts b/packages/app/src/hooks/use-settings/storage.test.ts
-index 408c87a6ba..5e146a1ae2 100644
+index 55b728a1b..2ef7cb28b 100644
 --- a/packages/app/src/hooks/use-settings/storage.test.ts
 +++ b/packages/app/src/hooks/use-settings/storage.test.ts
 @@ -101,6 +101,24 @@ describe("loadAppSettingsFromStorage", () => {
@@ -164,7 +164,7 @@ index 408c87a6ba..5e146a1ae2 100644
      const stored = {
        theme: "dark",
 diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
-index 58a2cf9d3e..20ca18c3f0 100644
+index 58a2cf9d3..20ca18c3f 100644
 --- a/packages/app/src/hooks/use-settings/storage.ts
 +++ b/packages/app/src/hooks/use-settings/storage.ts
 @@ -102,6 +102,7 @@ export interface AppSettings {
@@ -192,10 +192,10 @@ index 58a2cf9d3e..20ca18c3f0 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index a59ca53700..df5caf97a7 100644
+index 3a1e15d9b..6ec5eba69 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -2879,6 +2879,11 @@ export const en = {
+@@ -3009,6 +3009,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -208,10 +208,10 @@ index a59ca53700..df5caf97a7 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 50d5783aa6..88a3378c56 100644
+index 2445d7b30..11204ff46 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -2926,6 +2926,11 @@ export const fr: TranslationResources = {
+@@ -3067,6 +3067,11 @@ export const fr: TranslationResources = {
            side: "Sur le côté",
            explorer: "Barre latérale de l’explorateur",
          },
@@ -224,10 +224,10 @@ index 50d5783aa6..88a3378c56 100644
            explorerFiles: {
              label: "Clic sur un fichier dans la barre latérale de l’explorateur",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index e2be208734..c7f89cc9f6 100644
+index d941cad28..30d412cfe 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -2878,6 +2878,7 @@ export const ko: TranslationResources = {
+@@ -3011,6 +3011,7 @@ export const ko: TranslationResources = {
            side: "사이드 패널",
            explorer: "탐색기 사이드바",
          },
@@ -236,10 +236,10 @@ index e2be208734..c7f89cc9f6 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index b807785038..0ee0c32630 100644
+index 39674a0a8..797197288 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -2905,6 +2905,11 @@ export const ru: TranslationResources = {
+@@ -3044,6 +3044,11 @@ export const ru: TranslationResources = {
            side: "В боковой панели",
            explorer: "В панели проводника",
          },
@@ -252,10 +252,10 @@ index b807785038..0ee0c32630 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 9d47cad467..a352e86995 100644
+index 411c8d5cd..777a0dc65 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2832,6 +2832,11 @@ export const zhCN: TranslationResources = {
+@@ -2960,6 +2960,11 @@ export const zhCN: TranslationResources = {
            side: "侧边面板",
            explorer: "资源管理器侧边栏",
          },
@@ -268,7 +268,7 @@ index 9d47cad467..a352e86995 100644
            explorerFiles: {
              label: "点击资源管理器侧边栏中的文件",
 diff --git a/packages/app/src/screens/settings/open-location/open-location-section.tsx b/packages/app/src/screens/settings/open-location/open-location-section.tsx
-index fddc3e1f4b..2b75cfbeae 100644
+index fddc3e1f4..2b75cfbea 100644
 --- a/packages/app/src/screens/settings/open-location/open-location-section.tsx
 +++ b/packages/app/src/screens/settings/open-location/open-location-section.tsx
 @@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
@@ -324,15 +324,15 @@ index fddc3e1f4b..2b75cfbeae 100644
        </SettingsCard>
      </SettingsSection>
    );
-diff --git a/packages/app/src/screens/workspace/workspace-screen.tsx b/packages/app/src/screens/workspace/workspace-screen.tsx
-index b04f2a6d2c..85acd349b5 100644
---- a/packages/app/src/screens/workspace/workspace-screen.tsx
-+++ b/packages/app/src/screens/workspace/workspace-screen.tsx
-@@ -1305,6 +1305,7 @@ function WorkspaceScreenContent({
-       onOpenWorkspaceFile={openMarkdownPath}
+diff --git a/packages/app/src/screens/workspace/markdown-links.tsx b/packages/app/src/screens/workspace/markdown-links.tsx
+index 4b0d91f6b..296821f35 100644
+--- a/packages/app/src/screens/workspace/markdown-links.tsx
++++ b/packages/app/src/screens/workspace/markdown-links.tsx
+@@ -87,6 +87,7 @@ export function WorkspaceMarkdownLinks({
+       onOpenWorkspaceFile={onOpenWorkspaceFile}
        onOpenBrowserUrl={commands.create.browserUrl}
        toast={toast}
 +      onOpenUrlInBrowserTab={commands.create.browserUrl}
      >
-       {renderedWorkspaceScreen}
-     </WorkspaceMarkdownLinks>
+       <ForgeShorthandProvider
+         forge={descriptor?.forge}

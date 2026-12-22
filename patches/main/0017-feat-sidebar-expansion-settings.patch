@@ -6,7 +6,7 @@ Subject: [PATCH] Configure sidebar expansion around task activity
 Collapse idle sidebar sections and expand running task branches by default. Keep a manual fold until the branch's activity changes, and keep the branch being viewed open until navigation moves elsewhere, including while the sidebar is hidden. Expansion settings persist and are edited from the Workspaces header context menu.
 
 diff --git a/packages/app/src/components/sidebar/phone/index.browser.test.tsx b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
-index 33d3096986..740e8064b0 100644
+index 06e5e70d5..45f2835d9 100644
 --- a/packages/app/src/components/sidebar/phone/index.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
 @@ -40,6 +40,8 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -31,7 +31,7 @@ index 33d3096986..740e8064b0 100644
  const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
 new file mode 100644
-index 0000000000..b31e55a860
+index 000000000..b31e55a86
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
 @@ -0,0 +1,56 @@
@@ -93,7 +93,7 @@ index 0000000000..b31e55a860
 +});
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
 new file mode 100644
-index 0000000000..dc5a2903d0
+index 000000000..dc5a2903d
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.tsx
 @@ -0,0 +1,112 @@
@@ -210,7 +210,7 @@ index 0000000000..dc5a2903d0
 +  );
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
-index 830e0a304e..c579003f68 100644
+index 830e0a304..c579003f6 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
 @@ -19,6 +19,8 @@ import { CompactViewportContext } from "@/shell-layout/viewport-context";
@@ -234,10 +234,10 @@ index 830e0a304e..c579003f68 100644
  
  const SERVER_ID = "srv-mobile-cleanup";
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
-index 266de578e2..785b4552ff 100644
+index 463cfc7a4..1efec062e 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/model-provider.tsx
-@@ -63,6 +63,7 @@ import {
+@@ -62,6 +62,7 @@ import {
    resolveEffectiveSidebarSelection,
  } from "./projection";
  import { useProjectGroupNames } from "./project-group-names";
@@ -245,7 +245,7 @@ index 266de578e2..785b4552ff 100644
  import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
  
  const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
-@@ -1002,6 +1003,7 @@ export function SidebarModelProvider({
+@@ -1000,6 +1001,7 @@ export function SidebarModelProvider({
          />
        ) : null}
        {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
@@ -254,15 +254,16 @@ index 266de578e2..785b4552ff 100644
      </SidebarModelStoresContext.Provider>
    );
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
-index 2dfdbcb4ab..d72317bb77 100644
+index 543f0d009..f0d860f8b 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/model.test.tsx
-@@ -6,12 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+@@ -5,13 +5,15 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
  import { act, cleanup, renderHook } from "@testing-library/react";
  import { memo, type ReactNode } from "react";
- import { useLocalSearchParams, usePathname } from "expo-router";
 -import { afterEach, describe, expect, it, vi } from "vitest";
 +import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
  import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
  import { defaultHostAppearance } from "@/hosts/appearance";
  import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -286,21 +287,21 @@ index 2dfdbcb4ab..d72317bb77 100644
 +
    afterEach(() => {
      cleanup();
-     vi.mocked(usePathname).mockReturnValue("/");
+     act(() => {
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx
 new file mode 100644
-index 0000000000..80414488a6
+index 000000000..8c06c6fda
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.test.tsx
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,217 @@
 +/**
 + * @vitest-environment jsdom
 + */
 +import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 +import { act, cleanup, render } from "@testing-library/react";
-+import { usePathname } from "expo-router";
-+import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, expect, it } from "vitest";
 +import { defaultHostAppearance } from "@/hosts/appearance";
++import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 +import { getHostRuntimeStore } from "@/runtime/host-runtime";
 +import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 +import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -315,6 +316,7 @@ index 0000000000..80414488a6
 +const SERVER_ID = "srv-expansion-test";
 +const store = useSidebarCollapsedSectionsStore;
 +const expansion = useSidebarExpansionStore;
++let routeStore = createMemoryRouteLocationStore();
 +
 +function setHostProfiles(hosts: HostProfile[]): void {
 +  (
@@ -378,16 +380,18 @@ index 0000000000..80414488a6
 +}
 +
 +const sidebar = (active: boolean) => (
-+  <SidebarModelProvider active={active}>
-+    <span />
-+  </SidebarModelProvider>
++  <RouteLocationProvider store={routeStore}>
++    <SidebarModelProvider active={active}>
++      <span />
++    </SidebarModelProvider>
++  </RouteLocationProvider>
 +);
 +
 +beforeEach(() => {
 +  expansion.getState().synchronize([]);
 +  expansion.getState().resetSettings();
 +  useSidebarViewStore.getState().setGroupMode("project");
-+  vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/selected`);
++  routeStore = createMemoryRouteLocationStore(`/h/${SERVER_ID}/workspace/selected`);
 +  const now = "2026-12-10T00:00:00.000Z";
 +  act(() => {
 +    setHostProfiles([
@@ -414,7 +418,6 @@ index 0000000000..80414488a6
 +
 +afterEach(() => {
 +  cleanup();
-+  vi.mocked(usePathname).mockReturnValue("/");
 +  act(() => {
 +    useSidebarViewStore.getState().setGroupMode("project");
 +    setHostProfiles([]);
@@ -449,7 +452,9 @@ index 0000000000..80414488a6
 +  expect(store.getState().collapsedWorkspaceGroupKeys.has(moved)).toBe(false);
 +  seed(makeWorkspace("selected", "done", { pinnedAt: "2026-12-10T10:00:00.000Z" }));
 +  expect(store.getState().collapsedPinned).toBe(false);
-+  vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/other`);
++  act(() => {
++    routeStore.setPathname(`/h/${SERVER_ID}/workspace/other`);
++  });
 +  view.rerender(sidebar(true));
 +  expect(store.getState().collapsedPinned).toBe(true);
 +});
@@ -508,7 +513,7 @@ index 0000000000..80414488a6
 +});
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx
 new file mode 100644
-index 0000000000..c8b195d710
+index 000000000..c8b195d71
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-expansion-sync.tsx
 @@ -0,0 +1,121 @@
@@ -634,7 +639,7 @@ index 0000000000..c8b195d710
 +  return null;
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
-index bb5527ba6e..911f7c4b5e 100644
+index bb5527ba6..911f7c4b5 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
 @@ -23,6 +23,7 @@ import {
@@ -667,19 +672,19 @@ index bb5527ba6e..911f7c4b5e 100644
  
  function GroupLevelHeader({
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
-index 06303cd3a0..b6af01d954 100644
+index 3961c79d3..a83e3f587 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
-@@ -84,6 +84,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
+@@ -50,6 +50,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
  import type { MobilePanelSelection } from "@/stores/panel-store";
- import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
  import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 +import { useSidebarExpansionStore } from "@/stores/sidebar-expansion-store";
 +import { DEFAULT_SIDEBAR_EXPANSION_SETTINGS } from "@/stores/sidebar-expansion-store/state";
  import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
  import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
  import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
-@@ -100,6 +102,10 @@ beforeAll(async () => {
+@@ -67,6 +69,10 @@ beforeAll(async () => {
  beforeEach(() => {
    vi.stubGlobal("React", React);
    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -690,9 +695,9 @@ index 06303cd3a0..b6af01d954 100644
  });
  
  const SERVER_A = "srv-switch-a";
-@@ -1178,13 +1184,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
-       testRouter.setRoute(input.initialRoute ?? "/");
-     });
+@@ -1125,13 +1131,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+     await page.viewport(390, 844);
+     const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
      seedHosts(input.hosts, { groupMode: input.groupMode });
 -    if (input.collapsedProjectKeys) {
 -      act(() => {
@@ -704,7 +709,7 @@ index 06303cd3a0..b6af01d954 100644
  
      let setActive!: (active: boolean) => void;
      let visualRenders = 0;
-@@ -1247,6 +1246,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+@@ -1196,6 +1195,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
      await expect
        .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
        .not.toBeNull();
@@ -720,7 +725,7 @@ index 06303cd3a0..b6af01d954 100644
      return {
        container,
 diff --git a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx b/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
-index ada4ba4cb7..2983b54256 100644
+index ada4ba4cb..2983b5425 100644
 --- a/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
 +++ b/packages/app/src/components/workspace-shortcut-targets-subscriber.test.tsx
 @@ -11,6 +11,8 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -744,7 +749,7 @@ index ada4ba4cb7..2983b54256 100644
      });
 diff --git a/packages/app/src/stores/sidebar-expansion-store/index.ts b/packages/app/src/stores/sidebar-expansion-store/index.ts
 new file mode 100644
-index 0000000000..beb9f0e34a
+index 000000000..beb9f0e34
 --- /dev/null
 +++ b/packages/app/src/stores/sidebar-expansion-store/index.ts
 @@ -0,0 +1,221 @@
@@ -971,7 +976,7 @@ index 0000000000..beb9f0e34a
 +});
 diff --git a/packages/app/src/stores/sidebar-expansion-store/state.test.ts b/packages/app/src/stores/sidebar-expansion-store/state.test.ts
 new file mode 100644
-index 0000000000..72ece65b1a
+index 000000000..72ece65b1
 --- /dev/null
 +++ b/packages/app/src/stores/sidebar-expansion-store/state.test.ts
 @@ -0,0 +1,164 @@
@@ -1141,7 +1146,7 @@ index 0000000000..72ece65b1a
 +});
 diff --git a/packages/app/src/stores/sidebar-expansion-store/state.ts b/packages/app/src/stores/sidebar-expansion-store/state.ts
 new file mode 100644
-index 0000000000..4b9e3a38dd
+index 000000000..4b9e3a38d
 --- /dev/null
 +++ b/packages/app/src/stores/sidebar-expansion-store/state.ts
 @@ -0,0 +1,74 @@
