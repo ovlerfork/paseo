@@ -5,7 +5,7 @@ Subject: [PATCH] fix(docker): add optional ssh runtime
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index 13d9b1c787..3b933d5b78 100644
+index 85843fbec1..f5da1d1578 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
 @@ -108,6 +108,7 @@ RUN set -eux; \
@@ -16,7 +16,15 @@ index 13d9b1c787..3b933d5b78 100644
        pipx \
        procps \
        python3-venv \
-@@ -205,7 +206,7 @@ RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
+@@ -128,6 +129,7 @@ RUN set -eux; \
+       tar -C /usr/local --strip-components=1 -xJf "${node_tmp}/${node_archive}"; \
+       rm -rf "${node_tmp}"; \
+     fi; \
++    rm -f /etc/ssh/ssh_host_*; \
+     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then \
+       ln -s /usr/bin/fdfind /usr/local/bin/fd; \
+     fi; \
+@@ -205,7 +207,7 @@ RUN chmod +x /usr/local/bin/paseo-docker-entrypoint
  
  WORKDIR /workspace
  
@@ -26,7 +34,7 @@ index 13d9b1c787..3b933d5b78 100644
  
  HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 diff --git a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
-index a9138d41f4..a32c3652ed 100644
+index a9138d41f4..bd1f80f048 100644
 --- a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 +++ b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 @@ -33,6 +33,8 @@ home_default PASEO_HOME "/.paseo"
@@ -47,7 +55,7 @@ index a9138d41f4..a32c3652ed 100644
  export CLAUDE_CONFIG_DIR
  export CODEX_HOME
  export XDG_CONFIG_HOME
-@@ -75,6 +79,48 @@ ensure_dir "$XDG_DATA_HOME"
+@@ -75,6 +79,64 @@ ensure_dir "$XDG_DATA_HOME"
  ensure_dir "$XDG_STATE_HOME"
  ensure_dir "$XDG_CACHE_HOME"
  
@@ -79,10 +87,26 @@ index a9138d41f4..a32c3652ed 100644
 +    chown -R paseo:paseo "$ssh_dir"
 +  fi
 +  install -d -m 755 /run/sshd
-+  ssh-keygen -A
++
++  # Host keys live with the persistent daemon state, so they are unique to this
++  # deployment and survive container recreation. Never use keys from /etc/ssh:
++  # keys baked into an image are shared by everyone who can pull it.
++  local host_key_dir="$PASEO_HOME/ssh-host-keys"
++  local host_key_args=()
++  local key_type host_key
++  install -d -m 700 -o root -g root "$host_key_dir"
++  for key_type in ed25519 ecdsa rsa; do
++    host_key="$host_key_dir/ssh_host_${key_type}_key"
++    if [[ ! -s "$host_key" ]]; then
++      rm -f "$host_key"
++      ssh-keygen -q -t "$key_type" -N "" -f "$host_key"
++    fi
++    host_key_args+=(-h "$host_key")
++  done
 +
 +  echo "[paseo] starting sshd on port ${PASEO_SSH_PORT} for ${PASEO_RUNTIME_USER}"
 +  /usr/sbin/sshd \
++    "${host_key_args[@]}" \
 +    -o AuthorizedKeysFile=.ssh/authorized_keys \
 +    -o KbdInteractiveAuthentication=no \
 +    -o PasswordAuthentication=no \
@@ -126,10 +150,10 @@ index 1f1d5cd532..5657d95f29 100644
 +#   paseo_ssh_authorized_keys:
 +#     file: ./paseo_ssh_authorized_keys.pub
 diff --git a/docs/docker.md b/docs/docker.md
-index dbdbc75be0..6e84bf7e38 100644
+index dbdbc75be0..9405622f2a 100644
 --- a/docs/docker.md
 +++ b/docs/docker.md
-@@ -70,6 +70,49 @@ services:
+@@ -70,6 +70,62 @@ services:
        - ./workspace:/workspace
  ```
  
@@ -176,10 +200,23 @@ index dbdbc75be0..6e84bf7e38 100644
 +image with `PASEO_RUNTIME_USER=root`, connect as `root`; root SSH login still
 +requires a key.
 +
++The image ships no SSH host keys. When SSH is enabled, the container generates
++any missing keys in `$PASEO_HOME/ssh-host-keys` (by default
++`/home/paseo/.paseo/ssh-host-keys`), readable by root only. They persist with
++the volume that holds `PASEO_HOME`, so a recreated container keeps the same
++fingerprints. With `PASEO_RUNTIME_USER=root` the default directory is
++`/root/.paseo/ssh-host-keys`; mount a volume on `/root` to keep it.
++
++Print the fingerprints to check them against what your SSH client shows:
++
++```bash
++docker compose exec paseo sh -c 'cat /home/paseo/.paseo/ssh-host-keys/*.pub | ssh-keygen -lf -'
++```
++
  ## Installing Agents
  
  The base image does not preinstall Claude Code, Codex, OpenCode, Copilot, Pi, or
-@@ -122,11 +165,14 @@ or `compose.environment`; Paseo passes them to launched agents.
+@@ -122,11 +178,14 @@ or `compose.environment`; Paseo passes them to launched agents.
  
  The image defaults:
  
