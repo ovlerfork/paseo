@@ -5,9 +5,10 @@ Subject: [PATCH] feat: switch workspace tabs with the mouse wheel
 
 
 diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
+index 850ae62a1f..dcde80b8eb 100644
 --- a/packages/app/src/screens/workspace/tabs/tab-strip.tsx
 +++ b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
-@@ -49,6 +49,10 @@ import {
+@@ -50,6 +50,10 @@ import {
    WorkspaceTabIcon,
    type WorkspaceTabPresentation,
  } from "@/screens/workspace/workspace-tab-presentation";
@@ -18,9 +19,9 @@ diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/ap
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
  import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
  import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-@@ -975,6 +979,32 @@ export function TabStrip({
-     }
-   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
+@@ -777,6 +781,32 @@ export function TabStrip({
+     [allowShrink],
+   );
  
 +  const tabWheelStateRef = useRef(createTabWheelState());
 +  const handleTabsWheel = useCallback(
@@ -36,30 +37,30 @@ diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/ap
 +        deltaX: event.deltaX,
 +        deltaY: event.deltaY,
 +        now: Date.now(),
-+        tabIds: displayedTabs.map((item) => item.tab.tabId),
-+        activeTabId: displayedTabs.find((item) => item.isActive)?.tab.tabId ?? null,
++        tabIds: tabs.map((item) => item.tab.tabId),
++        activeTabId: tabs.find((item) => item.isActive)?.tab.tabId ?? null,
 +      });
 +      if (target) onSelect(target);
 +    },
-+    [displayedTabs, layout.requiresHorizontalScrollFallback, onSelect],
++    [layout.requiresHorizontalScrollFallback, onSelect, tabs],
 +  );
 +  const tabsWheelProps = useMemo(
 +    () => (isWeb ? ({ onWheel: handleTabsWheel } as object) : undefined),
 +    [handleTabsWheel],
 +  );
 +
-   const handleDragEnd = useCallback(
-     (nextTabs: TabStripItem[]) => {
-       onReorder(nextTabs.map((item) => item.tab.tabId));
-@@ -1100,7 +1130,7 @@ export function TabStrip({
-         ))}
-       </View>
+   const onSidebar = rail === "sidebar";
+ 
+   const renderTab = useCallback(
+@@ -865,7 +895,7 @@ export function TabStrip({
+       onPointerLeave={clearPointer}
+     >
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
 -      <View style={styles.tabsScrollContainer}>
 +      <View style={styles.tabsScrollContainer} {...tabsWheelProps}>
-         <Animated.ScrollView
-           ref={tabsScrollRef}
-           horizontal
+         {layout.requiresHorizontalScrollFallback ? (
+           <OverflowTabScrollView scrollRef={tabsScrollRef} rail={rail}>
+             {tabItems}
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 new file mode 100644
 index 0000000000..ccd229848d
