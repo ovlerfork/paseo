@@ -5,7 +5,7 @@ Run a Claude Code binary with the marking plugin against a stand-in Messages API
 request bodies it sends: the text Claude Code adds on its own (reminders, a mentioned file, tool denials,
 approval requests and hook errors, command output, a compaction summary, skill and command prompts) is
 marked; the person's prompts, typed slash commands, the arguments typed after a skill or command, a reason
-typed when rejecting a tool call, and the command, command name or hook text a tool result quotes are not.
+typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
 subagent's rejected tool call come from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
@@ -712,6 +712,10 @@ def main():
             "please RUNTOOL[head -n1 /etc/hostname] now",
             f"please RUNTOOL[{DENIED_COMMAND}] now",
             f"please WRITE[{Path(tmp) / 'engine-texts' / 'cwd' / 'written.txt'}] now",
+            # redirections, not with echo, which the deny rule below refuses
+            "please RUNTOOL[ls > redirected-inside] now",
+            f"please RUNTOOL[ls > {Path(tmp) / 'redirected-outside'}] now",
+            "please RUNTOOL[cat < /etc/hostname] now",
         ]
         args = ["--permission-mode", "default", "--disallowedTools", "Bash(echo:*)"]
         results = result_blocks(
@@ -747,20 +751,36 @@ def main():
             "hook ask: a reason the hook gives is sent alone, unmarked",
             result_with(results, HOOK_ASK_REASON) == [HOOK_ASK_REASON],
         )
+
+        def path_check(what, results, text, start):
+            """A path check's sentence, the command name included, reaches the model as one marked block."""
+            blocks = result_with(results, text)
+            check(what, len(blocks) == 1 and all_marked(blocks, start))
+
         for where in ("inside", "outside"):
-            blocks = result_with(results, f"needs approval. The path is {where}")
-            check(
-                f"approval: the command name stays unmarked, the rest of the approval request for a path {where} the working directories is marked",
-                len(blocks) == 2
-                and blocks[0] == "touch"
-                and all_marked(blocks[1:], " in '"),
+            path_check(
+                f"approval: the whole request for a path {where} the working directories is one marked block",
+                results,
+                f"made-{where}' needs approval. The path is {where}",
+                "touch in '",
             )
-        blocks = result_with(results, "was blocked. For security")
-        check(
-            "path blocked: the command name stays unmarked, the rest is marked",
-            len(blocks) == 2
-            and blocks[0] == "head"
-            and all_marked(blocks[1:], " in '"),
+            path_check(
+                f"approval: the whole request for an output redirection {where} the working directories is one marked block",
+                results,
+                f"redirected-{where}' needs approval. The path is {where}",
+                "Output redirection to '",
+            )
+        path_check(
+            "path blocked: the whole refusal of a command is one marked block",
+            results,
+            "was blocked. For security",
+            "head in '/etc/hostname' was blocked.",
+        )
+        path_check(
+            "path blocked: the whole refusal of an input redirection is one marked block",
+            results,
+            "Input redirection from",
+            "Input redirection from '/etc/hostname' was blocked.",
         )
         check(
             "deny rule: the agent's command is sent in its own block as written, unmarked, the rest marked",
@@ -778,6 +798,28 @@ def main():
                 "Claude requested permissions to write to ",
             ),
         )
+
+        # with more than five working directories Claude Code cuts the list it quotes short
+        added = [Path(tmp) / f"added-{i}" for i in range(5)]
+        for directory in added:
+            directory.mkdir()
+        prompts = [
+            f"please RUNTOOL[touch {Path(tmp) / 'made-outside'}] now",
+            "please RUNTOOL[head -n1 /etc/hostname] now",
+        ]
+        args = ["--permission-mode", "default", "--add-dir", *map(str, added)]
+        many = result_blocks(session("many-directories", prompts, args))
+        for text, start in (
+            ("needs approval", "touch in '"),
+            ("was blocked", "head in '"),
+        ):
+            blocks = result_with(many, text)
+            check(
+                f"many directories: a path check's '{text}' with a cut-short directory list is one marked block",
+                len(blocks) == 1
+                and all_marked(blocks, start)
+                and ", and 1 more" in blocks[0],
+            )
 
         def deny(request):
             if "sdk-message" in json.dumps(request.get("input")):
@@ -810,7 +852,7 @@ def main():
         )
         check(
             "engine texts: no tool result has a block of only whitespace",
-            all(b.strip() for blocks in results + sdk + plan for b in blocks),
+            all(b.strip() for blocks in results + many + sdk + plan for b in blocks),
         )
 
         blocks = user_blocks(

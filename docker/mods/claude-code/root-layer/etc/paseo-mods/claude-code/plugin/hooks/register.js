@@ -2,8 +2,8 @@
  * Marks the text Claude Code adds to the user turn on its own (reminders, mentioned files, command output,
  * tool denials, approval requests and hook errors, a compaction summary, skill and command prompts), so the
  * model can tell it from what the person typed. The person's prompts, typed slash commands, the arguments typed
- * after a skill or command, the reason typed when rejecting a tool call, and the command, command name or hook
- * output Claude Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
+ * after a skill or command, the reason typed when rejecting a tool call, and the command or hook output Claude
+ * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
  * @type {import('claude-code').Register}
  */
@@ -31,6 +31,10 @@ const ENGINE_RESULT = [
   /^\[Tool result left out:/,
   /^\[This call's result was here/,
   /^\[Tool call went to the user's app/,
+  // a shell command or redirection that touches a path, the command's name included; the list of working
+  // directories may be cut short ("…, and 5 more")
+  /^(?:\S+ in|Output redirection to) '[^\n]*' needs approval\. The path is (?:inside the working directories for this session \('[^\n]*\), and Claude Code asks before a shell command creates, changes or removes files there|outside the working directories for this session \('[^\n]*\)\. Allowing runs the command as written)\.$/,
+  /^(?:\S+ in|Output redirection to|Input redirection from) '[^\n]*' was blocked\. For security, Claude Code may only [^\n]* the allowed working directories for this session: '[^\n]*\.$/,
 ];
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
@@ -129,11 +133,6 @@ const REJECTION_LEAD = /^(?:The user doesn't want to proceed with this tool use\
 // a deny rule matched the agent's command, which Claude Code quotes as it was written, newlines and all: it
 // ends at the last " has been denied." (the command may hold the phrase itself)
 const DENIED_COMMAND = /^(Permission to use \S+ with command )([\s\S]*)( has been denied\.(?: An? \w+ deny rule from [^\n]*)?)$/;
-// a shell command that touches a path: the command's name comes first, the rest is Claude Code's
-const PATH_CHECK = [
-  /^(\S[^\n]*?)( in '[^\n]*' needs approval\. The path is (?:inside the working directories for this session \('[^\n]*'\), and Claude Code asks before a shell command creates, changes or removes files there|outside the working directories for this session \('[^\n]*'\)\. Allowing runs the command as written)\.)$/,
-  /^(\S[^\n]*?)( in '[^\n]*' was blocked\. For security, Claude Code may only [^\n]* the allowed working directories for this session: '[^\n]*'\.)$/,
-];
 // a PreToolUse hook stopped the call: after this lead comes the hook's reason, or "[<hook command>]: " and
 // what the hook wrote to stderr; the hook's text is not Claude Code's, its stand-ins for none are
 const HOOK_ERROR = /^PreToolUse:\S+ hook error: /;
@@ -147,8 +146,6 @@ const markResult = (t) => {
   if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
   const denied = t.match(DENIED_COMMAND);
   if (denied) return denied[2].trim() === "" ? [wrap(t)] : [wrap(denied[1]), denied[2], wrap(denied[3])];
-  const path = PATH_CHECK.map((r) => t.match(r)).find(Boolean);
-  if (path) return [path[1], wrap(path[2])];
   const hook = t.match(HOOK_ERROR)?.[0];
   if (hook) {
     const label = t.slice(hook.length).match(HOOK_LABEL)?.[0] ?? "";
