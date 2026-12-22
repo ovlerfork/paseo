@@ -4,11 +4,10 @@ Date: Sat, 7 Nov 2026 22:05:38 +0000
 Subject: [PATCH] feat: switch workspace tabs with the mouse wheel
 
 
-diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
-index 9897c2b6ff..acd427ed10 100644
---- a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
-+++ b/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx
-@@ -67,6 +67,10 @@ import {
+diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
+--- a/packages/app/src/screens/workspace/tabs/tab-strip.tsx
++++ b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
+@@ -49,6 +49,10 @@ import {
    WorkspaceTabIcon,
    type WorkspaceTabPresentation,
  } from "@/screens/workspace/workspace-tab-presentation";
@@ -17,9 +16,9 @@ index 9897c2b6ff..acd427ed10 100644
 +  resolveWheelTabTarget,
 +} from "@/screens/workspace/workspace-tab-wheel";
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
- import {
-   buildWorkspaceDesktopTabActions,
-@@ -1408,6 +1412,32 @@ function ResolvedWorkspaceDesktopTabsRow({
+ import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
+ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+@@ -975,6 +979,32 @@ export function TabStrip({
      }
    }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
  
@@ -40,9 +39,9 @@ index 9897c2b6ff..acd427ed10 100644
 +        tabIds: displayedTabs.map((item) => item.tab.tabId),
 +        activeTabId: displayedTabs.find((item) => item.isActive)?.tab.tabId ?? null,
 +      });
-+      if (target) onNavigateTab(target);
++      if (target) onSelect(target);
 +    },
-+    [displayedTabs, layout.requiresHorizontalScrollFallback, onNavigateTab],
++    [displayedTabs, layout.requiresHorizontalScrollFallback, onSelect],
 +  );
 +  const tabsWheelProps = useMemo(
 +    () => (isWeb ? ({ onWheel: handleTabsWheel } as object) : undefined),
@@ -50,9 +49,9 @@ index 9897c2b6ff..acd427ed10 100644
 +  );
 +
    const handleDragEnd = useCallback(
-     (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
-       onReorderTabs(nextTabs.map((tab) => tab.tab));
-@@ -1561,7 +1591,7 @@ function ResolvedWorkspaceDesktopTabsRow({
+     (nextTabs: TabStripItem[]) => {
+       onReorder(nextTabs.map((item) => item.tab.tabId));
+@@ -1100,7 +1130,7 @@ export function TabStrip({
          ))}
        </View>
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
