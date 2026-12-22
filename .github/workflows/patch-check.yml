@@ -117,7 +117,7 @@ jobs:
         working-directory: patchset
         run: |
           set -euo pipefail
-          bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh .github/workflows/mod-publish-policy.sh tests/*.sh
+          bash -n scripts/*.sh .github/workflows/docker-publish-policy.sh .github/workflows/mod-publish-policy.sh .github/workflows/macos-dmg-rerun-policy.sh tests/*.sh
 
       - name: Run publish policy tests
         if: matrix.slot == 'main' && steps.apply.outputs.scope != 'none'
@@ -130,6 +130,7 @@ jobs:
           bash tests/apply-series.test.sh
           bash tests/docker-only-patch.test.sh
           bash tests/publish-mods-policy.test.sh
+          bash tests/macos-dmg-rerun-policy.test.sh
           bash tests/app-checks.test.sh
 
       - name: Dispatch development image publish

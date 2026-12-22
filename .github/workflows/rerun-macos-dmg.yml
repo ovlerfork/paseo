@@ -1,0 +1,42 @@
+name: Re-run Dropped macOS Disk Image
+
+# GitHub sometimes drops a queued macOS job without giving it a runner. This sweep re-runs
+# the failed jobs of a Fork Release Build run when that is the only thing that went wrong.
+on:
+  schedule:
+    - cron: "27 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: rerun-macos-dmg
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout rerun policy
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/workflows
+
+      - name: Re-run a disk image job that got no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/workflows/macos-dmg-rerun-policy.sh
+          # Runs of older commits are left alone, so their releases are never touched.
+          head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/patchset" --jq '.object.sha')"
+          run_id="$(macos_dmg_rerun_pick "${GITHUB_REPOSITORY}" "${head_sha}")"
+          if [[ -z "${run_id}" ]]; then
+            echo "Nothing to re-run for ${head_sha}."
+            exit 0
+          fi
+          gh run rerun "${run_id}" --failed --repo "${GITHUB_REPOSITORY}"
+          echo "Re-ran the failed jobs of ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}."
