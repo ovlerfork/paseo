@@ -54,6 +54,10 @@ fi
 # program that starts Claude Code is replaced by a short wrapper script that adds the plugin to the plugin
 # directories (after any the person set) and runs the installed program, which is kept beside it as
 # "<name>.stock". Reinstalling with pnpm rewrites the program, so this runs after every install.
+# The wrapper also signs in with a long-lived token (from "claude setup-token") when the config directory holds
+# one in .long-lived-token, on a single line: it passes the token in CLAUDE_CODE_OAUTH_TOKEN unless that is
+# already set. The file is read at each start and the token is never put on a command line. With no token file,
+# Claude Code uses its stored sign-in.
 # Any failure puts the stock program back: a failing hook would stop the container from starting.
 enable_marking_plugin() {
   local shim stock wrapper plugin_dir="/etc/paseo-mods/claude-code/plugin"
@@ -66,6 +70,11 @@ enable_marking_plugin() {
     printf '%s\n' '#!/bin/sh'
     printf '%s\n' "CLAUDE_CODE_PLUGIN_DIRS=\"\${CLAUDE_CODE_PLUGIN_DIRS:+\$CLAUDE_CODE_PLUGIN_DIRS:}${plugin_dir}\""
     printf '%s\n' 'export CLAUDE_CODE_PLUGIN_DIRS'
+    printf '%s\n' 'claude_token_file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.long-lived-token"'
+    printf '%s\n' 'if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -r "$claude_token_file" ]; then'
+    printf '%s\n' '  IFS= read -r CLAUDE_CODE_OAUTH_TOKEN < "$claude_token_file"'
+    printf '%s\n' '  [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || export CLAUDE_CODE_OAUTH_TOKEN'
+    printf '%s\n' 'fi'
     printf '%s\n' 'exec "$(dirname "$0")/claude.stock" "$@"'
   } > "$wrapper" || { rm -f "$wrapper"; echo "cannot write ${wrapper}"; return 1; }
   chmod 755 "$wrapper" || { rm -f "$wrapper"; return 1; }
