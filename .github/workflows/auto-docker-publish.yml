@@ -405,7 +405,7 @@ jobs:
           - name: default
             cache_scope: paseo-source
             release_moving_tag: latest
-            runtime_image: node:24.16.0-bookworm-slim
+            runtime_image: node:24.24.0-bookworm-slim
             runtime_user: paseo
             variant: ""
           - name: ubuntu-sandbox
