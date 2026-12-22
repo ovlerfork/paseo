@@ -62,13 +62,13 @@ diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b
            horizontal
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..7459e928e2
+index 0000000000..889a3ad4b9
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,212 @@
 +import { PortalProvider } from "@gorhom/portal";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-+import React, { act, type ReactNode } from "react";
++import React, { act, useState, type ReactNode } from "react";
 +import { createRoot } from "react-dom/client";
 +import { I18nextProvider } from "react-i18next";
 +import { afterEach, describe, expect, it, vi } from "vitest";
@@ -92,12 +92,13 @@ index 0000000000..7459e928e2
 +
 +const NOOP = () => {};
 +const IDS = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
-+const TABS = IDS.map((id) => ({
-+  tab: { key: id, tabId: id, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
-+  isActive: id === "f",
-+  isCloseHovered: false,
-+  isClosingTab: false,
-+}));
++const tabsWithActive = (activeId: string) =>
++  IDS.map((id) => ({
++    tab: { key: id, tabId: id, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
++    isActive: id === activeId,
++    isCloseHovered: false,
++    isClosingTab: false,
++  }));
 +const INTENT: ShellIntent = {
 +  chromeEnabled: true,
 +  focusMode: false,
@@ -142,7 +143,9 @@ index 0000000000..7459e928e2
 +  );
 +}
 +
-+function Rail({ onNavigateTab }: { onNavigateTab: (tabId: string) => void }) {
++/** Tab "f" starts active; without `onNavigateTab`, a selection moves the active tab. */
++function Rail({ onNavigateTab }: { onNavigateTab?: (tabId: string) => void }) {
++  const [activeId, setActiveId] = useState("f");
 +  return (
 +    <ViewportProvider>
 +      <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
@@ -152,11 +155,11 @@ index 0000000000..7459e928e2
 +              paneId="pane"
 +              isFocused
 +              ownsKeyboardShortcuts={false}
-+              tabs={TABS}
++              tabs={tabsWithActive(activeId)}
 +              availableWidth={400}
 +              workspace={workspaceRef("srv", "ws")}
 +              setHoveredCloseTabKey={NOOP}
-+              onNavigateTab={onNavigateTab}
++              onNavigateTab={onNavigateTab ?? setActiveId}
 +              onCloseTab={NOOP}
 +              onCopyResumeCommand={NOOP}
 +              onCopyAgentId={NOOP}
@@ -178,14 +181,9 @@ index 0000000000..7459e928e2
 +  );
 +}
 +
-+/**
-+ * Sends one real wheel movement over an overflowing row whose active tab and scroll position are
-+ * both away from the ends. `onNavigateTab` leaves the active tab alone, so any scrolling comes from
-+ * the wheel itself and not from revealing a newly selected tab.
-+ */
-+async function wheelOverOverflowingRow(gesture: "wheel" | "shift+wheel") {
++/** Renders an overflowing row and waits for its tabs. */
++async function renderOverflowingRow(onNavigateTab?: (tabId: string) => void) {
 +  ensurePanelsRegistered();
-+  const onNavigateTab = vi.fn();
 +  await act(async () => {
 +    root.render(
 +      <Providers>
@@ -198,49 +196,87 @@ index 0000000000..7459e928e2
 +  // Chips appear after their labels are resolved and measured; let the row settle before reading.
 +  await new Promise((resolve) => setTimeout(resolve, 500));
 +  const strip = locator.element() as HTMLElement;
-+  const maxScrollLeft = strip.scrollWidth - strip.clientWidth;
-+  expect(maxScrollLeft).toBeGreaterThan(300);
-+  strip.scrollLeft = Math.round(maxScrollLeft / 3);
-+  const scrollLeftBefore = strip.scrollLeft;
++  expect(strip.scrollWidth - strip.clientWidth).toBeGreaterThan(300);
++  return { locator, strip };
++}
 +
-+  const events: Pick<WheelEvent, "deltaX" | "deltaY" | "shiftKey" | "defaultPrevented">[] = [];
-+  const record = ({ deltaX, deltaY, shiftKey, defaultPrevented }: WheelEvent) => {
-+    events.push({ deltaX, deltaY, shiftKey, defaultPrevented });
-+  };
-+  document.addEventListener("wheel", record);
++/** Sends one real wheel movement and waits for the browser's own scrolling to land. */
++async function sendWheel(
++  locator: ReturnType<typeof page.getByTestId>,
++  delta: { x?: number; y?: number },
++) {
++  const received = vi.fn();
++  document.addEventListener("wheel", received);
 +  try {
-+    if (gesture === "shift+wheel") await userEvent.keyboard("{Shift>}");
-+    await userEvent.wheel(locator, { delta: { y: 100 } });
-+    await expect.poll(() => events.length).toBeGreaterThan(0);
++    await userEvent.wheel(locator, { delta });
++    await expect.poll(() => received.mock.calls.length).toBeGreaterThan(0);
 +    // The browser's own scrolling lands after the event has been dispatched.
 +    await new Promise((resolve) => setTimeout(resolve, 500));
 +  } finally {
-+    if (gesture === "shift+wheel") await userEvent.keyboard("{/Shift}");
-+    document.removeEventListener("wheel", record);
++    document.removeEventListener("wheel", received);
 +  }
++}
 +
-+  const measured = {
++/**
++ * Sends one wheel movement over a row whose active tab and scroll position are both away from the
++ * ends. The selection is only recorded and the active tab stays, so any scrolling comes from the
++ * wheel itself and not from revealing a newly selected tab.
++ */
++async function wheelOverOverflowingRow(delta: { x?: number; y?: number }) {
++  const onNavigateTab = vi.fn();
++  const { locator, strip } = await renderOverflowingRow(onNavigateTab);
++  strip.scrollLeft = Math.round((strip.scrollWidth - strip.clientWidth) / 3);
++  const scrollLeftBefore = strip.scrollLeft;
++  await sendWheel(locator, delta);
++  return {
 +    scrollLeftBefore,
 +    scrollLeftAfter: strip.scrollLeft,
-+    maxScrollLeft,
-+    activeTab: "f",
 +    selected: onNavigateTab.mock.calls.map(([tabId]) => tabId),
-+    events,
 +  };
-+  console.log(`[tab-wheel] WorkspaceDesktopTabsRow ${gesture} ${JSON.stringify(measured)}`);
-+  return measured;
 +}
 +
 +describe("wheel over an overflowing workspace tab row", () => {
-+  it.each(["wheel", "shift+wheel"] as const)(
-+    "%s scrolls the row and switches the tab",
-+    async (gesture) => {
-+      const measured = await wheelOverOverflowingRow(gesture);
++  it("vertical wheel selects the next tab without scrolling the row", async () => {
++    const result = await wheelOverOverflowingRow({ y: 100 });
 +
-+      expect(measured.scrollLeftAfter).toBeGreaterThan(measured.scrollLeftBefore);
-+      expect(measured.selected).toEqual(["g"]);
-+    },
-+  );
++    expect(result.selected).toEqual(["g"]);
++    expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
++  });
++
++  it("shift+wheel scrolls the row and switches the tab", async () => {
++    await userEvent.keyboard("{Shift>}");
++    try {
++      const result = await wheelOverOverflowingRow({ y: 100 });
++
++      expect(result.selected).toEqual(["g"]);
++      expect(result.scrollLeftAfter).toBeGreaterThan(result.scrollLeftBefore);
++    } finally {
++      await userEvent.keyboard("{/Shift}");
++    }
++  });
++
++  it("horizontal wheel scrolls the row without switching tabs", async () => {
++    const result = await wheelOverOverflowingRow({ x: 100 });
++
++    expect(result.selected).toEqual([]);
++    expect(result.scrollLeftAfter).toBeGreaterThan(result.scrollLeftBefore);
++  });
++
++  it("brings a newly selected off-view tab into the row", async () => {
++    const { locator, strip } = await renderOverflowingRow();
++    const next = page.getByTestId("workspace-tab-g").element();
++    strip.scrollLeft = 0;
++    expect(next.getBoundingClientRect().left).toBeGreaterThanOrEqual(
++      strip.getBoundingClientRect().right,
++    );
++
++    await sendWheel(locator, { y: 100 });
++
++    const row = strip.getBoundingClientRect();
++    const tab = page.getByTestId("workspace-tab-g").element().getBoundingClientRect();
++    expect(tab.left).toBeGreaterThanOrEqual(row.left - 1);
++    expect(tab.right).toBeLessThanOrEqual(row.right + 1);
++  });
 +});
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 new file mode 100644
@@ -382,3 +418,156 @@ index 0000000000..d572b8c4e7
 +  state.lastSwitchAt = now;
 +  return tabIds[nextIndex] ?? null;
 +}
+diff --git a/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
+index 2a1dc5150b..e37ccc254f 100644
+--- a/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
++++ b/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
+@@ -27,30 +27,6 @@ function createScrollableStrip(): HTMLDivElement {
+   return strip;
+ }
+ 
+-function recordWheelListener(strip: HTMLDivElement): () => number {
+-  const originalAddEventListener = strip.addEventListener.bind(strip);
+-  const originalRemoveEventListener = strip.removeEventListener.bind(strip);
+-  let added = 0;
+-  let removed = 0;
+-  strip.addEventListener = ((
+-    type: string,
+-    listener: EventListenerOrEventListenerObject,
+-    options?: boolean | AddEventListenerOptions,
+-  ) => {
+-    if (type === "wheel") added += 1;
+-    originalAddEventListener(type, listener, options);
+-  }) as typeof strip.addEventListener;
+-  strip.removeEventListener = ((
+-    type: string,
+-    listener: EventListenerOrEventListenerObject,
+-    options?: boolean | EventListenerOptions,
+-  ) => {
+-    if (type === "wheel") removed += 1;
+-    originalRemoveEventListener(type, listener, options);
+-  }) as typeof strip.removeEventListener;
+-  return () => added - removed;
+-}
+-
+ async function attachStripToHook(
+   strip: HTMLDivElement,
+   enabled = true,
+@@ -77,23 +53,16 @@ describe("useWorkspaceTabsScroll", () => {
+     expect(Object.keys(nativeWheelScroll)).toEqual(["useWorkspaceTabsScroll"]);
+   });
+ 
+-  it("pans a vertical wheel and prevents the browser default", async () => {
++  it("does not scroll the strip for a vertical wheel", async () => {
+     const strip = createScrollableStrip();
+-    const activeListeners = recordWheelListener(strip);
+-    const scrollViewHandle = { getScrollableNode: () => strip };
+-    const hook = await attachStripToHook(strip, true, scrollViewHandle);
+-    expect(activeListeners()).toBe(1);
++    const hook = await attachStripToHook(strip);
+     const event = wheel(120);
+ 
+-    expect(strip.scrollWidth).toBe(1600);
+-    expect(strip.clientWidth).toBe(800);
+-    expect(event.deltaY).toBe(120);
+     strip.dispatchEvent(event);
+ 
+-    expect(strip.scrollLeft).toBe(120);
+-    expect(event.defaultPrevented).toBe(true);
++    expect(strip.scrollLeft).toBe(0);
++    expect(event.defaultPrevented).toBe(false);
+     hook.unmount();
+-    expect(activeListeners()).toBe(0);
+     strip.remove();
+   });
+ 
+@@ -115,33 +84,4 @@ describe("useWorkspaceTabsScroll", () => {
+     hook.unmount();
+     strip.remove();
+   });
+-
+-  it("removes the listener when disabled or unmounted", async () => {
+-    const strip = createScrollableStrip();
+-    const hook = await attachStripToHook(strip);
+-
+-    await act(async () => {
+-      hook.rerender({ enabled: false });
+-    });
+-    strip.dispatchEvent(wheel(120));
+-    expect(strip.scrollLeft).toBe(0);
+-
+-    hook.unmount();
+-    strip.dispatchEvent(wheel(120));
+-    expect(strip.scrollLeft).toBe(0);
+-    strip.remove();
+-  });
+-
+-  it("normalizes line and page wheel deltas through the public hook", async () => {
+-    const strip = createScrollableStrip();
+-    const hook = await attachStripToHook(strip);
+-
+-    strip.dispatchEvent(wheel(3, { deltaMode: 1 }));
+-    expect(strip.scrollLeft).toBe(48);
+-    strip.dispatchEvent(wheel(1, { deltaMode: 2 }));
+-    expect(strip.scrollLeft).toBe(800);
+-
+-    hook.unmount();
+-    strip.remove();
+-  });
+ });
+diff --git a/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts b/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
+index 31cba08bd0..2fdb5356e7 100644
+--- a/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
++++ b/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
+@@ -1,11 +1,8 @@
+-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
++import { useLayoutEffect, useRef, type RefObject } from "react";
+ import type { ScrollView } from "react-native";
+-import {
+-  resolveWorkspaceTabsScrollElement,
+-  resolveWorkspaceTabsWheelScroll,
+-} from "./workspace-tabs-wheel-scroll-core";
++import { resolveWorkspaceTabsScrollElement } from "./workspace-tabs-wheel-scroll-core";
+ 
+-/** Scroll the overflowing strip on tab selection or a vertical mouse wheel. */
++/** Scroll the overflowing strip on tab selection. */
+ export function useWorkspaceTabsScroll(
+   enabled: boolean,
+   activeTabKey: string | null,
+@@ -36,36 +33,5 @@ export function useWorkspaceTabsScroll(
+     }
+   }, [enabled, activeTabKey]);
+ 
+-  useEffect(() => {
+-    if (!enabled) {
+-      return;
+-    }
+-    const node = resolveWorkspaceTabsScrollElement(scrollRef.current);
+-    if (!node) {
+-      return;
+-    }
+-    const handleWheel = (event: unknown) => {
+-      const wheelEvent = event as WheelEvent;
+-      const result = resolveWorkspaceTabsWheelScroll({
+-        scrollLeft: node.scrollLeft,
+-        scrollWidth: node.scrollWidth,
+-        clientWidth: node.clientWidth,
+-        deltaX: wheelEvent.deltaX,
+-        deltaY: wheelEvent.deltaY,
+-        deltaMode: wheelEvent.deltaMode,
+-        shiftKey: wheelEvent.shiftKey,
+-        ctrlKey: wheelEvent.ctrlKey,
+-      });
+-      if (!result.handled) {
+-        return;
+-      }
+-      node.scrollLeft = result.scrollLeft;
+-      wheelEvent.preventDefault();
+-    };
+-
+-    node.addEventListener("wheel", handleWheel, { passive: false });
+-    return () => node.removeEventListener("wheel", handleWheel);
+-  }, [enabled]);
+-
+   return scrollRef;
+ }
