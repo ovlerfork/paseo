@@ -471,10 +471,10 @@ index c4014edac8..ed59843a76 100644
    "project.suggestions.response": "workspace.read",
 diff --git a/packages/server/src/server/project-groups.test.ts b/packages/server/src/server/project-groups.test.ts
 new file mode 100644
-index 0000000000..5817c5a2d6
+index 0000000000..7b492ec726
 --- /dev/null
 +++ b/packages/server/src/server/project-groups.test.ts
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,230 @@
 +import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 +import os from "node:os";
 +import path from "node:path";
@@ -483,7 +483,9 @@ index 0000000000..5817c5a2d6
 +import { afterEach, beforeEach, expect, test } from "vitest";
 +
 +import { createTestLogger } from "../test-utils/test-logger.js";
++import { SessionAuthorization } from "./authorization/index.js";
 +import { setProjectGroup } from "./project-groups.js";
++import { checkInboundScope, createSessionScopeResolver } from "./session/session-scope-guard.js";
 +import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 +import { FileBackedProjectRegistry } from "./workspace-registry.js";
 +
@@ -680,6 +682,29 @@ index 0000000000..5817c5a2d6
 +  expect(updates).toEqual([]);
 +  expect(readFileSync(filePath, "utf8")).toBe(before);
 +});
++
++test("a scoped session can change the group of a project only inside its scope", async () => {
++  const resolver = createSessionScopeResolver({
++    authorization: new SessionAuthorization(["workspace.manage"], { projectIds: ["prj_00000004"] }),
++    listProjects: async () => [{ id: "prj_00000004" }, { id: "prj_00000005" }],
++    listWorkspaces: async () => [],
++    getAgent: async () => undefined,
++    getAgentSync: () => undefined,
++    getAgentsByHandle: async () => [],
++    listActiveWorkspaceIdsForProject: async () => [],
++    getTerminal: () => undefined,
++    getScheduleTarget: async () => undefined,
++  });
++  await resolver.refresh();
++  const check = (projectId: string) =>
++    checkInboundScope(
++      { type: "project.group.set.request", projectId, groupName: "Clients", requestId: "req-1" },
++      resolver,
++    );
++
++  expect(await check("prj_00000004")).toEqual({ allowed: true });
++  expect(await check("prj_00000005")).toMatchObject({ allowed: false });
++});
 diff --git a/packages/server/src/server/project-groups.ts b/packages/server/src/server/project-groups.ts
 new file mode 100644
 index 0000000000..4fb90c38c2
@@ -769,6 +794,26 @@ index c83cec6139..5ac34fe762 100644
        projectIconRevision: icon.revision,
        projectRootPath: project.rootPath,
        projectKind: project.kind,
+diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
+index 78ea5d9cf4..a33435967c 100644
+--- a/packages/server/src/server/session/session-scope-guard.ts
++++ b/packages/server/src/server/session/session-scope-guard.ts
+@@ -604,6 +604,7 @@ export const INBOUND_SCOPE_CHECKERS: {
+     ctx.allowsRawPath(msg.targetDirectory)
+       ? ALLOW
+       : deny("Clone target directory is outside session scope"),
++  "project.group.set.request": loc,
+   "project.icon.get.request": loc,
+   "project.icon.set.request": loc,
+   "project.list.request": "unrestricted",
+@@ -1087,6 +1088,7 @@ const OUTBOUND_FILTERS: {
+   "project.add.response": "unrestricted",
+   "project.create_directory.response": "unrestricted",
+   "project.github.clone.response": "unrestricted",
++  "project.group.set.response": "unrestricted",
+   "project.icon.get.response": "unrestricted",
+   "project.icon.set.response": "unrestricted",
+   "project.list.response": (msg, ctx) => ({
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
 index 56440804f4..5fa809f903 100644
 --- a/packages/server/src/server/websocket-server.ts
