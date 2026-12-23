@@ -2166,6 +2166,7 @@ export const PART = [
   " into the chat, so nothing was sent. ",
   " is THIS session — nothing was subscribed; you already know when your own turn ends.",
   " is UTF-32 little-endian (it starts FF FE 00 00), ",
+  " is a symlink. A repository-committed symlink ",
   " is already being resumed, so this message was not delivered. It can be sent again once that resume has ended.",
   " is an existing document and this update carried no if_version — nothing was written. ",
   " is blocked because no command may remove that path.",

@@ -8,7 +8,7 @@ marked; the person's prompts, typed slash commands, the arguments typed after a 
 typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
-subagent's rejected tool call come from. Needs python3 only. Exits 1 and lists the failed checks when one fails.
+subagent's rejected tool call come from. Needs python3 and git. Exits 1 and lists the failed checks when one fails.
 """
 
 import codecs
@@ -356,7 +356,7 @@ def answer(body, n):
     return [{"type": "text", "text": "ok"}], "end_turn"
 
 
-def tool_call(name, **tool_input):
+def tool_call(name, /, **tool_input):
     """A prompt the stand-in answers with this tool call."""
     return f"please CALL[{name} {json.dumps(tool_input)}] now"
 
@@ -395,11 +395,21 @@ class Api(BaseHTTPRequestHandler):
 
 # --- one Claude Code session ------------------------------------------------------------------------------
 def run_session(
-    claude, plugin, port, root, name, prompts, args=(), settings=None, permission=None
+    claude,
+    plugin,
+    port,
+    root,
+    name,
+    prompts,
+    args=(),
+    settings=None,
+    permission=None,
+    prepare=None,
 ):
     """Send each prompt, wait for its result, and return the last request body of the session. `settings`
     goes in the user's settings file; `permission` answers each permission request Claude Code sends on
-    stdout (with --permission-prompt-tool stdio); a string is sent as the app's error."""
+    stdout (with --permission-prompt-tool stdio); a string is sent as the app's error. `prepare` is called
+    with the working directory before Claude Code starts."""
     home, cwd = root / name / "home", root / name / "cwd"
     for skill, text in (("sk", SKILL), ("np", NO_PLACEHOLDER)):
         (home / ".claude" / "skills" / skill).mkdir(parents=True)
@@ -409,6 +419,8 @@ def run_session(
     (cwd / ".claude" / "commands").mkdir(parents=True)
     (cwd / ".claude" / "commands" / "x.md").write_text(COMMAND)
     (cwd / "note.txt").write_text(NOTE + "\n")
+    if prepare:
+        prepare(cwd)
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
@@ -1274,6 +1286,43 @@ def main():
             ),
         ):
             refusal(f"notices: {what}: the refusal", notices, text)
+
+        # EnterWorktree refuses a worktree path that goes through a symlink: its own path in the repository, or
+        # one that a WorktreeCreate hook returns
+        def linked_repository(link):
+            def prepare(cwd):
+                subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+                (cwd / link).parent.mkdir(exist_ok=True)
+                (cwd / link).symlink_to("/nonexistent")
+
+            return prepare
+
+        returned = Path(tmp) / "linked-hook" / "cwd" / "link" / "x"
+        hooks = [{"type": "command", "command": f"echo {shlex.quote(str(returned))}"}]
+        for name, link, settings, what, text in (
+            (
+                "linked-repository",
+                ".claude/worktrees/x",
+                None,
+                "a symlink in the repository",
+                "in the repository is a symlink",
+            ),
+            (
+                "linked-hook",
+                "link",
+                {"hooks": {"WorktreeCreate": [{"hooks": hooks}]}},
+                "a hook's path through a symlink",
+                "below the checkout root",
+            ),
+        ):
+            body = session(
+                name,
+                [tool_call("EnterWorktree", name="x")],
+                ["--allowedTools", "EnterWorktree"],
+                prepare=linked_repository(link),
+                settings=settings,
+            )
+            refusal(f"worktree: {what}: the refusal", result_blocks(body), text)
 
         prompts = [
             "please RUNTOOL[touch made-in-plan] now",
