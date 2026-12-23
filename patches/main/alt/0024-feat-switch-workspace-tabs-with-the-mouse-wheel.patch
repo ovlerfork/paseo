@@ -62,10 +62,10 @@ diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b
            horizontal
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..6e5e8cd652
+index 0000000000..732c81f968
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,234 @@
 +import { PortalProvider } from "@gorhom/portal";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 +import React, { act, useState, type ReactNode } from "react";
@@ -252,6 +252,28 @@ index 0000000000..6e5e8cd652
 +      expect(result.scrollLeftAfter).toBeGreaterThan(result.scrollLeftBefore);
 +    } finally {
 +      await userEvent.keyboard("{/Shift}");
++    }
++  });
++
++  it("ctrl+wheel switches the tab without scrolling the row or preventing the default", async () => {
++    const received: WheelEvent[] = [];
++    const record = (event: WheelEvent) => received.push(event);
++    document.addEventListener("wheel", record);
++    await userEvent.keyboard("{Control>}");
++    try {
++      const result = await wheelOverOverflowingRow({ y: 100 });
++      const events = received.map((event) => ({
++        ctrlKey: event.ctrlKey,
++        defaultPrevented: event.defaultPrevented,
++      }));
++      console.log("ctrl+wheel", JSON.stringify({ ...result, events }));
++
++      expect(events).toEqual([{ ctrlKey: true, defaultPrevented: false }]);
++      expect(result.selected).toEqual(["g"]);
++      expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
++    } finally {
++      document.removeEventListener("wheel", record);
++      await userEvent.keyboard("{/Control}");
 +    }
 +  });
 +
