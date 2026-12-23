@@ -119,6 +119,7 @@ LISTED = (
     "<tool_use_error>Error: No file was sent: the signed-in account changed after this call was checked.</tool_use_error>",
     "Upload stopped. The outcome is unknown: the call may have finished, may still be running, or may never have started.",
     "A forked skill was not run: this chat starts no subagent for a skill",
+    "The agent proposed a plan that was rejected by the user. The user chose to stay in plan mode rather than proceed with implementation.\n\nRejected plan:\n1. Do x.",
 )
 # a notice of the list that a command's output or a file quotes
 QUOTED = LISTED[0]
@@ -140,6 +141,7 @@ LOOKALIKES = (
     "Blocked: rate limit exceeded",
     "The sandbox could not be reached, so the command was not run.",
     'The folder "reports" does not exist, so the command was not run.',
+    "report.csv is not UTF-8 text, so nothing was sent.",
 )
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {

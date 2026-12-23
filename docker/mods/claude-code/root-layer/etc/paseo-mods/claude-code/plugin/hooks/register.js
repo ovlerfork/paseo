@@ -67,7 +67,8 @@ const FAILED_RESULT = [
 const GAP = "<…>";
 const escape = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 const literal = (s) => s.split(GAP).map(escape).join(".*?");
-// a sentence starts at the start of the text or after the end of another; one inside quotation marks is a quote
+// a sentence starts at the start of the text or after the end of another; one right after an opening quotation mark is a
+// quote and does not count, a later one inside the same quotation marks does
 const SENTENCE_START = "(?:^(?:<tool_use_error>(?:Error: )?)?|[.:;)\\]!?—…\"'”’`] )";
 // the literal parts are looked up first: a regular expression for each notice on each result would be slow
 const compile = (texts, before) =>
