@@ -5,7 +5,7 @@ Subject: [PATCH] feat: switch workspace tabs with the mouse wheel
 
 
 diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
-index 026b00b49f..39721f2765 100644
+index 026b00b49f..df56146181 100644
 --- a/packages/app/src/screens/workspace/tabs/tab-strip.tsx
 +++ b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
 @@ -47,6 +47,10 @@ import {
@@ -19,13 +19,15 @@ index 026b00b49f..39721f2765 100644
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
  import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
  import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-@@ -778,6 +782,32 @@ export function TabStrip({
+@@ -778,6 +782,34 @@ export function TabStrip({
      [allowShrink],
    );
  
 +  const tabWheelStateRef = useRef(createTabWheelState());
 +  const handleTabsWheel = useCallback(
-+    (event: { deltaX: number; deltaY: number }) => {
++    (event: { deltaX: number; deltaY: number; shiftKey: boolean; ctrlKey: boolean }) => {
++      // Shift+wheel scrolls the row and ctrl+wheel zooms; neither switches tabs.
++      if (event.shiftKey || event.ctrlKey) return;
 +      if (
 +        layout.requiresHorizontalScrollFallback &&
 +        Math.abs(event.deltaX) > Math.abs(event.deltaY)
@@ -52,7 +54,7 @@ index 026b00b49f..39721f2765 100644
    const onSidebar = rail === "sidebar";
  
    const renderTab = useCallback(
-@@ -867,7 +897,7 @@ export function TabStrip({
+@@ -867,7 +899,7 @@ export function TabStrip({
        onPointerLeave={clearPointer}
      >
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
@@ -63,10 +65,10 @@ index 026b00b49f..39721f2765 100644
              {tabItems}
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..ebdf403026
+index 0000000000..60b3cf1607
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,165 @@
 +import { PortalProvider } from "@gorhom/portal";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 +import React, { act, useState } from "react";
@@ -176,19 +178,19 @@ index 0000000000..ebdf403026
 +    expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
 +  });
 +
-+  it("shift+wheel scrolls the row and switches the tab", async () => {
++  it("shift+wheel scrolls the row without switching tabs", async () => {
 +    await userEvent.keyboard("{Shift>}");
 +    try {
 +      const result = await wheelOverOverflowingRow({ y: 100 });
 +
-+      expect(result.selected).toEqual(["g"]);
++      expect(result.selected).toEqual([]);
 +      expect(result.scrollLeftAfter).toBeGreaterThan(result.scrollLeftBefore);
 +    } finally {
 +      await userEvent.keyboard("{/Shift}");
 +    }
 +  });
 +
-+  it("ctrl+wheel switches the tab without scrolling the row or preventing the default", async () => {
++  it("ctrl+wheel neither switches tabs nor scrolls the row, and keeps the default", async () => {
 +    const received: WheelEvent[] = [];
 +    const record = (event: WheelEvent) => received.push(event);
 +    document.addEventListener("wheel", record);
@@ -199,10 +201,9 @@ index 0000000000..ebdf403026
 +        ctrlKey: event.ctrlKey,
 +        defaultPrevented: event.defaultPrevented,
 +      }));
-+      console.log("ctrl+wheel", JSON.stringify({ ...result, events }));
 +
 +      expect(events).toEqual([{ ctrlKey: true, defaultPrevented: false }]);
-+      expect(result.selected).toEqual(["g"]);
++      expect(result.selected).toEqual([]);
 +      expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
 +    } finally {
 +      document.removeEventListener("wheel", record);

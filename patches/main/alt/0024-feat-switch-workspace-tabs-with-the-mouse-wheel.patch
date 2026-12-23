@@ -18,13 +18,15 @@ diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
  import {
    buildWorkspaceDesktopTabActions,
-@@ -1408,6 +1412,32 @@ function ResolvedWorkspaceDesktopTabsRow({
+@@ -1408,6 +1412,34 @@ function ResolvedWorkspaceDesktopTabsRow({
      }
    }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
  
 +  const tabWheelStateRef = useRef(createTabWheelState());
 +  const handleTabsWheel = useCallback(
-+    (event: { deltaX: number; deltaY: number }) => {
++    (event: { deltaX: number; deltaY: number; shiftKey: boolean; ctrlKey: boolean }) => {
++      // Shift+wheel scrolls the row and ctrl+wheel zooms; neither switches tabs.
++      if (event.shiftKey || event.ctrlKey) return;
 +      if (
 +        layout.requiresHorizontalScrollFallback &&
 +        Math.abs(event.deltaX) > Math.abs(event.deltaY)
@@ -51,7 +53,7 @@ diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b
    const handleDragEnd = useCallback(
      (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
        onReorderTabs(nextTabs.map((tab) => tab.tab));
-@@ -1561,7 +1591,7 @@ function ResolvedWorkspaceDesktopTabsRow({
+@@ -1561,7 +1593,7 @@ function ResolvedWorkspaceDesktopTabsRow({
          ))}
        </View>
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
@@ -62,10 +64,10 @@ diff --git a/packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx b
            horizontal
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..732c81f968
+index 0000000000..52427781f0
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,233 @@
 +import { PortalProvider } from "@gorhom/portal";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 +import React, { act, useState, type ReactNode } from "react";
@@ -243,19 +245,19 @@ index 0000000000..732c81f968
 +    expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
 +  });
 +
-+  it("shift+wheel scrolls the row and switches the tab", async () => {
++  it("shift+wheel scrolls the row without switching tabs", async () => {
 +    await userEvent.keyboard("{Shift>}");
 +    try {
 +      const result = await wheelOverOverflowingRow({ y: 100 });
 +
-+      expect(result.selected).toEqual(["g"]);
++      expect(result.selected).toEqual([]);
 +      expect(result.scrollLeftAfter).toBeGreaterThan(result.scrollLeftBefore);
 +    } finally {
 +      await userEvent.keyboard("{/Shift}");
 +    }
 +  });
 +
-+  it("ctrl+wheel switches the tab without scrolling the row or preventing the default", async () => {
++  it("ctrl+wheel neither switches tabs nor scrolls the row, and keeps the default", async () => {
 +    const received: WheelEvent[] = [];
 +    const record = (event: WheelEvent) => received.push(event);
 +    document.addEventListener("wheel", record);
@@ -266,10 +268,9 @@ index 0000000000..732c81f968
 +        ctrlKey: event.ctrlKey,
 +        defaultPrevented: event.defaultPrevented,
 +      }));
-+      console.log("ctrl+wheel", JSON.stringify({ ...result, events }));
 +
 +      expect(events).toEqual([{ ctrlKey: true, defaultPrevented: false }]);
-+      expect(result.selected).toEqual(["g"]);
++      expect(result.selected).toEqual([]);
 +      expect(result.scrollLeftAfter).toBe(result.scrollLeftBefore);
 +    } finally {
 +      document.removeEventListener("wheel", record);
