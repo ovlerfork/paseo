@@ -155,6 +155,7 @@ WORKTREE_PATHS = (
 )
 # and for the refusals to remove a worktree that no session here sends the model
 WORKTREE_KEPT = (
+    "The exit didn't remove the worktree at /w: this session's worktree changed after Claude Code checked it.",
     "Worktree not removed; the session is still in it.",
     "ExitWorktree stopped before it left or removed any worktree: this session entered or left one while the call ran. Check where the session is now before calling ExitWorktree again.",
     "The session left its worktree before this call ran.",
@@ -1564,6 +1565,54 @@ def main():
             "worktree removal: the refusal over a session that came after the check",
             exits("late-session", settings=before_exit(other_session("late-session"))),
             "Worktree not removed, and this session is still in it",
+        )
+        moved = Path(tmp) / "moved-cwd"
+        refusal(
+            "worktree removal: the refusal over a working directory that moved after the check",
+            exits(
+                "moved-cwd",
+                settings=before_exit(f"mv {moved}/cwd {moved}/elsewhere"),
+            ),
+            "The working directory no longer leads where it did",
+        )
+        refusal(
+            "worktree removal: the refusal when the session is in no worktree",
+            exits("no-worktree", prompts=()),
+            "there is no active EnterWorktree session to exit",
+        )
+
+        def plain_folder(cwd):
+            repository(cwd)
+            (cwd / "plain").mkdir()
+
+        body = session(
+            "plain-folder",
+            [enter],
+            ["--allowedTools", "EnterWorktree"],
+            prepare=plain_folder,
+            settings=hooked("plain-folder", "plain"),
+        )
+        refusal(
+            "worktree: a hook's folder inside the repository's own tree: the refusal",
+            result_blocks(body),
+            "git resolves its working tree to",
+        )
+
+        # the worktree is removed and the result succeeds, but says its branch was left
+        git_dir = Path(tmp) / "linked-ref" / "cwd" / ".git"
+        ref = "refs/heads/worktree-x"
+        link = f"mv {git_dir}/{ref} {git_dir}/moved && ln -s {git_dir}/moved {git_dir}/{ref}"
+        refusal(
+            "worktree removal: a linked branch ref: the notice that the branch was not deleted",
+            exits("linked-ref", settings=before_exit(link)),
+            "was not deleted: git failed",
+        )
+        blocks = result_with(exits("removed"), "Exited and removed worktree at")
+        check(
+            "worktree removed as asked: the result is not marked",
+            blocks
+            and unmarked(blocks) == blocks
+            and "was not deleted" not in "".join(blocks),
         )
         kept = exits("kept", action="keep")
         blocks = result_with(kept, "Your work is preserved at")
