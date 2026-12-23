@@ -153,6 +153,18 @@ WORKTREE_PATHS = (
     "a component of the stored worktree path could not be verified — check its permissions, then retry",
     "the stored path reaches into the repository through a link from outside it",
 )
+# and for the refusals to remove a worktree that no session here sends the model
+WORKTREE_KEPT = (
+    "Worktree not removed; the session is still in it.",
+    "ExitWorktree stopped before it left or removed any worktree: this session entered or left one while the call ran. Check where the session is now before calling ExitWorktree again.",
+    "The session left its worktree before this call ran.",
+    "The session stays in the worktree: /w has changed",
+    "The worktree was kept: its folder could not be checked",
+    "This tool will not remove the worktree at /w",
+    'A WorktreeCreate hook made the worktree at /w. Its removal, by a WorktreeRemove hook or by git where none is configured, would run outside the sandbox, and permissions.blockWritesOutsideWorkingDirectories keeps this session\'s writes to the folders that it was launched with, so this tool will not remove it. Use action: "keep" to exit and leave it on disk. If the user wants it gone, they can remove it outside this session with the tool that made it.',
+    'Could not verify worktree state at /w. Refusing to remove without explicit confirmation. Confirm with the user, then re-invoke with discard_changes: true to proceed — or use action: "keep" to preserve the worktree.',
+    "Kept worktree branch worktree-x: deleting it could make git write outside the repository through /w/.git/refs/heads/worktree-x or a folder on the way to it, which is a link, another entry that is not a plain file, a file naming another path or ref, or could not be checked",
+)
 # a notice of the list that a command's output or a file quotes
 QUOTED = LISTED[0]
 # errors a tool could give that start or read much like a refusal: they stay unmarked
@@ -182,6 +194,20 @@ LOOKALIKES = (
 )
 # the error of an MCP server's own tool, in general words that notices use too
 SERVER_ERROR = "The query was not run: the server refused the request, so nothing was changed. Try again later."
+# records another session in the worktree it is given: this session's record with a sleep of its own as the process
+OTHER_SESSION = """
+import json, os, subprocess, sys
+from pathlib import Path
+
+sessions = Path(os.environ["HOME"], ".claude", "sessions")
+record = json.loads(next(sessions.glob("*.json")).read_text())
+null = subprocess.DEVNULL
+sleep = subprocess.Popen(["/usr/bin/sleep", "20"], stdin=null, stdout=null, stderr=null, start_new_session=True)
+started = Path(f"/proc/{sleep.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+record.update(pid=sleep.pid, procStart=started, sessionId="other", cwd=sys.argv[1])
+record.pop("messagingSocketPath", None)
+(sessions / f"{sleep.pid}.json").write_text(json.dumps(record))
+"""
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -1145,7 +1171,7 @@ def main():
             )
 
         asked = []
-        recognized = UNREPRODUCED + LISTED + WORKTREE_PATHS
+        recognized = UNREPRODUCED + LISTED + WORKTREE_PATHS + WORKTREE_KEPT
 
         def decide(request):
             command = request["input"]["command"]
@@ -1469,6 +1495,81 @@ def main():
             "worktree: a symlink put in its place: the notice that it was kept",
             result_blocks(body),
             "Exited worktree but could not remove it",
+        )
+
+        # ExitWorktree refuses to remove a worktree that may hold work, or that is not this session's to remove
+        def worktree_of(name):
+            return Path(tmp) / name / "cwd" / ".claude" / "worktrees" / "x"
+
+        def before_exit(command):
+            """A PreToolUse hook's settings: it runs between ExitWorktree's check of the call and the call."""
+            hooks = [{"type": "command", "command": command}]
+            return {
+                "hooks": {"PreToolUse": [{"matcher": "ExitWorktree", "hooks": hooks}]}
+            }
+
+        # the record of another session in the worktree, made from this session's own with a sleep as its process
+        other = Path(tmp) / "other_session.py"
+        other.write_text(OTHER_SESSION)
+
+        def other_session(name):
+            return f"{shlex.quote(sys.executable)} {other} {worktree_of(name)}"
+
+        def exits(name, before=(), action="remove", prompts=(enter,), **kw):
+            body = session(
+                name,
+                [*prompts, *before, tool_call("ExitWorktree", action=action)],
+                ["--allowedTools", "EnterWorktree,ExitWorktree,Bash"],
+                **{"prepare": repository, **kw},
+            )
+            return result_blocks(body)
+
+        refusal(
+            "worktree removal: the refusal over an uncommitted file",
+            exits("uncommitted", ["please RUNTOOL[touch new-file] now"]),
+            "Removing will discard this work permanently",
+        )
+        refusal(
+            "worktree removal: the refusal over work that appeared after the check",
+            exits(
+                "late-file",
+                settings=before_exit(f"touch {worktree_of('late-file')}/late"),
+            ),
+            "it no longer reads clean",
+        )
+
+        def existing(cwd):
+            repository(cwd, worktree_of("not-owner"))
+
+        refusal(
+            "worktree removal: the refusal of a worktree that was entered by its path",
+            exits(
+                "not-owner",
+                prompts=[
+                    tool_call("EnterWorktree", path=str(worktree_of("not-owner")))
+                ],
+                prepare=existing,
+            ),
+            "This session is not the owner of the worktree",
+        )
+        refusal(
+            "worktree removal: the refusal while another session is in it",
+            exits(
+                "other-session",
+                [f"please RUNTOOL[{other_session('other-session')}] now"],
+            ),
+            "is running in this worktree",
+        )
+        refusal(
+            "worktree removal: the refusal over a session that came after the check",
+            exits("late-session", settings=before_exit(other_session("late-session"))),
+            "Worktree not removed, and this session is still in it",
+        )
+        kept = exits("kept", action="keep")
+        blocks = result_with(kept, "Your work is preserved at")
+        check(
+            "worktree kept as asked: the result is not marked",
+            blocks and unmarked(blocks) == blocks,
         )
 
         prompts = [
