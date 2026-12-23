@@ -3614,7 +3614,7 @@ export const zhCN: TranslationResources = {
         },
         idleRuntimeCleanup: {
           title: "释放空闲智能体",
-          hint: "空闲一小时后释放内存。",
+          hint: "空闲一小时后释放内存；由其他智能体启动的 Claude Code 智能体为 10 分钟。",
           info: "停止智能体进程，但保留对话。发送消息即可继续。\n\n进行中的工作、待处理的通知和提供商安全检查会阻止清理。",
         },
       },
