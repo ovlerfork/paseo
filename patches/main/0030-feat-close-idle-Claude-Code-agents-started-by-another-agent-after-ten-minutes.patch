@@ -156,7 +156,7 @@ index a55bdee4b..ece7b7150 100644
          },
        },
 diff --git a/packages/server/src/server/agent/idle-runtime-cleanup/idle-runtime-cleanup.test.ts b/packages/server/src/server/agent/idle-runtime-cleanup/idle-runtime-cleanup.test.ts
-index 93401e61e..867d0c156 100644
+index 93401e61e..416b32e2d 100644
 --- a/packages/server/src/server/agent/idle-runtime-cleanup/idle-runtime-cleanup.test.ts
 +++ b/packages/server/src/server/agent/idle-runtime-cleanup/idle-runtime-cleanup.test.ts
 @@ -16,6 +16,7 @@ class Runtime {
@@ -220,7 +220,7 @@ index 93401e61e..867d0c156 100644
 +});
 +
 +test.each(["foreground", "finish subscription", "provider veto", "working child"])(
-+  "%s keeps a started agent, which then waits a fresh ten minutes",
++  "%s keeps a started Claude Code agent, which then waits a fresh ten minutes",
 +  async (blocker) => {
 +    const s = scenario();
 +    s.runtime.provider = "claude";
@@ -246,7 +246,7 @@ index 93401e61e..867d0c156 100644
 +  },
 +);
 +
-+test("a failed probe does not bypass or postpone a started agent's ten minutes", async () => {
++test("a failed probe does not bypass or postpone a started Claude Code agent's ten minutes", async () => {
 +  const s = scenario();
 +  s.runtime.provider = "claude";
 +  s.runtime.parentAgentId = "parent";
