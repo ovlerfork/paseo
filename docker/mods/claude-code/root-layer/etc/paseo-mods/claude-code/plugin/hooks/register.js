@@ -76,25 +76,33 @@ const isToolNotRun = (t, tool) => {
 const GAP = "<…>";
 const escape = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 const literal = (s) => s.split(GAP).map(escape).join(".*?");
+// what may stand in front of a notice that starts the text
+const OPENINGS = ["", "<tool_use_error>", "<tool_use_error>Error: "];
+const TEXT_START = "^(?:<tool_use_error>(?:Error: )?)?";
 // a sentence starts at the start of the text or after the end of another; one right after an opening quotation mark is a
 // quote and does not count, a later one inside the same quotation marks does
 const SENTENCE_START = "(?:^(?:<tool_use_error>(?:Error: )?)?|[.:;)\\]!?—…\"'”’`] )";
-// the literal parts are looked up first: a regular expression for each notice on each result would be slow
-const compile = (texts, before) =>
-  texts.map((s) => {
-    const parts = s.split(GAP);
-    const re = new RegExp(before + literal(s));
-    return (line) => parts.every((p) => line.includes(p)) && re.test(line);
-  });
-const ANYWHERE = [...compile(SENTENCE, SENTENCE_START), ...compile(PART, "")];
-const AT_START = compile([...START, ...SENTENCE], "^(?:<tool_use_error>(?:Error: )?)?");
+const byGap = (texts) => ({ plain: texts.filter((s) => !s.includes(GAP)), gapped: texts.filter((s) => s.includes(GAP)) });
+const AT_START = byGap(START);
+const AT_SENTENCE = byGap(SENTENCE);
+const ANYWHERE = byGap(PART);
+// the literal parts are looked up first and an expression is built only when all are there: thousands of expressions
+// built at load would cost every session memory
+const matches = (line, s, before) => new RegExp(before + literal(s)).test(line);
+const gapMatches = (line, s, before) => s.split(GAP).every((p) => line.includes(p)) && matches(line, s, before);
+const hasNotice = (line, { plain, gapped }, before) =>
+  plain.some((s) => line.includes(s) && matches(line, s, before)) || gapped.some((s) => gapMatches(line, s, before));
+/** Whether the line starts with one of the texts; one without a gap needs no expression for that. */
+const startsWithNotice = (line, { plain, gapped }) =>
+  OPENINGS.some((o) => line.startsWith(o) && plain.some((s) => line.startsWith(s, o.length))) ||
+  gapped.some((s) => gapMatches(line, s, TEXT_START));
 const firstLine = (t) => t.split("\n", 1)[0];
 /** Whether a failed call's text is a notice. A command's own output follows "Exit code"; a notice on a later line is
  * one that something else quotes. */
 const isNotice = (t) => {
   if (t.startsWith("Exit code ")) return false;
   const line = firstLine(t);
-  return WHOLE.includes(t) || [...AT_START, ...ANYWHERE].some((found) => found(line));
+  return WHOLE.includes(t) || startsWithNotice(line, AT_START) || hasNotice(line, AT_SENTENCE, SENTENCE_START) || hasNotice(line, ANYWHERE, "");
 };
 // tools whose successful result is someone else's text, which may open with a notice it quotes
 const QUOTING_TOOL =
@@ -111,7 +119,7 @@ const isNoticeInSuccess = (t, tool) => {
     }
   }
   const line = firstLine(t);
-  return WHOLE.includes(t) || AT_START.some((found) => found(line));
+  return WHOLE.includes(t) || startsWithNotice(line, AT_START) || startsWithNotice(line, AT_SENTENCE);
 };
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
