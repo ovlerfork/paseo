@@ -119,6 +119,8 @@ LISTED = (
     "<tool_use_error>Error: No file was sent: the signed-in account changed after this call was checked.</tool_use_error>",
     "Upload stopped. The outcome is unknown: the call may have finished, may still be running, or may never have started.",
     "A forked skill was not run: this chat starts no subagent for a skill",
+    # one of the several refusals that open with these words
+    "Write refused; nothing in the project was changed. The doc at this path has changed since you last read or wrote it in this conversation.",
     "The agent proposed a plan that was rejected by the user. The user chose to stay in plan mode rather than proceed with implementation.\n\nRejected plan:\n1. Do x.",
 )
 # a notice of the list that a command's output or a file quotes
