@@ -36,11 +36,22 @@ const ENGINE_RESULT = [
   /^(?:\S+ in|Output redirection to) '[^\n]*' needs approval\. The path is (?:inside the working directories for this session \('[^\n]*\), and Claude Code asks before a shell command creates, changes or removes files there|outside the working directories for this session \('[^\n]*\)\. Allowing runs the command as written)\.$/,
   /^(?:\S+ in|Output redirection to|Input redirection from) '[^\n]*' was blocked\. For security, Claude Code may only [^\n]* the allowed working directories for this session: '[^\n]*\.$/,
 ];
-// refusals that are one fixed sentence: a command's output can be the same string, so they count only on a
-// failed call
+// Claude Code's own reason for not allowing a call, by the call's id: a refusal sends it as the whole result
+const refusalReason = new Map();
+// refusals that reach the model without that reason, on a failed call only: a tool's output can start the same
 const FAILED_RESULT = [
-  /^This command requires approval$/,
-  /^Reads outside the working directories are blocked \(permissions\.blockReadsOutsideWorkingDirectories\)\. Add the directory with \/add-dir, or remove that setting and restart Claude Code\.$/,
+  /^<tool_use_error>File is in a directory that is denied by your permission settings\./,
+  // with why the tool is not there; a name that is only unknown has nothing after it
+  /^<tool_use_error>Error: No such tool available: [\w-]+\. /,
+  /^Agent type '[^'\n]*' has been denied by permission rule /,
+  /^Permission for this action (?:was denied by the Claude Code auto mode classifier\.|has been denied\.|was not settled: auto mode )/,
+  /^Permission for this tool use was denied(?:: it requires interactive approval|\. It requires approval, and this session has no approval surface)/,
+  /^[\w-]+ (?:was not run: auto mode|did not run\. This agent needs a person's approval )/,
+  /^This action needs a person's approval, because /,
+  /^PreToolUse hook (?:did not respond before its timeout|failed with an unexpected error\.)/,
+  /^The SDK host reconnected before its PreToolUse hook answered, /,
+  /^The app that runs this session closed its connection, so its PreToolUse hook /,
+  /^This call has not run, because a message for you came first\./,
 ];
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
@@ -147,7 +158,7 @@ const HOOK_NO_TEXT = new Set(["Blocked by hook", "No stderr output"]);
 /** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason, the agent's
  * command and a hook's text as sent. A blank part stays with the marked part: a block of only whitespace is
  * refused by the API. */
-const markResult = (t, failed) => {
+const markResult = (t, { is_error: failed, tool_use_id: id }) => {
   const lead = t.match(REJECTION_LEAD)?.[0];
   if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
   const denied = t.match(DENIED_COMMAND);
@@ -158,17 +169,18 @@ const markResult = (t, failed) => {
     const hookText = t.slice(hook.length + label.length);
     return hookText.trim() === "" || HOOK_NO_TEXT.has(hookText) ? [wrap(t)] : [wrap(hook + label), hookText];
   }
-  const engine = ENGINE_RESULT.some((r) => r.test(t)) || (failed && FAILED_RESULT.some((r) => r.test(t)));
+  const engine =
+    ENGINE_RESULT.some((r) => r.test(t)) || (failed && (t === refusalReason.get(id) || FAILED_RESULT.some((r) => r.test(t))));
   return [engine ? wrap(t) : t];
 };
 const wrapResult = (b) => {
   if (!b || b.type !== "tool_result") return b;
   if (typeof b.content === "string") {
-    const parts = markResult(b.content, b.is_error);
+    const parts = markResult(b.content, b);
     return { ...b, content: parts.length === 1 ? parts[0] : parts.map((text) => ({ type: "text", text })) };
   }
   if (Array.isArray(b.content)) {
-    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text, b.is_error).map((text) => ({ ...x, text })) : [x])) };
+    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text, b).map((text) => ({ ...x, text })) : [x])) };
   }
   return b;
 };
@@ -197,6 +209,14 @@ export const register = (on) => {
         // the file could not be read: the whole text stays marked
       }
     }
+    return r;
+  });
+  on("tool.check", async ($, e, next) => {
+    const r = await next(e);
+    // a hook's or another plugin's reason is not Claude Code's; when a setting's own check asked too, the reason
+    // is that check's
+    const own = !r.plugin && (!r.hook || r.setting);
+    if (e.tool_use_id && r.decision !== "allow" && r.reason && own) refusalReason.set(e.tool_use_id, r.reason);
     return r;
   });
   on("prompt.attachment", ($, e, next) => {
@@ -229,7 +249,8 @@ export const register = (on) => {
         content = wrapTexts(m.content, (t) => TYPED_COMMAND.test(t) && m.isMeta !== true);
         break;
       case "tool-result":
-        content = m.content.map((b) => (b?.type === "tool_result" ? wrapResult(b) : b));
+        content = m.content.map(wrapResult);
+        for (const b of m.content) if (b?.type === "tool_result") refusalReason.delete(b.tool_use_id);
         content = wrapTexts(content, () => true);
         break;
       case "attachment": // already marked at prompt.attachment

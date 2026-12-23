@@ -59,6 +59,25 @@ READ_BLOCK = (
     "Reads outside the working directories are blocked (permissions.blockReadsOutsideWorkingDirectories). "
     "Add the directory with /add-dir, or remove that setting and restart Claude Code."
 )
+# refusals no session here can produce, as the strings in the binary word them (what fills a gap is made up).
+# The app's permission callback sends them, so the checks prove that they are recognized, not that Claude Code
+# still words them this way
+UNREPRODUCED = (
+    "Permission for this action was denied by the Claude Code auto mode classifier. Reason: it deletes files",
+    "Permission for this action has been denied. Reason: it deletes files",
+    "Permission for this action was not settled: auto mode flagged it, and a new message ended the turn.",
+    "Permission for this tool use was denied: it requires interactive approval",
+    "Permission for this tool use was denied. It requires approval, and this session has no approval surface",
+    "Bash was not run: auto mode's safety check gave no result, and no person approved it in the check's place.",
+    "Bash was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here.",
+    "Bash did not run. This agent needs a person's approval for it, and this session does not ask for one.",
+    "This action needs a person's approval, because an automatic safety check flagged it.",
+    "PreToolUse hook did not respond before its timeout (host client may be unreachable). The tool call was not executed; other configured hooks may not have completed.",
+    "PreToolUse hook failed with an unexpected error. The tool call was not executed; other configured hooks may not have completed.",
+    "The SDK host reconnected before its PreToolUse hook answered, so this tool call was not executed. No one denied it; retry the same tool call.",
+    "The app that runs this session closed its connection, so its PreToolUse hook could not check this call. The tool call was not executed; other configured hooks may not have completed.",
+    "This call has not run, because a message for you came first. Read it below, and make the call again if it still fits.",
+)
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -175,6 +194,12 @@ def answer(body, n):
         return [
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Bash", "input": call}
         ], "tool_use"
+    other = re.search(r"CALL\[(\w+) (\{.*\})\]", text)
+    if body.get("tools") and other:
+        name, call = other.group(1), json.loads(other.group(2))
+        return [
+            {"type": "tool_use", "id": f"toolu_{n:04d}", "name": name, "input": call}
+        ], "tool_use"
     write = re.search(r"WRITE\[(.+?)\]", text)
     if body.get("tools") and write:
         call = {"file_path": write.group(1), "content": "x\n"}
@@ -198,6 +223,11 @@ def answer(body, n):
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Skill", "input": call}
         ], "tool_use"
     return [{"type": "text", "text": "ok"}], "end_turn"
+
+
+def tool_call(name, **tool_input):
+    """A prompt the stand-in answers with this tool call."""
+    return f"please CALL[{name} {json.dumps(tool_input)}] now"
 
 
 class Api(BaseHTTPRequestHandler):
@@ -724,6 +754,9 @@ def main():
             "please RUNTOOL[cat < /etc/hostname] now",
             # by its path, so no check of the paths it touches names it
             f"please RUNTOOL[/usr/bin/touch {Path(tmp) / 'made-by-path'}] now",
+            "please RUNTOOL[/usr/bin/touch $(pwd)/made-nested] now",
+            "please RUNTOOL[eval true] now",
+            tool_call("Read", file_path=str(hook)),
         ]
         args = ["--permission-mode", "default", "--disallowedTools", "Bash(echo:*)"]
         results = result_blocks(
@@ -812,6 +845,30 @@ def main():
             result_with(results, APPROVAL) == [marked(APPROVAL)],
         )
 
+        def refusal(what, results, text):
+            """The refusal holding `text` reaches the model as one marked block."""
+            blocks = result_with(results, text)
+            check(
+                f"{what} is one marked block",
+                len(blocks) == 1 and is_marked(blocks[0]),
+            )
+
+        refusal(
+            "nested command: the refusal",
+            results,
+            "A nested command in this command can't be checked before it runs",
+        )
+        refusal(
+            "shell parser: the refusal of 'eval'",
+            results,
+            "'eval' can run other commands, which can't be checked before it runs",
+        )
+        refusal(
+            "read permission: the request for permission to read",
+            results,
+            "Claude requested permissions to read from ",
+        )
+
         block = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
         prompts = ["please RUNTOOL[head -n1 /etc/hostname] now"]
         args = ["--permission-mode", "default"]
@@ -819,6 +876,69 @@ def main():
         check(
             "read block: the refusal of a command is one marked block",
             read_block == [[marked(READ_BLOCK)]],
+        )
+
+        limits = {
+            "blockReadsOutsideWorkingDirectories": True,
+            "blockWritesOutsideWorkingDirectories": True,
+        }
+        prompts = [
+            tool_call("Read", file_path=str(hook)),
+            f"please WRITE[{Path(tmp) / 'written-outside'}] now",
+            f"please RUNTOOL[git -C {tmp} status] now",
+            "please RUNTOOL[python3 -c 'print(1)'] now",
+            "please RUNTOOL[head -n1 /etc/hook-ask-reason] now",
+            "please RUNTOOL[eval true hook-ask-reason] now",
+        ]
+        args = ["--permission-mode", "default"]
+        blocked = result_blocks(
+            session(
+                "blocks", prompts, args, settings={**settings, "permissions": limits}
+            )
+        )
+        for what, text in (
+            ("read block: the Read tool's refusal", "setting blocks reads outside"),
+            ("write block: the Write tool's refusal", "setting blocks writes outside"),
+            ("read block: the refusal of a command that names a path", "git names '"),
+            (
+                "read block: the refusal of inline code",
+                "python3 runs inline code, which cannot be checked",
+            ),
+        ):
+            refusal(what, blocked, text)
+        check(
+            "read block: the refusal of a command a hook also asked about is one marked block",
+            result_with(blocked, READ_BLOCK) == [marked(READ_BLOCK)],
+        )
+        refusal(
+            "read block: the refusal of a command it cannot check that a hook also asked about",
+            blocked,
+            "'eval' can run other commands",
+        )
+
+        rules = {"deny": ["Skill(sk)", "Agent(general-purpose)", "Read(secret.txt)"]}
+        prompts = [
+            "please RUNSKILL now",
+            "please AGENT[true] now",
+            tool_call("Read", file_path="secret.txt"),
+            tool_call("WebFetch", url="https://example.invalid/", prompt="x"),
+            tool_call("Unknown", x=1),
+        ]
+        args = ["--permission-mode", "default", "--disallowedTools", "WebFetch"]
+        denied_tools = result_blocks(
+            session("denied-tools", prompts, args, settings={"permissions": rules})
+        )
+        for what, text in (
+            ("a skill", "Skill execution blocked by permission rules"),
+            ("an agent type", "' has been denied by permission rule '"),
+            ("a file", "File is in a directory that is denied by your permission"),
+            ("a whole tool", "No such tool available: WebFetch. "),
+        ):
+            refusal(f"deny rule: the refusal of {what}", denied_tools, text)
+        unknown = result_with(denied_tools, "No such tool available: Unknown")
+        check(
+            "unknown tool: the error for a tool that does not exist is not marked",
+            unknown and unmarked(unknown) == unknown,
         )
 
         prompts = [f"please RUNTOOL[echo '{t}'] now" for t in (APPROVAL, READ_BLOCK)]
@@ -851,14 +971,33 @@ def main():
                 and ", and 1 more" in blocks[0],
             )
 
-        def deny(request):
-            if "sdk-message" in json.dumps(request.get("input")):
+        asked = []
+
+        def decide(request):
+            command = request["input"]["command"]
+            if "sdk-message" in command:
                 return {"behavior": "deny", "message": SDK_MESSAGE}
+            if refused := re.search(r"sdk-text-(\d+)", command):
+                return {
+                    "behavior": "deny",
+                    "message": UNREPRODUCED[int(refused.group(1))],
+                }
+            if command.startswith("/usr/bin/env "):
+                asked.append(request.get("decision_reason"))
+                return {"behavior": "allow", "updatedInput": request["input"]}
             return {"behavior": "deny"}
 
         prompts = [f"please RUNTOOL[touch sdk-{w}] now" for w in ("plain", "message")]
+        # allowed by the app after Claude Code asked: their output repeats what it asked with
+        prompts += [
+            f"please RUNTOOL[/usr/bin/env printf '{APPROVAL}'] now",
+            f"please RUNTOOL[/usr/bin/env sh -c 'echo {APPROVAL}; exit 1'] now",
+        ]
+        prompts += [
+            f"please RUNTOOL[touch sdk-text-{i}] now" for i in range(len(UNREPRODUCED))
+        ]
         args = ["--permission-prompt-tool", "stdio", "--permission-mode", "default"]
-        sdk = result_blocks(session("sdk-permission", prompts, args, permission=deny))
+        sdk = result_blocks(session("sdk-permission", prompts, args, permission=decide))
         check(
             "app permission: the invalid answer without a message is marked",
             all_marked(
@@ -870,8 +1009,19 @@ def main():
             "app permission: a denial message from the app is sent alone, unmarked",
             result_with(sdk, SDK_MESSAGE) == [SDK_MESSAGE],
         )
+        check(
+            "app permission: the output of an allowed command that repeats the approval request is not marked, successful or failed",
+            asked == [APPROVAL, APPROVAL]
+            and [APPROVAL] in sdk
+            and [f"Exit code 1\n{APPROVAL}"] in sdk,
+        )
+        for text in UNREPRODUCED:
+            refusal(f"recognized: '{text[:75]}…'", sdk, text)
 
-        prompts = ["please RUNTOOL[touch made-in-plan] now"]
+        prompts = [
+            "please RUNTOOL[touch made-in-plan] now",
+            f"please WRITE[{Path(tmp) / 'plan' / 'cwd' / 'written.txt'}] now",
+        ]
         plan = result_blocks(session("plan", prompts, ["--permission-mode", "plan"]))
         check(
             "plan mode: the auto mode refusal is marked",
@@ -879,6 +1029,11 @@ def main():
                 result_with(plan, "Auto mode is unavailable"),
                 "Auto mode is unavailable: its safety check does not run for this session",
             ),
+        )
+        refusal(
+            "plan mode: the refusal of a file write",
+            plan,
+            "Cannot write to ",
         )
         check(
             "engine texts: no tool result has a block of only whitespace",
