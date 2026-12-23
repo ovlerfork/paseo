@@ -132,6 +132,9 @@ LISTED = (
     'MCP server "db" sent a response compressed with br or zstd. Claude Code reads only gzip and deflate, so it did not read the response.',
     "This session is not connected to Remote Control, so a project would have no session to read.",
     "A call in this response changed (or may have changed) after auto mode reviewed it, so auto mode could not check what would run",
+    "Tracking of task x is still being handled, so this session changed nothing. The user can ask again later.",
+    'MCP server "x" is disabled — re-enable it via /mcp to use its tools',
+    "the edit may or may not have applied — read it back before retrying",
 )
 # a notice of the list that a command's output or a file quotes
 QUOTED = LISTED[0]
@@ -1224,8 +1227,9 @@ def main():
             f"please RUNTOOL[echo '{QUOTED}'] now",
             tool_call("Read", file_path=str(quoting)),
             tool_call("SendMessage", to="bridge:session_x", message="hi", summary="s"),
+            tool_call("ListAgents", cursor="x"),
         ]
-        args = ["--allowedTools", "Bash,Read,SendMessage"]
+        args = ["--allowedTools", "Bash,Read,SendMessage,ListAgents"]
         quoted = result_blocks(session("quoted", prompts, args))
         for what, text in (
             ("the output of a failed command", f"Exit code 1\n{QUOTED}"),
@@ -1240,6 +1244,11 @@ def main():
             "listed notice: a message refused in a successful result",
             quoted,
             "Cross-machine messaging is unavailable",
+        )
+        refusal(
+            "listed notice: an agent listing refused in a successful result",
+            quoted,
+            "that cursor is not valid",
         )
 
         # the hook defers both calls of one reply, and rewrites another into an invalid input
