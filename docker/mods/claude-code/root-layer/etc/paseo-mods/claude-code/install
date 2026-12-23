@@ -58,6 +58,9 @@ fi
 # one in .long-lived-token, on a single line: it passes the token in CLAUDE_CODE_OAUTH_TOKEN unless that is
 # already set. The file is read at each start and the token is never put on a command line. With no token file,
 # Claude Code uses its stored sign-in.
+# It sets CLAUDE_CODE_HOOKS_SAME_THREAD=1, unless the variable is already set, so that the plugin runs in Claude
+# Code's main thread: the separate thread costs about 5 MB in every open session. In exchange, a plugin hook that
+# hangs (of this plugin or any other with a hooks module) stops the session.
 # Any failure puts the stock program back: a failing hook would stop the container from starting.
 enable_marking_plugin() {
   local shim stock wrapper plugin_dir="/etc/paseo-mods/claude-code/plugin"
@@ -70,6 +73,7 @@ enable_marking_plugin() {
     printf '%s\n' '#!/bin/sh'
     printf '%s\n' "CLAUDE_CODE_PLUGIN_DIRS=\"\${CLAUDE_CODE_PLUGIN_DIRS:+\$CLAUDE_CODE_PLUGIN_DIRS:}${plugin_dir}\""
     printf '%s\n' 'export CLAUDE_CODE_PLUGIN_DIRS'
+    printf '%s\n' 'export CLAUDE_CODE_HOOKS_SAME_THREAD="${CLAUDE_CODE_HOOKS_SAME_THREAD-1}"'
     printf '%s\n' 'claude_token_file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.long-lived-token"'
     printf '%s\n' 'if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -r "$claude_token_file" ]; then'
     printf '%s\n' '  IFS= read -r CLAUDE_CODE_OAUTH_TOKEN < "$claude_token_file"'

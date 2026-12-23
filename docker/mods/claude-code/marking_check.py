@@ -475,6 +475,7 @@ def run_session(
         "ANTHROPIC_API_KEY": API_KEY,
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
+        "CLAUDE_CODE_HOOKS_SAME_THREAD": "1",
     }
     command = [
         claude,
@@ -665,6 +666,7 @@ def run_rejection(claude, plugin, port, root, name, prompt, reason, sent):
         "ANTHROPIC_API_KEY": API_KEY,
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
+        "CLAUDE_CODE_HOOKS_SAME_THREAD": "1",
     }
     # without --permission-mode a fresh profile may run the command unasked
     argv = [str(claude), "--model", MODEL, "--permission-mode", "default"]
