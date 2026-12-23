@@ -77,6 +77,46 @@ UNREPRODUCED = (
     "The SDK host reconnected before its PreToolUse hook answered, so this tool call was not executed. No one denied it; retry the same tool call.",
     "The app that runs this session closed its connection, so its PreToolUse hook could not check this call. The tool call was not executed; other configured hooks may not have completed.",
     "This call has not run, because a message for you came first. Read it below, and make the call again if it still fits.",
+    "Permission for this command was denied by a built-in Claude Code safety check",
+    "Bash was not run: it needs the user's approval, which this session asks for only after the safety check has passed the call. You may make the call once more.",
+    "Bash was not run. The check runs on the server, and a request that asked for it was refused, so Claude Code has stopped asking for it in this conversation.",
+    "Bash did not run: it was not loaded when it was called.",
+    "Skill \"x\" did not run: the definition of its agent 'a' is invalid",
+    "The Bash call was not reviewed and did not run: the conversation is too long for auto mode's classifier.",
+    "EnterWorktree was refused and nothing moved. This agent can't change worktrees",
+    "Bash permission check did not finish, so the call was blocked.",
+    "This call has not run: its permission check failed with an error, so it needs approval. Allow rules and bypass mode cannot give that approval.",
+    "This call was denied and did not run. It needs the user's answer",
+    "This action hasn't run, because the automatic safety check was unavailable.",
+    "Claude's automatic safety check flagged this action, so it hasn't run. Allow it only if you asked Claude to do this.",
+    "Auto mode cannot review this prompt, so this agent was not started",
+    "This command did not run. It may reach the network, and nobody can be asked here",
+    "PreToolUse hook for file edits) deferred this call, but it can't wait with other calls in the same response, so it didn't run.",
+    "PreToolUse hook requires confirmation for this call, and the memory agent runs headless with no user to answer",
+    "Blocked: this call was not run, because the hook could not check it.",
+    "Couldn't start the sandbox, so the command was not run. Run it again.",
+    "The sandbox couldn't start, so this command didn't run. bwrap: permission denied. No sandboxed command can run here, and trying again won't help.",
+    'Working directory "/x" no longer exists, so this command was not run.',
+    '"/w" is gone (deleted, moved, replaced by a link, or unreadable), so this command was not run.',
+)
+# errors a tool could give that start or read much like a refusal: they stay unmarked
+LOOKALIKES = (
+    "Email was not sent: the file could not be read",
+    "Upload report.pdf was not sent: the organization mailbox is full",
+    "Invoice #12 was not sent: the connector returned 500",
+    "Error: request d81 is withdrawn; nothing ran.",
+    "Error: Failed to send: connection reset; nothing ran. Send the call again.",
+    "Not sent: this request cannot be retried",
+    "git was not run: not a repository",
+    "Read was refused: 403 Forbidden",
+    "Read permission check failed: user alice has no access to this document",
+    "This call was not made, the line is busy",
+    "Error: This call was not run. Claude Code is not installed on the runner",
+    "This action hasn't run, because the workflow is disabled",
+    "This command did not run as long as expected",
+    "Blocked: rate limit exceeded",
+    "The sandbox could not be reached, so the command was not run.",
+    'The folder "reports" does not exist, so the command was not run.',
 )
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
@@ -93,10 +133,17 @@ HOOK_ANSWERS = {
 }
 
 
+# answers that make Claude Code write a notice of its own about the call
+NOTICE_ANSWERS = {
+    "defer": {"permissionDecision": "defer"},
+    "bad-input": {"permissionDecision": "allow", "updatedInput": {"command": 5}},
+}
+
+
 def hook_script():
     """A PreToolUse hook that answers by the word in the command."""
     lines = ["input=$(cat)", 'case "$input" in']
-    for word, decision in HOOK_ANSWERS.items():
+    for word, decision in (HOOK_ANSWERS | NOTICE_ANSWERS).items():
         output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}
         lines.append(f"*hook-{word}*) echo {shlex.quote(json.dumps(output))} ;;")
     lines += [
@@ -193,6 +240,18 @@ def answer(body, n):
         call = {"command": tool.group(1), "description": "run"}
         return [
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Bash", "input": call}
+        ], "tool_use"
+    twice = re.search(r"TWICE\[(.+?)\]", text)
+    if body.get("tools") and twice:
+        call = {"command": twice.group(1), "description": "run"}
+        return [
+            {
+                "type": "tool_use",
+                "id": f"toolu_{n:04d}{i}",
+                "name": "Bash",
+                "input": call,
+            }
+            for i in "ab"
         ], "tool_use"
     other = re.search(r"CALL\[(\w+) (\{.*\})\]", text)
     if body.get("tools") and other:
@@ -977,6 +1036,10 @@ def main():
             command = request["input"]["command"]
             if "sdk-message" in command:
                 return {"behavior": "deny", "message": SDK_MESSAGE}
+            if "sdk-bad-input" in command:
+                return {"behavior": "allow", "updatedInput": {"command": 5}}
+            if like := re.search(r"sdk-like-(\d+)", command):
+                return {"behavior": "deny", "message": LOOKALIKES[int(like.group(1))]}
             if refused := re.search(r"sdk-text-(\d+)", command):
                 return {
                     "behavior": "deny",
@@ -995,6 +1058,10 @@ def main():
         ]
         prompts += [
             f"please RUNTOOL[touch sdk-text-{i}] now" for i in range(len(UNREPRODUCED))
+        ]
+        prompts.append("please RUNTOOL[touch sdk-bad-input] now")
+        prompts += [
+            f"please RUNTOOL[touch sdk-like-{i}] now" for i in range(len(LOOKALIKES))
         ]
         args = ["--permission-prompt-tool", "stdio", "--permission-mode", "default"]
         sdk = result_blocks(session("sdk-permission", prompts, args, permission=decide))
@@ -1017,6 +1084,40 @@ def main():
         )
         for text in UNREPRODUCED:
             refusal(f"recognized: '{text[:75]}…'", sdk, text)
+        for text in LOOKALIKES:
+            check(
+                f"look-alike: '{text[:75]}' is sent alone, unmarked",
+                result_with(sdk, text) == [text],
+            )
+        refusal(
+            "app permission: the refusal of an input the app changed into an invalid one",
+            sdk,
+            "The permission handler returned updatedInput ",
+        )
+
+        # the hook defers both calls of one reply, and rewrites another into an invalid input
+        prompts = [
+            "please RUNTOOL[touch hook-bad-input] now",
+            "please TWICE[touch hook-defer] now",
+            "after the deferred calls",
+        ]
+        args = ["--permission-mode", "default"]
+        notices = result_blocks(session("notices", prompts, args, settings=settings))
+        for what, text in (
+            (
+                "a hook's invalid input",
+                "PreToolUse hook for Bash returned updatedInput ",
+            ),
+            (
+                "a deferred call",
+                "deferred this call, so Claude Code did not run it",
+            ),
+            (
+                "a second deferred call",
+                "deferred this call, but another call",
+            ),
+        ):
+            refusal(f"notices: {what}: the refusal", notices, text)
 
         prompts = [
             "please RUNTOOL[touch made-in-plan] now",
@@ -1037,7 +1138,11 @@ def main():
         )
         check(
             "engine texts: no tool result has a block of only whitespace",
-            all(b.strip() for blocks in results + many + sdk + plan for b in blocks),
+            all(
+                b.strip()
+                for blocks in results + many + sdk + notices + plan
+                for b in blocks
+            ),
         )
 
         blocks = user_blocks(

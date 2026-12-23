@@ -38,20 +38,28 @@ const ENGINE_RESULT = [
 ];
 // Claude Code's own reason for not allowing a call, by the call's id: a refusal sends it as the whole result
 const refusalReason = new Map();
-// refusals that reach the model without that reason, on a failed call only: a tool's output can start the same
+// refusals that reach the model without that reason, on a failed call only: a tool's output can start the same.
+// Each is anchored on how Claude Code opens one family of them, not on one notice
 const FAILED_RESULT = [
   /^<tool_use_error>File is in a directory that is denied by your permission settings\./,
   // with why the tool is not there; a name that is only unknown has nothing after it
   /^<tool_use_error>Error: No such tool available: [\w-]+\. /,
   /^Agent type '[^'\n]*' has been denied by permission rule /,
-  /^Permission for this action (?:was denied by the Claude Code auto mode classifier\.|has been denied\.|was not settled: auto mode )/,
+  /^Permission for this (?:action (?:was denied by the Claude Code auto mode classifier\.|has been denied\.|was not settled: auto mode )|command was denied by a built-in Claude Code safety check)/,
   /^Permission for this tool use was denied(?:: it requires interactive approval|\. It requires approval, and this session has no approval surface)/,
-  /^[\w-]+ (?:was not run: auto mode|did not run\. This agent needs a person's approval )/,
-  /^This action needs a person's approval, because /,
-  /^PreToolUse hook (?:did not respond before its timeout|failed with an unexpected error\.)/,
-  /^The SDK host reconnected before its PreToolUse hook answered, /,
-  /^The app that runs this session closed its connection, so its PreToolUse hook /,
-  /^This call has not run, because a message for you came first\./,
+  // any tool, an MCP server's included, held back for an approval or a safety check
+  /^[\w-]+ (?:was not run(?:: (?:auto mode|it needs the user's approval, which this session)|\. The check runs on the server)|did not run\. This agent needs a person's approval )/,
+  // a built-in tool that was not run or started, or whose permission check broke
+  /^(?:The )?(?:Bash|Read|Edit|Write|Monitor|RunMonitorCommand|Agent|Skill|EnterWorktree|WebFetch)(?: "[^"\n]*"| '[^'\n]*')?(?: call)? (?:(?:was not|did not|didn't) (?:(?:run|started)(?: yet| again)?(?:[.:,]| and this turn )|reviewed and did not run:)|was (?:held\.|refused(?:: its approval | and nothing moved| after its check ))|permission check (?:needs a (?:config or temp path|working directory)[;,]|did not finish, so the call |crashed;|failed (?:because of a fault in Claude Code|and its fail-closed posture)))/,
+  /^This (?:(?:tool|memory|Bash) )?call (?:did not run|didn't run|has not run|was not run|was denied and did not run)(?: yet)?[.:,]/,
+  // the safety check and auto mode
+  /^(?:This action (?:needs a person's approval, because |hasn't run, because (?:the automatic safety check |earlier actions were blocked ))|Claude(?:'s| Code's) automatic safety check (?:flagged|couldn't review) this action|Auto mode (?:classifier transcript exceeded|does not run code |cannot check code |cannot review this prompt|could not check this prompt)|This command (?:did not|didn't) run\. (?:It may reach the network|Its permission check|Its shell ended))/,
+  /^(?:<tool_use_error>)?(?:A hook|PreToolUse hook for \S+|The permission handler) returned updatedInput /,
+  /^(?:A |[^\n<]{0,40}\()?PreToolUse hook(?: [^\n]{0,60})? deferred this call[,;.]/,
+  // a PreToolUse hook that could not check the call
+  /^(?:PreToolUse hook (?:did not respond before its timeout|failed with an unexpected error\.|requires confirmation for this call)|The SDK host reconnected before its PreToolUse hook answered, |The app that runs this session closed its connection, so its PreToolUse hook |Blocked: (?:this call(?:'s input can't be written| was not run, because the hook)|Claude Code could not work out which hooks apply))/,
+  // the sandbox or the shell's folder: the opening is common, so the sentence must also say the command did not run
+  /^(?:Couldn't start the sandbox|Sandbox failed to initialize|The sandbox (?:could not (?:create a folder that it must protect|check that Claude Code's)|couldn't start|produced no confinement)|This call must run inside a fully confining sandbox|Claude Code (?:could not|must record)|Working directory (?:\(|"[^"\n]*" (?:no longer exists|could not be examined))|The folder "[^"\n]*" was |"[^"\n]*" is (?:gone|the directory)|cwd=")[^\n]*(?:command was not (?:run|started)|so it was not run|did not run it|this command didn't run|Refusing to run there)/,
 ];
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
