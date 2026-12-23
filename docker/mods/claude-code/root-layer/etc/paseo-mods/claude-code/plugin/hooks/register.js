@@ -51,8 +51,6 @@ const FAILED_RESULT = [
   /^Permission for this tool use was denied(?:: it requires interactive approval|\. It requires approval, and this session has no approval surface)/,
   // any tool, an MCP server's included, held back for an approval or a safety check
   /^[\w-]+ (?:was not run(?:: (?:auto mode|it needs the user's approval, which this session)|\. The check runs on the server)|did not run\. This agent needs a person's approval )/,
-  // a built-in tool that was not run or started, or whose permission check broke
-  /^(?:The )?(?:Bash|Read|Edit|Write|Monitor|RunMonitorCommand|Agent|Skill|EnterWorktree|WebFetch)(?: "[^"\n]*"| '[^'\n]*')?(?: call)? (?:(?:was not|did not|didn't) (?:(?:run|started)(?: yet| again)?(?:[.:,]| and this turn )|reviewed and did not run:)|was (?:held\.|refused(?:: its approval | and nothing moved| after its check ))|permission check (?:needs a (?:config or temp path|working directory)[;,]|did not finish, so the call |crashed;|failed (?:because of a fault in Claude Code|and its fail-closed posture)))/,
   /^This (?:(?:tool|memory|Bash) )?call (?:did not run|didn't run|has not run|was not run|was denied and did not run)(?: yet)?[.:,]/,
   // the safety check and auto mode
   /^(?:This action (?:needs a person's approval, because |hasn't run, because (?:the automatic safety check |earlier actions were blocked ))|Claude(?:'s| Code's) automatic safety check (?:flagged|couldn't review) this action|Auto mode (?:classifier transcript exceeded|does not run code |cannot check code |cannot review this prompt|could not check this prompt)|This command (?:did not|didn't) run\. (?:It may reach the network|Its permission check|Its shell ended))/,
@@ -63,6 +61,17 @@ const FAILED_RESULT = [
   // the sandbox or the shell's folder: the opening is common, so the sentence must also say the command did not run
   /^(?:Couldn't start the sandbox|Sandbox failed to initialize|The sandbox (?:could not (?:create a folder that it must protect|check that Claude Code's)|couldn't start|produced no confinement)|This call must run inside a fully confining sandbox|Claude Code (?:could not|must record)|Working directory (?:\(|"[^"\n]*" (?:no longer exists|could not be examined))|The folder "[^"\n]*" was |"[^"\n]*" is (?:gone|the directory)|cwd=")[^\n]*(?:command was not (?:run|started)|so it was not run|did not run it|this command didn't run|Refusing to run there)/,
 ];
+// a tool that was not run or started, or whose permission check broke: the name, then what happened to it
+const TOOL_NOT_RUN =
+  /^(?:The )?([\w-]+)(?: "[^"\n]*"| '[^'\n]*')?(?: call)? (?:(?:was not|did not|didn't) (?:(?:run|started)(?: yet| again)?(?:[.:,]| and this turn )|reviewed and did not run:)|was (?:held\.|refused(?:: its approval | and nothing moved| after its check ))|refused its input: |permission check (?:needs a (?:config or temp path|working directory)[;,]|did not finish, so the call |crashed;|failed (?:because of a fault in Claude Code|and its fail-closed posture)))/;
+// the first word can be any word ("Migration did not run: …"), so it has to be a tool's name: the called tool's own, an
+// MCP server's tool, or a tool of Claude Code's that the call may have gone through
+const TOOL_NAME =
+  /^(?:mcp__[\w-]+|Agent|Artifact|AskUserQuestion|Bash|Cron(?:Create|Delete|List)|Edit|(?:Enter|Exit)(?:PlanMode|Worktree)|Glob|Grep|LSP|(?:List|Read)Mcp\w+|Monitor|NotebookEdit|PowerShell|PushNotification|REPL|Read|RemoteTrigger|Run(?:Bash|Monitor)Command|ScheduleWakeup|Send(?:File|Message|UserFile)|Skill|Task(?:Create|Get|List|Output|Stop|Update)|TodoWrite|ToolSearch|WebFetch|WebSearch|Workflow|Write)$/;
+const isToolNotRun = (t, tool) => {
+  const name = t.match(TOOL_NOT_RUN)?.[1];
+  return name !== undefined && (name === tool || TOOL_NAME.test(name));
+};
 // the notices of notices.js, `<…>` turned into any text
 const GAP = "<…>";
 const escape = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
@@ -222,7 +231,7 @@ const markResult = (t, { is_error: failed, tool_use_id: id }, tool) => {
   }
   const engine =
     ENGINE_RESULT.some((r) => r.test(t)) ||
-    (failed ? t === refusalReason.get(id) || FAILED_RESULT.some((r) => r.test(t)) || isNotice(t) : isNoticeInSuccess(t, tool));
+    (failed ? t === refusalReason.get(id) || FAILED_RESULT.some((r) => r.test(t)) || isToolNotRun(t, tool) || isNotice(t) : isNoticeInSuccess(t, tool));
   return [engine ? wrap(t) : t];
 };
 const wrapResult = (b, tool) => {

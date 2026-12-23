@@ -105,6 +105,10 @@ UNREPRODUCED = (
     "The sandbox couldn't start, so this command didn't run. bwrap: permission denied. No sandboxed command can run here, and trying again won't help.",
     'Working directory "/x" no longer exists, so this command was not run.',
     '"/w" is gone (deleted, moved, replaced by a link, or unreadable), so this command was not run.',
+    # the same refusals name whatever tool was called, an MCP server's included
+    "PowerShell was not run and this turn has ended. Wait for the user's next message before doing anything further.",
+    "Grep was not run: it needs a person's approval, and `claude mcp serve` can't take one. Retrying won't help.",
+    "mcp__db__query was not reviewed and did not run: the conversation is too long for auto mode's classifier. This is not a judgment that the action is unsafe.",
 )
 # the same for the list in the plugin's notices.js: a few of each kind, at the start, later in the first line,
 # with a filled-in value, inside an error's tag, and as the whole text
@@ -122,6 +126,12 @@ LISTED = (
     # one of the several refusals that open with these words
     "Write refused; nothing in the project was changed. The doc at this path has changed since you last read or wrote it in this conversation.",
     "The agent proposed a plan that was rejected by the user. The user chose to stay in plan mode rather than proceed with implementation.\n\nRejected plan:\n1. Do x.",
+    "The user allowed this call, but it did not run, because Claude Code could not get this tool from the user's computer. Call the tool again if the task still needs it; it may need approval again.",
+    "An earlier call in the reply was refused, so this one was not run. It may depend on that call. If it does, send it again only after you've seen that call succeed.",
+    "mcp__x__y started a task, but it was not moved to the background. A cancel was sent to the server, which may still run it; no result will follow.",
+    'MCP server "db" sent a response compressed with br or zstd. Claude Code reads only gzip and deflate, so it did not read the response.',
+    "This session is not connected to Remote Control, so a project would have no session to read.",
+    "A call in this response changed (or may have changed) after auto mode reviewed it, so auto mode could not check what would run",
 )
 # a notice of the list that a command's output or a file quotes
 QUOTED = LISTED[0]
@@ -144,7 +154,12 @@ LOOKALIKES = (
     "The sandbox could not be reached, so the command was not run.",
     'The folder "reports" does not exist, so the command was not run.',
     "report.csv is not UTF-8 text, so nothing was sent.",
+    "Migration did not run: the database is read-only",
+    "Compile failed. Nothing in this script ran.",
+    "The runner is offline, so sandboxed commands are refused",
 )
+# the error of an MCP server's own tool, in general words that notices use too
+SERVER_ERROR = "The query was not run: the server refused the request, so nothing was changed. Try again later."
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -171,7 +186,8 @@ NOTICE_ANSWERS = {
 }
 
 
-# an MCP server whose tool answers permission prompts: with no decision for a command holding "odd", else an error
+# an MCP server whose tool "ask" answers permission prompts: with no decision for a command holding "odd", else an
+# error; its tool "query" always fails with the error the server was started with
 PERMISSION_SERVER = """
 import json, sys
 for line in sys.stdin:
@@ -183,10 +199,11 @@ for line in sys.stdin:
         r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}},
              "serverInfo": {"name": "p", "version": "1"}}
     elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "ask", "description": "x", "inputSchema": {"type": "object"}}]}
+        r = {"tools": [{"name": n, "description": "x", "inputSchema": {"type": "object"}} for n in ("ask", "query")]}
     elif m["method"] == "tools/call":
         odd = "odd" in json.dumps(m["params"])
-        r = {"content": [{"type": "text", "text": "what?"}], "isError": not odd}
+        text = sys.argv[1] if m["params"]["name"] == "query" else "what?"
+        r = {"content": [{"type": "text", "text": text}], "isError": not odd}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 """
 
@@ -868,6 +885,7 @@ def main():
             f"please RUNTOOL[/usr/bin/touch {Path(tmp) / 'made-by-path'}] now",
             "please RUNTOOL[/usr/bin/touch $(pwd)/made-nested] now",
             "please RUNTOOL[eval true] now",
+            "please RUNTOOL[for x in made-in-loop; do touch $x; done] now",
             tool_call("Read", file_path=str(hook)),
         ]
         args = ["--permission-mode", "default", "--disallowedTools", "Bash(echo:*)"]
@@ -978,6 +996,11 @@ def main():
             "shell parser: the refusal of 'eval'",
             results,
             "'eval' can run other commands, which can't be checked before it runs",
+        )
+        refusal(
+            "shell parser: the refusal of a variable",
+            results,
+            "A variable in this command can't be checked before it runs",
         )
         refusal(
             "read permission: the request for permission to read",
@@ -1170,10 +1193,12 @@ def main():
         # permission prompts answered by an MCP server's tool that gives no decision
         ask = Path(tmp) / "ask.py"
         ask.write_text(PERMISSION_SERVER)
-        servers = {"p": {"command": sys.executable, "args": [str(ask)]}}
+        servers = {"p": {"command": sys.executable, "args": [str(ask), SERVER_ERROR]}}
         prompts = [f"please RUNTOOL[touch ask-{w}] now" for w in ("odd", "error")]
+        prompts.append(tool_call("mcp__p__query", q="x"))
         args = ["--permission-mode", "default", "--permission-prompt-tool"]
         args += ["mcp__p__ask", "--mcp-config", json.dumps({"mcpServers": servers})]
+        args += ["--allowedTools", "mcp__p__query"]
         tool = result_blocks(session("permission-tool", prompts, args))
         for what, text in (
             ("answers without a decision", "returned an invalid permission result"),
@@ -1184,6 +1209,11 @@ def main():
                 tool,
                 text,
             )
+        check(
+            "MCP server: its tool's own error in words that notices use too is unmarked",
+            # Claude Code can add the tool's input schema on a later line
+            "".join(result_with(tool, SERVER_ERROR)).startswith(SERVER_ERROR),
+        )
 
         # a notice someone else quotes, and one that Claude Code sends as a successful result
         quoting = Path(tmp) / "quoting.txt"
