@@ -157,6 +157,7 @@ LOOKALIKES = (
     "Migration did not run: the database is read-only",
     "Compile failed. Nothing in this script ran.",
     "The runner is offline, so sandboxed commands are refused",
+    "The command did not run: docker is not installed",
 )
 # the error of an MCP server's own tool, in general words that notices use too
 SERVER_ERROR = "The query was not run: the server refused the request, so nothing was changed. Try again later."
