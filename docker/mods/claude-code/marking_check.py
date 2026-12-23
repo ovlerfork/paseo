@@ -53,6 +53,13 @@ HOOK_REASON = "the hook's own reason: no files here"
 HOOK_STDERR = "the hook's own stderr: no files here"
 HOOK_ASK_REASON = "the hook asks: check first"
 SDK_MESSAGE = "the app's own denial message"
+# denials in someone else's words about something that was not sent, saved or run
+HOOK_WORDS = (
+    "Tests failed, so nothing was deployed. The command was not run: fix them first."
+)
+SDK_WORDS = (
+    "Not now: the report was not sent and nothing was saved. Ask me again tomorrow."
+)
 # refusals that are one fixed sentence, with nothing in it that names the call
 APPROVAL = "This command requires approval"
 READ_BLOCK = (
@@ -99,6 +106,22 @@ UNREPRODUCED = (
     'Working directory "/x" no longer exists, so this command was not run.',
     '"/w" is gone (deleted, moved, replaced by a link, or unreadable), so this command was not run.',
 )
+# the same for the list in the plugin's notices.js: a few of each kind, at the start, later in the first line,
+# with a filled-in value, inside an error's tag, and as the whole text
+LISTED = (
+    "No one answered the permission prompt for this call, so it was refused",
+    "Denied by user",
+    "Permission denied by hook",
+    'The tool "x" was not called: it was removed from this session. Continue without it.',
+    'MCP server "mail" on this machine needs a consent step in a browser there before this tool can run; the call did not run.',
+    "photo.png was not sent: the organization's settings do not allow sending files to connectors. Do not retry.",
+    "notes.txt is empty, so nothing was sent. If it was just written, make sure it is saved and make the call once more.",
+    "<tool_use_error>Error: No file was sent: the signed-in account changed after this call was checked.</tool_use_error>",
+    "Upload stopped. The outcome is unknown: the call may have finished, may still be running, or may never have started.",
+    "A forked skill was not run: this chat starts no subagent for a skill",
+)
+# a notice of the list that a command's output or a file quotes
+QUOTED = LISTED[0]
 # errors a tool could give that start or read much like a refusal: they stay unmarked
 LOOKALIKES = (
     "Email was not sent: the file could not be read",
@@ -125,6 +148,10 @@ HOOK_ANSWERS = {
         "permissionDecision": "deny",
         "permissionDecisionReason": HOOK_REASON,
     },
+    "deny-words": {
+        "permissionDecision": "deny",
+        "permissionDecisionReason": HOOK_WORDS,
+    },
     "ask-plain": {"permissionDecision": "ask"},
     "ask-reason": {
         "permissionDecision": "ask",
@@ -138,6 +165,26 @@ NOTICE_ANSWERS = {
     "defer": {"permissionDecision": "defer"},
     "bad-input": {"permissionDecision": "allow", "updatedInput": {"command": 5}},
 }
+
+
+# an MCP server whose tool answers permission prompts: with no decision for a command holding "odd", else an error
+PERMISSION_SERVER = """
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    r = {}
+    if m["method"] == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}},
+             "serverInfo": {"name": "p", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "ask", "description": "x", "inputSchema": {"type": "object"}}]}
+    elif m["method"] == "tools/call":
+        odd = "odd" in json.dumps(m["params"])
+        r = {"content": [{"type": "text", "text": "what?"}], "isError": not odd}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
 
 
 def hook_script():
@@ -327,7 +374,7 @@ def run_session(
 ):
     """Send each prompt, wait for its result, and return the last request body of the session. `settings`
     goes in the user's settings file; `permission` answers each permission request Claude Code sends on
-    stdout (with --permission-prompt-tool stdio)."""
+    stdout (with --permission-prompt-tool stdio); a string is sent as the app's error."""
     home, cwd = root / name / "home", root / name / "cwd"
     for skill, text in (("sk", SKILL), ("np", NO_PLACEHOLDER)):
         (home / ".claude" / "skills" / skill).mkdir(parents=True)
@@ -377,13 +424,15 @@ def run_session(
                 if request["request"].get("subtype") != "can_use_tool":
                     continue
                 # asked while a prompt runs: the next prompt is written only after its result
+                decision = permission(request["request"])
+                answered = (
+                    {"subtype": "error", "error": decision}
+                    if isinstance(decision, str)
+                    else {"subtype": "success", "response": decision}
+                )
                 reply = {
                     "type": "control_response",
-                    "response": {
-                        "subtype": "success",
-                        "request_id": request["request_id"],
-                        "response": permission(request["request"]),
-                    },
+                    "response": {"request_id": request["request_id"], **answered},
                 }
                 proc.stdin.write(json.dumps(reply) + "\n")
                 proc.stdin.flush()
@@ -830,6 +879,10 @@ def main():
             "hook deny: Claude Code's lead is marked, the hook's reason sent in its own block, unmarked",
             result_with(results, HOOK_REASON) == [marked(hook_error), HOOK_REASON],
         )
+        check(
+            "hook deny: a reason about something that was not sent or run is sent in its own block, unmarked",
+            result_with(results, HOOK_WORDS) == [marked(hook_error), HOOK_WORDS],
+        )
         label = f"{hook_error}[sh {hook}]: "
         check(
             "hook exit 2: the hook error without stderr is marked",
@@ -1031,6 +1084,7 @@ def main():
             )
 
         asked = []
+        recognized = UNREPRODUCED + LISTED
 
         def decide(request):
             command = request["input"]["command"]
@@ -1043,8 +1097,12 @@ def main():
             if refused := re.search(r"sdk-text-(\d+)", command):
                 return {
                     "behavior": "deny",
-                    "message": UNREPRODUCED[int(refused.group(1))],
+                    "message": recognized[int(refused.group(1))],
                 }
+            if "sdk-words" in command:
+                return {"behavior": "deny", "message": SDK_WORDS}
+            if "sdk-error" in command:
+                return "the app broke"
             if command.startswith("/usr/bin/env "):
                 asked.append(request.get("decision_reason"))
                 return {"behavior": "allow", "updatedInput": request["input"]}
@@ -1057,8 +1115,9 @@ def main():
             f"please RUNTOOL[/usr/bin/env sh -c 'echo {APPROVAL}; exit 1'] now",
         ]
         prompts += [
-            f"please RUNTOOL[touch sdk-text-{i}] now" for i in range(len(UNREPRODUCED))
+            f"please RUNTOOL[touch sdk-text-{i}] now" for i in range(len(recognized))
         ]
+        prompts += [f"please RUNTOOL[touch sdk-{w}] now" for w in ("words", "error")]
         prompts.append("please RUNTOOL[touch sdk-bad-input] now")
         prompts += [
             f"please RUNTOOL[touch sdk-like-{i}] now" for i in range(len(LOOKALIKES))
@@ -1082,7 +1141,16 @@ def main():
             and [APPROVAL] in sdk
             and [f"Exit code 1\n{APPROVAL}"] in sdk,
         )
-        for text in UNREPRODUCED:
+        check(
+            "app permission: a denial in the app's words about what was not sent or saved is sent alone, unmarked",
+            result_with(sdk, SDK_WORDS) == [SDK_WORDS],
+        )
+        refusal(
+            "app permission: the refusal of a call when the app answers with an error",
+            sdk,
+            "Tool permission request failed: ",
+        )
+        for text in recognized:
             refusal(f"recognized: '{text[:75]}…'", sdk, text)
         for text in LOOKALIKES:
             check(
@@ -1093,6 +1161,50 @@ def main():
             "app permission: the refusal of an input the app changed into an invalid one",
             sdk,
             "The permission handler returned updatedInput ",
+        )
+
+        # permission prompts answered by an MCP server's tool that gives no decision
+        ask = Path(tmp) / "ask.py"
+        ask.write_text(PERMISSION_SERVER)
+        servers = {"p": {"command": sys.executable, "args": [str(ask)]}}
+        prompts = [f"please RUNTOOL[touch ask-{w}] now" for w in ("odd", "error")]
+        args = ["--permission-mode", "default", "--permission-prompt-tool"]
+        args += ["mcp__p__ask", "--mcp-config", json.dumps({"mcpServers": servers})]
+        tool = result_blocks(session("permission-tool", prompts, args))
+        for what, text in (
+            ("answers without a decision", "returned an invalid permission result"),
+            ("fails", "<tool_use_error>Error calling tool (Bash): "),
+        ):
+            refusal(
+                f"permission tool: the refusal of a call when the tool {what}",
+                tool,
+                text,
+            )
+
+        # a notice someone else quotes, and one that Claude Code sends as a successful result
+        quoting = Path(tmp) / "quoting.txt"
+        quoting.write_text(QUOTED)
+        prompts = [
+            f"please RUNTOOL[echo '{QUOTED}'; exit 1] now",
+            f"please RUNTOOL[echo '{QUOTED}'] now",
+            tool_call("Read", file_path=str(quoting)),
+            tool_call("SendMessage", to="bridge:session_x", message="hi", summary="s"),
+        ]
+        args = ["--allowedTools", "Bash,Read,SendMessage"]
+        quoted = result_blocks(session("quoted", prompts, args))
+        for what, text in (
+            ("the output of a failed command", f"Exit code 1\n{QUOTED}"),
+            ("the output of a command", QUOTED),
+            ("a file that was read", f"1\t{QUOTED}"),
+        ):
+            check(
+                f"quoted notice: {what} that holds a listed notice is not marked",
+                [text] in quoted,
+            )
+        refusal(
+            "listed notice: a message refused in a successful result",
+            quoted,
+            "Cross-machine messaging is unavailable",
         )
 
         # the hook defers both calls of one reply, and rewrites another into an invalid input
@@ -1140,7 +1252,7 @@ def main():
             "engine texts: no tool result has a block of only whitespace",
             all(
                 b.strip()
-                for blocks in results + many + sdk + notices + plan
+                for blocks in results + many + sdk + tool + quoted + notices + plan
                 for b in blocks
             ),
         )

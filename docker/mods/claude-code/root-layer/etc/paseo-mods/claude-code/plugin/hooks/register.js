@@ -7,6 +7,8 @@
  * a failure leaves text unmarked, never a broken session.
  * @type {import('claude-code').Register}
  */
+import { PART, SENTENCE, START, WHOLE } from "./notices.js";
+
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
 const wrap = (t) => (typeof t === "string" && t.trim() !== "" && !t.startsWith(OPEN) ? OPEN + t + CLOSE : t);
@@ -61,6 +63,46 @@ const FAILED_RESULT = [
   // the sandbox or the shell's folder: the opening is common, so the sentence must also say the command did not run
   /^(?:Couldn't start the sandbox|Sandbox failed to initialize|The sandbox (?:could not (?:create a folder that it must protect|check that Claude Code's)|couldn't start|produced no confinement)|This call must run inside a fully confining sandbox|Claude Code (?:could not|must record)|Working directory (?:\(|"[^"\n]*" (?:no longer exists|could not be examined))|The folder "[^"\n]*" was |"[^"\n]*" is (?:gone|the directory)|cwd=")[^\n]*(?:command was not (?:run|started)|so it was not run|did not run it|this command didn't run|Refusing to run there)/,
 ];
+// the notices of notices.js, `<…>` turned into any text
+const GAP = "<…>";
+const escape = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+const literal = (s) => s.split(GAP).map(escape).join(".*?");
+// a sentence starts at the start of the text or after the end of another; one inside quotation marks is a quote
+const SENTENCE_START = "(?:^(?:<tool_use_error>(?:Error: )?)?|[.:;)\\]!?—…\"'”’`] )";
+// the literal parts are looked up first: a regular expression for each notice on each result would be slow
+const compile = (texts, before) =>
+  texts.map((s) => {
+    const parts = s.split(GAP);
+    const re = new RegExp(before + literal(s));
+    return (line) => parts.every((p) => line.includes(p)) && re.test(line);
+  });
+const ANYWHERE = [...compile(SENTENCE, SENTENCE_START), ...compile(PART, "")];
+const AT_START = compile([...START, ...SENTENCE], "^(?:<tool_use_error>(?:Error: )?)?");
+const firstLine = (t) => t.split("\n", 1)[0];
+/** Whether a failed call's text is a notice. A command's own output follows "Exit code"; a notice on a later line is
+ * one that something else quotes. */
+const isNotice = (t) => {
+  if (t.startsWith("Exit code ")) return false;
+  const line = firstLine(t);
+  return WHOLE.includes(t) || [...AT_START, ...ANYWHERE].some((found) => found(line));
+};
+// tools whose successful result is someone else's text, which may open with a notice it quotes
+const QUOTING_TOOL =
+  /^(?:mcp__.*|unknown|Bash|PowerShell|Monitor|RunMonitorCommand|Read|Grep|Glob|LSP|WebFetch|WebSearch|Agent|Task|TaskOutput|Workflow|REPL|ToolSearch|ReadMcpResource.*|ListMcpResources.*)$/;
+/** Whether a successful call's text is a notice: some tools report a refusal that way, SendMessage as JSON. */
+const isNoticeInSuccess = (t, tool) => {
+  if (!tool || QUOTING_TOOL.test(tool)) return false;
+  if (tool === "SendMessage" && t.startsWith('{"success":false,')) {
+    try {
+      const { message } = JSON.parse(t);
+      return typeof message === "string" && isNotice(message);
+    } catch {
+      return false;
+    }
+  }
+  const line = firstLine(t);
+  return WHOLE.includes(t) || AT_START.some((found) => found(line));
+};
 // Claude Code pins this header in front of a compaction summary and adds it again when the row does not
 // start with it, so it stays as it is and only the summary after it is marked
 const COMPACT_HEAD = "This session is being continued from a previous conversation";
@@ -166,7 +208,7 @@ const HOOK_NO_TEXT = new Set(["Blocked by hook", "No stderr output"]);
 /** A tool result's text as the texts of its blocks: Claude Code's text marked, a typed reason, the agent's
  * command and a hook's text as sent. A blank part stays with the marked part: a block of only whitespace is
  * refused by the API. */
-const markResult = (t, { is_error: failed, tool_use_id: id }) => {
+const markResult = (t, { is_error: failed, tool_use_id: id }, tool) => {
   const lead = t.match(REJECTION_LEAD)?.[0];
   if (lead && t.slice(lead.length).trim() !== "") return [wrap(lead), t.slice(lead.length)];
   const denied = t.match(DENIED_COMMAND);
@@ -178,17 +220,18 @@ const markResult = (t, { is_error: failed, tool_use_id: id }) => {
     return hookText.trim() === "" || HOOK_NO_TEXT.has(hookText) ? [wrap(t)] : [wrap(hook + label), hookText];
   }
   const engine =
-    ENGINE_RESULT.some((r) => r.test(t)) || (failed && (t === refusalReason.get(id) || FAILED_RESULT.some((r) => r.test(t))));
+    ENGINE_RESULT.some((r) => r.test(t)) ||
+    (failed ? t === refusalReason.get(id) || FAILED_RESULT.some((r) => r.test(t)) || isNotice(t) : isNoticeInSuccess(t, tool));
   return [engine ? wrap(t) : t];
 };
-const wrapResult = (b) => {
+const wrapResult = (b, tool) => {
   if (!b || b.type !== "tool_result") return b;
   if (typeof b.content === "string") {
-    const parts = markResult(b.content, b);
+    const parts = markResult(b.content, b, tool);
     return { ...b, content: parts.length === 1 ? parts[0] : parts.map((text) => ({ type: "text", text })) };
   }
   if (Array.isArray(b.content)) {
-    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text, b).map((text) => ({ ...x, text })) : [x])) };
+    return { ...b, content: b.content.flatMap((x) => (x?.type === "text" ? markResult(x.text, b, tool).map((text) => ({ ...x, text })) : [x])) };
   }
   return b;
 };
@@ -257,7 +300,7 @@ export const register = (on) => {
         content = wrapTexts(m.content, (t) => TYPED_COMMAND.test(t) && m.isMeta !== true);
         break;
       case "tool-result":
-        content = m.content.map(wrapResult);
+        content = m.content.map((b) => wrapResult(b, e.origin?.tool));
         for (const b of m.content) if (b?.type === "tool_result") refusalReason.delete(b.tool_use_id);
         content = wrapTexts(content, () => true);
         break;
