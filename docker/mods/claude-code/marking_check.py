@@ -136,6 +136,23 @@ LISTED = (
     'MCP server "x" is disabled — re-enable it via /mcp to use its tools',
     "the edit may or may not have applied — read it back before retrying",
 )
+# and for the refusals about a worktree's path and the links in it that no session here sends the model: those
+# `claude --worktree --tmux` prints in the terminal, and those of states a session here does not reach
+WORKTREE_PATHS = (
+    "Error: the WorktreeCreate hook's worktree path component /w/link is a symlink — a repository-committed symlink below the checkout root could redirect the worktree outside the repository",
+    "Error: the WorktreeCreate hook emitted a path with dot segments (/w/a/../b) — the symlink screen cannot verify a dotted spelling; have the hook emit a normalized (dot-free) absolute path",
+    "Error: the WorktreeCreate hook printed a link (/w/link), not a folder. Have the hook print the folder it created.",
+    "Error: the WorktreeCreate hook printed a folder that can't be opened (/w/file/x): ENOTDIR: not a directory, lstat '/w/file/x'. Have the hook print the folder it created.",
+    "Cannot use the vcs.isolate hook's folder: its path holds an angle bracket or a character that does not print.",
+    "Worktree directory does not exist at /w. The hook must create the directory before echoing its path.",
+    "Cannot create worktree: failed to verify containment of /w",
+    "No worktree was made or entered: the .git in /w keeps this repository's git folder in /w/.claude/worktrees/g",
+    "The .git in /w points into /w/.claude/worktrees, where Claude Code puts worktrees. Use a plain clone instead.",
+    "git was not run: a registered worktree cannot be vetted before git lists them (/w/.git is a link, or cannot be probed)",
+    "the stored worktree path is a symlink — remove the link itself to clear this session",
+    "a component of the stored worktree path could not be verified — check its permissions, then retry",
+    "the stored path reaches into the repository through a link from outside it",
+)
 # a notice of the list that a command's output or a file quotes
 QUOTED = LISTED[0]
 # errors a tool could give that start or read much like a refusal: they stay unmarked
@@ -161,6 +178,7 @@ LOOKALIKES = (
     "Compile failed. Nothing in this script ran.",
     "The runner is offline, so sandboxed commands are refused",
     "The command did not run: docker is not installed",
+    "Deploy failed: releases/current is a symlink. Remove the symlink below the checkout root and retry.",
 )
 # the error of an MCP server's own tool, in general words that notices use too
 SERVER_ERROR = "The query was not run: the server refused the request, so nothing was changed. Try again later."
@@ -1127,7 +1145,7 @@ def main():
             )
 
         asked = []
-        recognized = UNREPRODUCED + LISTED
+        recognized = UNREPRODUCED + LISTED + WORKTREE_PATHS
 
         def decide(request):
             command = request["input"]["command"]
@@ -1287,42 +1305,171 @@ def main():
         ):
             refusal(f"notices: {what}: the refusal", notices, text)
 
-        # EnterWorktree refuses a worktree path that goes through a symlink: its own path in the repository, or
-        # one that a WorktreeCreate hook returns
-        def linked_repository(link):
+        # Claude Code refuses a worktree, or keeps one, over its path and the links in it: its own path in the
+        # repository, one that a WorktreeCreate hook returns, or the repository's own git folder
+        def repository(cwd, worktree=None):
+            identity = {
+                f"GIT_{who}_{key}": value
+                for who in ("AUTHOR", "COMMITTER")
+                for key, value in (("NAME", "t"), ("EMAIL", "t@example.invalid"))
+            }
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(cwd.parent / "home"),
+                **identity,
+            }
+            add = [["worktree", "add", "-q", str(worktree)]] if worktree else []
+            for git in (
+                ["init", "-q"],
+                ["commit", "-q", "--allow-empty", "-m", "x"],
+                *add,
+            ):
+                subprocess.run(["git", *git], cwd=cwd, env=env, check=True)
+
+        def linked(link, target=None, committed=False):
+            """A repository where `link` is a symlink to `target`, or to where `link` itself was moved."""
+
             def prepare(cwd):
-                subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
-                (cwd / link).parent.mkdir(exist_ok=True)
-                (cwd / link).symlink_to("/nonexistent")
+                if committed:
+                    repository(cwd)
+                else:
+                    subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+                at, to = cwd / link, target
+                at.parent.mkdir(parents=True, exist_ok=True)
+                if to is None:
+                    to = cwd.parent / "moved"
+                    if at.exists():
+                        at.rename(to)
+                    else:
+                        to.mkdir()
+                at.symlink_to(to)
 
             return prepare
 
-        returned = Path(tmp) / "linked-hook" / "cwd" / "link" / "x"
-        hooks = [{"type": "command", "command": f"echo {shlex.quote(str(returned))}"}]
-        for name, link, settings, what, text in (
+        def hooked(name, printed):
+            """The settings of a WorktreeCreate hook that prints `printed` under the working directory."""
+            path = Path(tmp) / name / "cwd" / printed
+            hook = {"type": "command", "command": f"echo {shlex.quote(str(path))}"}
+            return {"hooks": {"WorktreeCreate": [{"hooks": [hook]}]}}
+
+        enter = tool_call("EnterWorktree", name="x")
+        agent = tool_call(
+            "Agent",
+            description="sub job",
+            prompt="say ok",
+            subagent_type="general-purpose",
+            isolation="worktree",
+            run_in_background=False,
+        )
+        nowhere = linked("link", "/nonexistent")
+        for name, prompt, prepare, printed, what, text in (
             (
                 "linked-repository",
-                ".claude/worktrees/x",
+                enter,
+                linked(".claude/worktrees/x", "/nonexistent"),
                 None,
                 "a symlink in the repository",
                 "in the repository is a symlink",
             ),
             (
                 "linked-hook",
-                "link",
-                {"hooks": {"WorktreeCreate": [{"hooks": hooks}]}},
+                enter,
+                nowhere,
+                "link/x",
                 "a hook's path through a symlink",
                 "below the checkout root",
+            ),
+            (
+                "dotted-hook",
+                enter,
+                nowhere,
+                "link/../x",
+                "a hook's path with dot segments",
+                "path with dot segments",
+            ),
+            (
+                "unverified-hook",
+                enter,
+                nowhere,
+                "note.txt/x",
+                "a hook's path that cannot be checked",
+                "could not be verified",
+            ),
+            (
+                "missing-hook",
+                agent,
+                nowhere,
+                "none",
+                "a hook's path that is no folder",
+                "that is not a directory",
+            ),
+            (
+                "linked-git",
+                enter,
+                linked(".git", committed=True),
+                None,
+                "a symlinked .git",
+                "for example a symlinked .git",
+            ),
+            (
+                "linked-registry",
+                enter,
+                linked(".git/worktrees", committed=True),
+                None,
+                "a link in git's worktree registry",
+                "git could write outside this repository",
             ),
         ):
             body = session(
                 name,
-                [tool_call("EnterWorktree", name="x")],
-                ["--allowedTools", "EnterWorktree"],
-                prepare=linked_repository(link),
-                settings=settings,
+                [prompt],
+                ["--allowedTools", "EnterWorktree,Agent"],
+                prepare=prepare,
+                settings=printed and hooked(name, printed),
             )
             refusal(f"worktree: {what}: the refusal", result_blocks(body), text)
+
+        # entering an existing worktree asks first
+        def linked_folder(cwd):
+            linked(".claude/worktrees")(cwd)
+            repository(cwd, cwd / ".claude" / "worktrees" / "x")
+
+        body = session(
+            "linked-folder",
+            [
+                tool_call(
+                    "EnterWorktree",
+                    path=str(Path(tmp) / "linked-folder/cwd/.claude/worktrees/x"),
+                )
+            ],
+            ["--permission-prompt-tool", "stdio"],
+            prepare=linked_folder,
+            permission=lambda r: {"behavior": "allow", "updatedInput": r["input"]},
+        )
+        refusal(
+            "worktree: a symlinked worktrees folder: the refusal",
+            result_blocks(body),
+            "the managed worktrees directory must not be a symlink",
+        )
+
+        # a link put into the worktree's path while the session is in it: a successful result says it was kept
+        worktrees = Path(tmp) / "swapped" / "cwd" / ".claude" / "worktrees"
+        swap = f"mv {worktrees}/x {worktrees}/y && ln -s {worktrees}/y {worktrees}/x"
+        body = session(
+            "swapped",
+            [
+                enter,
+                f"please RUNTOOL[{swap}] now",
+                tool_call("ExitWorktree", action="remove", discard_changes=True),
+            ],
+            ["--allowedTools", "EnterWorktree,ExitWorktree,Bash"],
+            prepare=repository,
+        )
+        refusal(
+            "worktree: a symlink put in its place: the notice that it was kept",
+            result_blocks(body),
+            "Exited worktree but could not remove it",
+        )
 
         prompts = [
             "please RUNTOOL[touch made-in-plan] now",
