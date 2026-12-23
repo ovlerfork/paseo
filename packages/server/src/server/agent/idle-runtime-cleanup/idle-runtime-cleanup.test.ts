@@ -91,6 +91,70 @@ test("activity restarts the single one-hour idle period", async () => {
   expect((await s.sweep(119)).collected).toHaveLength(1);
 });
 
+test("an agent that another agent started is collected at exactly ten minutes", async () => {
+  const s = scenario();
+  s.runtime.parentAgentId = "parent";
+  expect((await s.sweep(9)).collected).toEqual([]);
+  s.runtime.activity = 9 * 60_000;
+  expect((await s.sweep(18)).collected).toEqual([]);
+  expect((await s.sweep(19)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
+});
+
+test("an idle parent keeps its hour after its idle child is collected", async () => {
+  const s = scenario();
+  const child = new Runtime("child");
+  child.parentAgentId = s.runtime.id;
+  s.runtimes.push(child);
+  expect((await s.sweep(9)).collected).toEqual([]);
+  expect((await s.sweep(10)).collected).toEqual([
+    { agentId: "child", provider: "test", sessionId: "child" },
+  ]);
+  expect((await s.sweep(59)).collected).toEqual([]);
+  expect((await s.sweep(60)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
+});
+
+test.each(["foreground", "finish subscription", "provider veto", "working child"])(
+  "%s keeps a started agent, which then waits a fresh ten minutes",
+  async (blocker) => {
+    const s = scenario();
+    s.runtime.parentAgentId = "parent";
+    const child = new Runtime("child");
+    child.parentAgentId = s.runtime.id;
+    if (blocker === "foreground") s.runtime.busy = true;
+    if (blocker === "finish subscription") s.protect(true);
+    if (blocker === "provider veto") s.runtime.probe = async () => false;
+    if (blocker === "working child") {
+      child.busy = true;
+      s.runtimes.push(child);
+    }
+    expect((await s.sweep(30)).collected).toEqual([]);
+    s.runtime.busy = false;
+    s.protect(false);
+    s.runtime.probe = undefined;
+    child.busy = false;
+    expect((await s.sweep(31)).collected).toEqual([]);
+    expect((await s.sweep(40)).collected).toEqual([]);
+    await s.sweep(41);
+    expect(s.runtime.closed).toBe(true);
+  },
+);
+
+test("a failed probe does not bypass or postpone a started agent's ten minutes", async () => {
+  const s = scenario();
+  s.runtime.parentAgentId = "parent";
+  s.runtime.probe = async () => {
+    throw new Error("Probe failed");
+  };
+  expect((await s.sweep(11)).failures).toHaveLength(1);
+  expect(s.runtime.closed).toBe(false);
+  s.runtime.probe = async () => true;
+  expect((await s.sweep(12)).collected).toHaveLength(1);
+});
+
 test.each(["foreground", "finish subscription"])(
   "a positive provider check cannot override %s",
   async (blocker) => {
@@ -195,7 +259,7 @@ test("a child's failed probe retains its family only until safety is established
   ]);
 });
 
-test("a child veto restarts the family idle hour even when the parent probe fails", async () => {
+test("a child veto restarts the family idle period even when the parent probe fails", async () => {
   const s = scenario();
   const child = new Runtime("child");
   child.parentAgentId = s.runtime.id;
@@ -212,8 +276,13 @@ test("a child veto restarts the family idle hour even when the parent probe fail
   });
   s.runtime.probe = async () => true;
   expect((await s.sweep(62)).collected).toEqual([]);
+  expect((await s.sweep(72)).collected).toEqual([
+    { agentId: "child", provider: "test", sessionId: "child" },
+  ]);
   expect((await s.sweep(121)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toHaveLength(2);
+  expect((await s.sweep(122)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
 });
 
 test("an idle managed descendant with provider-held work vetoes its parent", async () => {

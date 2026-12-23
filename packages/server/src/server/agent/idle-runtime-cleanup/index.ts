@@ -31,6 +31,8 @@ interface CollectionResult {
   failures: Array<{ agentId: string; error: unknown }>;
 }
 const IDLE_PERIOD_MS = 60 * 60_000;
+// An agent that another agent started is mostly done once it has reported back.
+const CHILD_IDLE_PERIOD_MS = 10 * 60_000;
 
 /** Owns idle clocks, baseline eligibility, optional provider vetoes and the sweep lifetime. */
 export function createIdleRuntimeCleanup(options: Options) {
@@ -84,7 +86,7 @@ export function createIdleRuntimeCleanup(options: Options) {
         blocks.set(runtime.identity, block);
       }
       if (block === "veto") return { veto: true, failure };
-      // A later descendant may still veto cleanup and restart the family idle hour.
+      // A later descendant may still veto cleanup and restart the family idle period.
       failure ??= block;
     }
     return { veto: false, failure };
@@ -125,7 +127,9 @@ export function createIdleRuntimeCleanup(options: Options) {
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
         );
-        if (timestamp - idleSince < IDLE_PERIOD_MS) continue;
+        const idlePeriod =
+          runtime.parentAgentId === undefined ? IDLE_PERIOD_MS : CHILD_IDLE_PERIOD_MS;
+        if (timestamp - idleSince < idlePeriod) continue;
         const revalidate = () => {
           const currentFamily = familyOf(runtime, options.runtimes());
           return (

@@ -3834,7 +3834,7 @@ export const ptBR: TranslationResources = {
         },
         idleRuntimeCleanup: {
           title: "Liberar agentes ociosos",
-          hint: "Libera memória após uma hora de inatividade.",
+          hint: "Libera memória após uma hora de inatividade, ou após 10 minutos para agentes iniciados por outro agente.",
           info: "Encerra o processo do agente e mantém a conversa. Envie uma mensagem para retomar.\n\nTrabalho ativo, notificações pendentes e verificações de segurança do provedor impedem a limpeza.",
         },
       },
