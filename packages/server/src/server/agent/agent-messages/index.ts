@@ -2,6 +2,7 @@ export {
   formatAgentMessage,
   getNotificationOnlySourceAgentIds,
   isNotificationOnlyPrompt,
+  isUnreadCommandOutputPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,
