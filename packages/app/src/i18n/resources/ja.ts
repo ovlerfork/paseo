@@ -273,6 +273,7 @@ export const ja: TranslationResources = {
       agentClosed: "{{title}} が終了",
       changeRequestUpdate: "PR の更新",
       changeRequestUpdate_mr: "MR の更新",
+      unreadCommandOutput: "未読のバックグラウンド結果",
       switchesTo: "{{provider}} に切り替え",
       attachmentCount_one: "添付 {{count}} 件",
       attachmentCount_other: "添付 {{count}} 件",

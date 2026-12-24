@@ -273,6 +273,7 @@ export const ru: TranslationResources = {
       agentClosed: "{{title}}: закрыт",
       changeRequestUpdate: "Обновление PR",
       changeRequestUpdate_mr: "Обновление MR",
+      unreadCommandOutput: "Непрочитанные фоновые результаты",
       switchesTo: "Переключится на {{provider}}",
       attachmentCount_one: "Вложений: {{count}}",
       attachmentCount_few: "Вложений: {{count}}",

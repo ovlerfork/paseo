@@ -272,6 +272,7 @@ export const ar: TranslationResources = {
       agentClosed: "أُغلق {{title}}",
       changeRequestUpdate: "تحديث PR",
       changeRequestUpdate_mr: "تحديث MR",
+      unreadCommandOutput: "نتائج غير مقروءة من الخلفية",
       switchesTo: "ينتقل إلى {{provider}}",
       attachmentCount_one: "المرفقات: {{count}}",
       attachmentCount_zero: "المرفقات: {{count}}",

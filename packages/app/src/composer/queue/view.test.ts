@@ -138,6 +138,22 @@ describe("presentQueue", () => {
     ]);
   });
 
+  it("names a message about unread background results and does not let the user edit it", () => {
+    const [row] = present([
+      item("a", {
+        text: "These commands ended:\n- session 4201",
+        sender: { kind: "unread_command_output" },
+      }),
+    ]).rows;
+
+    expect(row).toMatchObject({
+      icon: "command_output",
+      label: "Unread background results",
+      preview: "These commands ended: - session 4201",
+      canEdit: false,
+    });
+  });
+
   it("disables a row that is dispatching or already running a command", () => {
     const rows = present([item("a", { state: "dispatching" }), item("b"), item("c")], {
       busy: ["b"],
