@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 12:00:26 +0000
+Date: Thu, 24 Dec 2026 13:12:06 +0000
 Subject: [PATCH] feat: tell a Codex agent about background output it did not
  read
 
@@ -24,12 +24,17 @@ stopped through Paseo are left out. Work started in a turn that only
 answers this message does not lead to another one by itself, and nothing
 is looked up when the file is missing or has another format.
 
+A command that a script left running without printing its session id is
+announced as well. The file does not say which call started a command, so
+nothing is sent unless every call that ran at that moment had returned
+before the command ended.
+
 Agents that wait for this agent hear from it after the message's turn,
 or the turn that took the message back, and get the replies of all turns
-they have not heard about.
+they have not heard about, but not those they have.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index 380e14c65..60486c8fd 100644
+index 380e14c65..e3a45dabf 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
 @@ -82,6 +82,8 @@ Provider checks follow the signals their runtimes expose:
@@ -41,7 +46,7 @@ index 380e14c65..60486c8fd 100644
  - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
    inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
    another session's execution veto only when releasing the lease would stop the server; the shared
-@@ -109,6 +111,57 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
+@@ -109,6 +111,59 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
  Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
  the unfinished turn is lost.
  
@@ -57,10 +62,13 @@ index 380e14c65..60486c8fd 100644
 +- **After a completed turn**, a result is unread as soon as it arrives.
 +- **During a turn**, it is looked up when that turn completes. Codex does not report what the agent
 +  received, so this reads the thread's rollout file, from where it ended when the turn that started the
-+  work began. A command counts as read if, once it had ended, a call named its session id or the file
-+  it wrote to, or a script called `write_stdin` with an id it held in a variable, or if the end of its
-+  output shows up in any tool result. A reply counts as received if the model produced anything after
-+  Codex recorded it.
++  work began. Only a command that outlived the call that started it is looked at: a tool result showed
++  its session id while it ran, or every call that ran when it started had returned at least half a
++  second before it ended. The second case covers scripts that do not print the id. A script that has
++  not finished counts as still running. A command counts as read if, once it had ended, a call named
++  its session id or the file it wrote to, or a script called `write_stdin` with an id it held in a
++  variable, or if the end of its output shows up in any tool result. A reply counts as received if the
++  model produced anything after Codex recorded it.
 +- **After a stopped or failed turn**, a result waits for the end of the next turn and is looked up
 +  then. What arrived during the stopped or failed turn is dropped.
 +
@@ -73,10 +81,11 @@ index 380e14c65..60486c8fd 100644
 +message is withdrawn and its results are looked up at the end of that turn.
 +
 +The agent has a pending wake-up until the message is queued, and then a queued message, so agents that
-+wait for it hear from it once, after the message's turn or the turn that took the message back. The
-+reply they get (`getLastAssistantMessage`) starts with the replies of the turns they have not heard
-+about. An agent that was already reported as finished when a sub-agent's reply arrives is reported a
-+second time, with only the new reply.
++wait for it hear from it after the message's turn or the turn that took the message back. The reply
++they get (`getLastAssistantMessage`) starts with the replies of the turns they have not heard about.
++An agent that was already reported as finished when a result arrives is reported a second time, with
++only the new reply. This is always so for a sub-agent's reply. It is also usual for a command that
++outlives the turn, because Paseo lists such commands only a moment after the turn has ended.
 +
 +Limits:
 +
@@ -86,8 +95,6 @@ index 380e14c65..60486c8fd 100644
 +- If another turn starts while the daemon is still looking for unread results, agents that wait get only
 +  that turn's reply, without the replies before it. This also happens when nothing turns out to be unread.
 +  The check usually takes some tens of milliseconds, and up to 10 seconds if Codex does not answer.
-+- If the user removes the message from the queue, agents that wait are told at once, and the notice after
-+  the next turn repeats that report.
 +- Work started in a turn that only answers such a message does not lead to another message by itself,
 +  which prevents loops. It is looked at after the next other turn, and lost if the session closes first.
 +- Each result is announced once. If the agent does not read a command's output then, the output is lost
@@ -99,7 +106,7 @@ index 380e14c65..60486c8fd 100644
  ### Cancellation
  
  Provider interruption is idempotent at the `AgentSession` boundary. It resolves when the prior
-@@ -467,7 +520,8 @@ child's lifecycle, because the track is where a failed child stays visible.
+@@ -467,7 +522,8 @@ child's lifecycle, because the track is where a failed child stays visible.
  
  The queue track is the list above the composer of the messages the host holds for the open agent
  (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
@@ -444,7 +451,7 @@ index e2ef30443..d9c38a053 100644
  
  export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
 diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
-index 90d0e425d..6ed414c6d 100644
+index 90d0e425d..1255e0d08 100644
 --- a/packages/server/src/server/agent/agent-manager.ts
 +++ b/packages/server/src/server/agent/agent-manager.ts
 @@ -155,6 +155,7 @@ import {
@@ -536,7 +543,18 @@ index 90d0e425d..6ed414c6d 100644
      agent.activeTurnId = turnId;
      agent.activeTurnStartedAt = startedAt;
    }
-@@ -6954,7 +7006,19 @@ export class AgentManager {
+@@ -6949,12 +7001,31 @@ export class AgentManager {
+     }
+   }
+ 
+-  async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
++  /** `heardTurnId` is the last turn the caller has heard about. */
++  async getLastAssistantMessage(
++    agentId: string,
++    turnId?: string,
++    heardTurnId?: string | null,
++  ): Promise<string | null> {
+     const scope: TimelineScope = { agentId };
      if (!(await this.timeline.describe(scope))) {
        return null;
      }
@@ -547,9 +565,11 @@ index 90d0e425d..6ed414c6d 100644
 +      turnId ?? agent?.activeForegroundTurnId ?? agent?.lastSettledTurnId,
 +    );
 +    if (!followUp) return await this.timeline.lastAssistantMessage(scope, turnId);
-+    // Whoever waits for the agent hears from it once all these turns are over.
++    // Whoever waits for the agent hears from it once all these turns are over. A command can be
++    // listed only after the turn's end was reported, so some may have heard of the first ones.
++    const heard = followUp.previousTurnIds.findIndex((id) => id === heardTurnId);
 +    const replies: string[] = [];
-+    for (const id of [...followUp.previousTurnIds, followUp.turnId]) {
++    for (const id of [...followUp.previousTurnIds.slice(heard + 1), followUp.turnId]) {
 +      const reply = await this.timeline.lastAssistantMessage(scope, id);
 +      if (reply !== null) replies.push(reply);
 +    }
@@ -557,7 +577,7 @@ index 90d0e425d..6ed414c6d 100644
    }
  
    private getLastAssistantMessageFromTimeline(
-@@ -7898,6 +7962,12 @@ export class AgentManager {
+@@ -7898,6 +7969,12 @@ export class AgentManager {
        this.publishBackgroundWork(agent.id, items);
        return;
      }
@@ -570,7 +590,7 @@ index 90d0e425d..6ed414c6d 100644
      // Resolve notice membership before selecting the foreground run's waiters.
      if (event.type === "timeline" && event.item.type === "notification") {
        event = attachManagedTurnIdentity(agent, event, false).event;
-@@ -8129,6 +8199,14 @@ export class AgentManager {
+@@ -8129,6 +8206,14 @@ export class AgentManager {
      });
  
      let wakeQueuedFollowUp = false;
@@ -892,8 +912,35 @@ index e1aa67ca5..f8b7e757d 100644
    /** Release live runtime resources without archiving or deleting the durable native session. */
    close(): Promise<void>;
    listCommands?(): Promise<AgentSlashCommand[]>;
+diff --git a/packages/server/src/server/agent/agent-subscriptions/index.ts b/packages/server/src/server/agent/agent-subscriptions/index.ts
+index 98fc115a8..f14d60abc 100644
+--- a/packages/server/src/server/agent/agent-subscriptions/index.ts
++++ b/packages/server/src/server/agent/agent-subscriptions/index.ts
+@@ -60,6 +60,8 @@ export interface SubscriptionObservation {
+     subscription: AgentSubscription,
+     signal: AbortSignal,
+     reportTracker?: SubscriptionReportTracker,
++    /** The last turn the subscriber has heard about. */
++    heardTurnId?: () => string | null,
+   ): Promise<SubscriptionObservationSession>;
+   /**
+    * True when the local agent has real root work of its own (active turn not triggered solely by
+@@ -640,7 +642,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies):
+ 
+     async function nextEvent(): Promise<SubscriptionObservationEvent | "recheck" | undefined> {
+       try {
+-        observation ??= await deps.open(watch.record, signal, watch.reportTracker);
++        observation ??= await deps.open(
++          watch.record,
++          signal,
++          watch.reportTracker,
++          () => watch.record.lastNotifiedTurnId,
++        );
+         if (watch.recheckPending) {
+           watch.recheckPending = false;
+           return "recheck";
 diff --git a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
-index 7e1280d46..ba221f4b2 100644
+index 7e1280d46..0e2df7aa8 100644
 --- a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 +++ b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 @@ -19,7 +19,9 @@ import type {
@@ -962,7 +1009,7 @@ index 7e1280d46..ba221f4b2 100644
      await delivery.start(
        options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
      );
-@@ -972,6 +1009,249 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+@@ -972,6 +1009,277 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
      }
    });
  
@@ -1113,6 +1160,34 @@ index 7e1280d46..ba221f4b2 100644
 +    }
 +  });
 +
++  test("unread output: a parent told before a command was listed does not get the report again", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      const { session } = worker;
++      session.completeTurn("The full report.");
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      parent.session.completeTurn("Noted.");
++      session.runsCommands("late");
++      const other = await daemon.createAgent("Other");
++      await daemon.subscriptions.subscribe({
++        subscriberAgentId: other.id,
++        targetAgentId: worker.id,
++        initialState: { kind: "active" },
++      });
++      session.announceLate({ messageId: "late-1", text: "late ended" });
++      session.runsCommands();
++      await until(() => session.turns.length === 2);
++      session.completeTurn("The check passed.");
++      await until(() => daemon.notificationsReceived(parent.session) === 2);
++      await until(() => daemon.notificationsReceived(other.session) === 1);
++      expect(parent.session.turns[1]!.prompt).toContain("The check passed.");
++      expect(parent.session.turns[1]!.prompt).not.toContain("The full report.");
++      expect(other.session.turns[0]!.prompt).toContain("The full report.\n\nThe check passed.");
++    } finally {
++      await daemon.close();
++    }
++  });
++
 +  test("unread output: results that arrive before the message is sent share its turn", async () => {
 +    const { daemon, worker } = await openWatchedWorker("Noted.", { manualTimers: true });
 +    try {
@@ -1212,6 +1287,83 @@ index 7e1280d46..ba221f4b2 100644
    test("queued finish notice does not count as local root work for its sender across SQLite daemon restart", async () => {
      const home = await mkdtemp(join(tmpdir(), "subs-sqlite-restart-"));
      homes.push(home);
+diff --git a/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts b/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
+index 0329fcaf7..0e98e7f7d 100644
+--- a/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
++++ b/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
+@@ -186,6 +186,7 @@ export async function openSubscriptionObservation(input: {
+   signal: AbortSignal;
+   reportTracker?: ObservationReportTracker;
+   holdPermissionNotices?: () => boolean;
++  heardTurnId?: () => string | null;
+   readInitial?: (signal: AbortSignal) => Promise<SubscriptionObservationEvent | null>;
+ }): Promise<SubscriptionObservationSession> {
+   const { resolver, record, signal, reportTracker, holdPermissionNotices, readInitial } = input;
+@@ -219,6 +220,7 @@ export async function openSubscriptionObservation(input: {
+             }),
+           lifetime,
+           (error) => buffer.fail(error),
++          input.heardTurnId,
+         );
+         opened();
+ 
+diff --git a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
+index 32f3583ae..53275974d 100644
+--- a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
++++ b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
+@@ -77,14 +77,18 @@ export function createSubscriptionObservation(input: {
+           error: live.lastError ?? null,
+         };
+       },
+-      async observe(agentId, handler, signal, onError) {
++      async observe(agentId, handler, signal, onError, heardTurnId) {
+         await input.waitForResume(agentId, signal);
+         const stored = await agentStorage.get(agentId);
+         let updates = Promise.resolve();
+         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
+           updates = updates
+             .then(async () =>
+-              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
++              handler(
++                snapshot,
++                event,
++                await agentManager.getLastAssistantMessage(agentId, undefined, heardTurnId?.()),
++              ),
+             )
+             .catch(onError);
+         };
+@@ -227,13 +231,14 @@ export function createSubscriptionObservation(input: {
+   }
+ 
+   return {
+-    open: (record, signal, reportTracker) =>
++    open: (record, signal, reportTracker, heardTurnId) =>
+       openSubscriptionObservation({
+         resolver,
+         record,
+         signal,
+         reportTracker,
+         holdPermissionNotices: input.holdPermissionNotices,
++        heardTurnId,
+         readInitial:
+           record.targetServerId === null
+             ? (lifetime) => readInitialLocal(record.targetAgentId, lifetime)
+diff --git a/packages/server/src/server/agent/host-operations/index.ts b/packages/server/src/server/agent/host-operations/index.ts
+index 570b740a9..e9d3633bc 100644
+--- a/packages/server/src/server/agent/host-operations/index.ts
++++ b/packages/server/src/server/agent/host-operations/index.ts
+@@ -102,6 +102,11 @@ export interface HostObservation {
+     ) => void,
+     signal: AbortSignal,
+     onError: (error: unknown) => void,
++    /**
++     * The last turn the observer has heard about. `lastMessage` can start with the replies of
++     * earlier turns whose report was held, but only of those after this one.
++     */
++    heardTurnId?: () => string | null,
+   ): Promise<() => Promise<void>>;
+ }
+ export interface ToolHosts {
 diff --git a/packages/server/src/server/agent/provider-registry.ts b/packages/server/src/server/agent/provider-registry.ts
 index 735812876..d75c77b5c 100644
 --- a/packages/server/src/server/agent/provider-registry.ts
@@ -1484,10 +1636,10 @@ index 53e081512..915c30a7d 100644
      if (backgroundThread && parsed.kind === "turn_started")
 diff --git a/packages/server/src/server/agent/providers/codex-unread-results.test.ts b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
 new file mode 100644
-index 000000000..b6f039c5a
+index 000000000..ec8c12103
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,733 @@
 +import { appendFile, unlink, writeFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -1576,6 +1728,56 @@ index 000000000..b6f039c5a
 +  test("ignores a command that ended within its own call", () => {
 +    const lines = tool({ at: 0, until: 60.1, args: '{"cmd":"make check"}', result: "done" });
 +    expect(unreadIds(lines, command())).toEqual([]);
++  });
++
++  describe("a command whose session id was never shown", () => {
++    /** A script that prints only the output. The command starts at 0 s. */
++    const script = (result: string, until = 1) =>
++      tool({
++        at: -0.1,
++        until,
++        name: "exec",
++        args: 'text((await tools.exec_command({ cmd: "make check" })).output)',
++        result,
++      });
++    const wait = (until: number, result: string) =>
++      tool({ at: 11, until, name: "wait", args: '{"cell_id":"7"}', result });
++    const RUNNING = "Script running with cell ID 7";
++    const DONE = "Script completed\n";
++
++    test("is reported when it outlived the call that started it", () => {
++      const next = tool({ at: 3, until: 90, name: "exec", args: "sleep", result: DONE });
++      expect(unreadIds([...script(DONE), ...next], command())).toEqual(["4201"]);
++    });
++
++    test("is reported when it outlived the last wait for its script", () => {
++      const lines = [...script(RUNNING, 10), ...wait(20, DONE)];
++      expect(unreadIds(lines, command())).toEqual(["4201"]);
++    });
++
++    test("is not reported when its output was seen", () => {
++      const seen = tool({ at: 70, args: '{"cmd":"cat log"}', result: "two\nthree\nfour" });
++      expect(unreadIds([...script(DONE), ...seen], command())).toEqual([]);
++    });
++
++    test.each([
++      ["its call returned just before its end was recorded", script(DONE, 59.8)],
++      ["its script ran other commands after it", script(DONE, 90)],
++      ["a wait returned the result of its script", [...script(RUNNING, 10), ...wait(60, DONE)]],
++      ["its script was last seen running", [...script(RUNNING, 10), ...wait(20, RUNNING)]],
++      ["its call has no result", script(DONE).slice(0, 1)],
++      [
++        "another script that was running may have started it",
++        [
++          ...tool({ at: -20, until: -10, name: "exec", args: "make", result: RUNNING }),
++          ...script(DONE),
++          ...wait(90, DONE),
++        ],
++      ],
++      ["no call was running when it started", tool({ at: 1, args: "{}", result: "ok" })],
++    ])("is not reported when %s", (_, lines) => {
++      expect(unreadIds(lines, command())).toEqual([]);
++    });
 +  });
 +
 +  test.each([-1, 130, 137, 143])("ignores a command that was stopped (exit %s)", (exitCode) => {
@@ -2214,10 +2416,10 @@ index 91f6fcf11..08f049a37 100644
            id,
 diff --git a/packages/server/src/server/agent/providers/codex/unread-results.ts b/packages/server/src/server/agent/providers/codex/unread-results.ts
 new file mode 100644
-index 000000000..e82b8099e
+index 000000000..50a1af0e4
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex/unread-results.ts
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,619 @@
 +import { randomUUID } from "node:crypto";
 +import { createReadStream } from "node:fs";
 +import { stat } from "node:fs/promises";
@@ -2244,6 +2446,8 @@ index 000000000..e82b8099e
 +
 +interface ToolCall {
 +  atMs: number;
++  /** Null while it runs, also when a script has only handed over its first output. */
++  returnedAtMs: number | null;
 +  name: string;
 +  input: string;
 +}
@@ -2298,7 +2502,9 @@ index 000000000..e82b8099e
 +  if (candidates.length === 0) return [];
 +  const { calls, results } = readToolUse(rolloutLines);
 +  return candidates.filter(
-+    (command) => wasShownWhileRunning(command, results) && !wasRead(command, calls, results),
++    (command) =>
++      (wasShownWhileRunning(command, results) || outlivedItsCall(command, calls)) &&
++      !wasRead(command, calls, results),
 +  );
 +}
 +
@@ -2316,7 +2522,8 @@ index 000000000..e82b8099e
 +    if (Number.isNaN(atMs)) throw new Error("Codex rollout line has no valid time");
 +    if (inputField !== undefined) {
 +      const { call_id: callId, name } = toolCallSchema.parse(payload);
-+      calls.set(callId, { atMs, name, input: z.string().parse(payload[inputField]) });
++      const input = z.string().parse(payload[inputField]);
++      calls.set(callId, { atMs, returnedAtMs: null, name, input });
 +      continue;
 +    }
 +    const { call_id: callId, output } = toolOutputSchema.parse(payload);
@@ -2326,13 +2533,18 @@ index 000000000..e82b8099e
 +      typeof output === "string" ? output : output.map((part) => part.text ?? "").join("\n"),
 +    );
 +    results.push({ call, atMs, text });
-+    if (call.name === "exec") {
-+      const cell = /cell ID ([\w-]+)/.exec(text.slice(0, 300))?.[1];
-+      if (cell) cells.set(cell, call);
-+    } else if (call.name === "wait") {
++    const runningCell = /cell ID ([\w-]+)/.exec(text.slice(0, 300))?.[1];
++    if (call.name === "exec" && runningCell) {
++      cells.set(runningCell, call);
++      continue;
++    }
++    call.returnedAtMs = atMs;
++    if (call.name === "wait") {
 +      const cell = /cell_id\W+([\w-]+)/.exec(call.input)?.[1];
 +      const script = cell && cells.get(cell);
-+      if (script) results.push({ call: script, atMs, text });
++      if (!script) continue;
++      results.push({ call: script, atMs, text });
++      if (!runningCell) script.returnedAtMs = atMs;
 +    }
 +  }
 +  return { calls: [...calls.values()], results };
@@ -2348,7 +2560,7 @@ index 000000000..e82b8099e
 +  return text.replace(/\\([nt"])/g, (_, character: string) => (character === '"' ? '"' : " "));
 +}
 +
-+/** Otherwise it ended within its own call, which returned its output. */
++/** Shows that it outlived the call that started it, which then did not return all its output. */
 +function wasShownWhileRunning(command: EndedCommand, results: readonly ToolResult[]): boolean {
 +  const id = new RegExp(`(?<!\\w)${escapeRegExp(command.processId)}(?!\\w)`);
 +  return results.some(
@@ -2356,6 +2568,24 @@ index 000000000..e82b8099e
 +      atMs >= command.startedAtMs - START_SLACK_MS &&
 +      atMs < command.endedAtMs + SHOWN_SLACK_MS &&
 +      id.test(text),
++  );
++}
++
++/**
++ * A script can leave a command running without printing its session id. The file does not say
++ * which call started a command, so every call that ran at that moment must have returned.
++ */
++function outlivedItsCall(command: EndedCommand, calls: readonly ToolCall[]): boolean {
++  const possible = calls.filter(
++    ({ atMs, returnedAtMs }) =>
++      atMs <= command.startedAtMs && (returnedAtMs === null || returnedAtMs >= command.startedAtMs),
++  );
++  return (
++    possible.length > 0 &&
++    possible.every(
++      ({ returnedAtMs }) =>
++        returnedAtMs !== null && returnedAtMs < command.endedAtMs - END_SLACK_MS,
++    )
 +  );
 +}
 +
