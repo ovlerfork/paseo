@@ -1,0 +1,701 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 05:13:38 +0000
+Subject: [PATCH] fix: keep an idle Codex session open while a late result is
+ waiting
+
+A Codex background command that ends after its turn leaves its output in the
+Codex process until the agent reads it, and a sub-agent's reply waits there
+until its parent makes another model request. The idle cleanup saw nothing
+running and closed the session, so the agent never got the result.
+
+Such a result now keeps the session open until a later turn completes, or, for
+a reply that arrives during a turn, until that turn sends a later model request.
+
+diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
+index b5cff188d..48d2f756b 100644
+--- a/docs/agent-lifecycle.md
++++ b/docs/agent-lifecycle.md
+@@ -86,6 +86,17 @@ Provider checks follow the signals their runtimes expose:
+   demonstrate support by emitting one. Unknown versions stay resident until then.
+ - Codex queries background terminals for loaded threads, including native children, and protects
+   pending provider requests. App servers without the terminal-list RPC stay resident.
++  It also protects results that only the Codex process holds: the output of a command that ended
++  after its thread's turn, and a sub-agent's reply. Codex does not report when either is received.
++  A reply that arrives during its parent's turn counts as received once that turn has sent a later
++  model request. Codex reports usage after a request ends, so that takes two usage events of the
++  running turn after the reply. A context compaction's own usage events do not count, and the
++  count restarts after it. Whatever is still waiting counts as received when the next root turn
++  completes; a root turn that was already running when the result arrived only counts if it has
++  sent a later model request. A sub-agent's own next completed turn counts for its thread.
++  Interrupted and failed turns do not count, and commands that Paseo or the user stopped are not
++  protected. There is no time limit. Output that ends during a turn is not protected, even if the
++  agent never reads it.
+ - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
+   inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
+   another session's execution veto only when releasing the lease would stop the server; the shared
+diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+index c4cc762e8..df32f9f99 100644
+--- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
++++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+@@ -3,7 +3,8 @@ import { readCodexModelPages } from "./codex-model-pages.js";
+ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+ import { applyProviderOptionsPatch } from "../option-controls.js";
+ import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+-import { CodexBackgroundInventory } from "./codex/background-inventory.js";
++import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
++import { CodexUnreceivedResults } from "./codex/unreceived-results.js";
+ import {
+   type CodexPromptInput,
+   type CodexSkillPromptBlock,
+@@ -2725,6 +2726,7 @@ const TurnDiffUpdatedNotificationSchema = z
+ const ThreadTokenUsageUpdatedNotificationSchema = z
+   .object({
+     threadId: z.string().optional(),
++    turnId: z.string().optional(),
+     tokenUsage: z.unknown(),
+   })
+   .passthrough();
+@@ -3015,7 +3017,12 @@ type ParsedCodexNotification =
+       threadId: string | null;
+     }
+   | { kind: "diff_updated"; diff: string; threadId: string | null }
+-  | { kind: "token_usage_updated"; tokenUsage: unknown; threadId: string | null }
++  | {
++      kind: "token_usage_updated";
++      tokenUsage: unknown;
++      threadId: string | null;
++      turnId: string | null;
++    }
+   | { kind: "rate_limits_updated"; rateLimits: unknown; threadId: null }
+   | { kind: "agent_message_delta"; itemId: string; delta: string; threadId: string | null }
+   | { kind: "reasoning_delta"; itemId: string; delta: string; threadId: string | null }
+@@ -3302,6 +3309,7 @@ const CodexNotificationSchema = z.union([
+         kind: "token_usage_updated",
+         tokenUsage: params.tokenUsage,
+         threadId: params.threadId ?? null,
++        turnId: params.turnId ?? null,
+       }),
+     ),
+   z.object({ method: z.literal("thread/tokenUsage/updated"), params: z.unknown() }).transform(
+@@ -4024,6 +4032,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+   } | null = null;
+   private client: CodexAppServerClient | null = null;
+   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
++  private readonly unreceivedResults = new CodexUnreceivedResults();
+   private threadRollbackAvailable = true;
+   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+   private startupEvents: AgentStreamEvent[] | null = null;
+@@ -4430,6 +4439,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.connectionState = "disconnected";
+     this.background.stop();
+     this.runningShellTurnIds.clear();
++    this.unreceivedResults.clear();
+     this.terminalProcessIdsByTurnId.clear();
+     this.currentThreadId = this.savedCurrentThreadId();
+   }
+@@ -4438,6 +4448,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.connectionState = "disconnected";
+     this.background.stop();
+     this.runningShellTurnIds.clear();
++    this.unreceivedResults.clear();
+     const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
+     this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
+     if (hasActiveRootTurn) {
+@@ -6266,11 +6277,18 @@ export class CodexAppServerAgentSession implements AgentSession {
+   private settleInterruptedTurn(): void {
+     this.clearPendingPermissions();
+     this.completePendingRootCompactions();
++    if (this.currentThreadId) {
++      this.unreceivedResults.turnEnded({
++        threadId: this.currentThreadId,
++        isRoot: true,
++        completed: false,
++      });
++    }
+     this.finishInterruptedTurn();
+   }
+ 
+   stopBackgroundWork(id: string): Promise<void> {
+-    return this.background.stopItem(id);
++    return this.background.stopItem(id, () => this.unreceivedResults.commandStopped(id));
+   }
+ 
+   async canStopRuntime(): Promise<boolean> {
+@@ -6303,7 +6321,8 @@ export class CodexAppServerAgentSession implements AgentSession {
+         .parse(await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000));
+       if (response.data.length > 0 || response.nextCursor !== null) return false;
+     }
+-    return !this.client.hasPendingRequests();
++    // Checked last: a command can end while the requests above are waiting.
++    return !this.client.hasPendingRequests() && !this.unreceivedResults.hasAny();
+   }
+ 
+   // Remember which turn started a command, so an interrupt ends that turn's commands and
+@@ -6396,8 +6415,12 @@ export class CodexAppServerAgentSession implements AgentSession {
+             { threadId, processId },
+             INTERRUPTED_TURN_TERMINATE_TIMEOUT_MS,
+           );
++          const terminated = toObjectRecord(response)?.terminated ?? null;
++          if (terminated === true) {
++            this.unreceivedResults.commandStopped(backgroundCommandId(threadId, processId));
++          }
+           this.logger.info(
+-            { ...logContext, processId, terminated: toObjectRecord(response)?.terminated ?? null },
++            { ...logContext, processId, terminated },
+             "provider.codex.interrupt.terminal_terminated",
+           );
+         } catch (error) {
+@@ -6476,6 +6499,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+   private async disposeClient(): Promise<void> {
+     this.background.stop();
+     this.runningShellTurnIds.clear();
++    this.unreceivedResults.clear();
+     const client = this.client;
+     this.connectionState = "disconnected";
+     this.currentTurnId = null;
+@@ -6908,6 +6932,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       this.handleHookCompletedNotification(parsed);
+       return;
+     }
++    this.observeUnreceivedResults(parsed);
+     const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
+     if (route.kind === "pending_sub_agent") {
+       this.bufferPendingSubAgentNotification(route.threadId, parsed);
+@@ -6934,6 +6959,40 @@ export class CodexAppServerAgentSession implements AgentSession {
+     await this.dispatchParsedNotification(parsed);
+   }
+ 
++  // Sees every thread's notifications in the order Codex sent them, before those of a
++  // sub-agent that is not known yet are held back.
++  private observeUnreceivedResults(parsed: ParsedCodexNotification): void {
++    const threadId = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
++    if (!threadId) return;
++    const isRoot = threadId === this.currentThreadId;
++    if (parsed.kind === "turn_started") {
++      this.unreceivedResults.turnStarted(threadId, parsed.turnId);
++    } else if (parsed.kind === "token_usage_updated") {
++      this.unreceivedResults.usageReported(threadId, parsed.turnId);
++    } else if (parsed.kind === "turn_completed") {
++      // Codex completes a root turn whose prompt a hook rejected; Paseo reports it as failed.
++      const promptRejected = isRoot && typeof this.turnPromptOutcome === "object";
++      const completed = parsed.status === "completed" && !promptRejected;
++      this.unreceivedResults.turnEnded({ threadId, isRoot, completed });
++    } else if (parsed.kind === "item_started" && parsed.source === "item") {
++      if (this.isContextCompactionItem(parsed.item)) {
++        this.unreceivedResults.compactionStarted(threadId);
++      }
++    } else if (parsed.kind === "item_completed" && parsed.source === "item") {
++      const itemType = normalizeCodexThreadItemType(parsed.item.type);
++      if (itemType === "commandExecution" && typeof parsed.item.processId === "string") {
++        this.unreceivedResults.commandEnded(
++          threadId,
++          backgroundCommandId(threadId, parsed.item.processId),
++        );
++      } else if (itemType === "subAgentActivity" && parsed.item.kind === "completed") {
++        this.unreceivedResults.replyArrived(threadId);
++      } else if (this.isContextCompactionItem(parsed.item)) {
++        this.unreceivedResults.compactionCompleted(threadId);
++      }
++    }
++  }
++
+   private observeBackgroundWork(parsed: ParsedCodexNotification): void {
+     const backgroundThread = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
+     if (backgroundThread && parsed.kind === "turn_started")
+diff --git a/packages/server/src/server/agent/providers/codex-unreceived-results.test.ts b/packages/server/src/server/agent/providers/codex-unreceived-results.test.ts
+new file mode 100644
+index 000000000..3ea7c838d
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex-unreceived-results.test.ts
+@@ -0,0 +1,322 @@
++import { afterEach, beforeEach, expect, test, vi } from "vitest";
++
++import { createTestLogger } from "../../../test-utils/test-logger.js";
++import type { AgentStreamEvent } from "../agent-sdk-types.js";
++import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
++import {
++  createFakeCodexAppServer,
++  type FakeCodexAppServer,
++  waitForNextTurnCompletion,
++} from "./codex/test-utils/fake-app-server.js";
++
++const ROOT = "thread-1";
++const CHILD = "child-thread";
++
++let runningCommands: Array<{ processId: string; command: string }>;
++let answerStopRequest: (threadId: string, processId: string) => { terminated: boolean };
++let appServer: FakeCodexAppServer;
++let session: CodexAppServerAgentSession;
++
++beforeEach(async () => {
++  runningCommands = [];
++  // Codex answers, then reports the command as failed with exit code -1.
++  answerStopRequest = (threadId, processId) => {
++    runningCommands = [];
++    setImmediate(() => endCommand(threadId, { processId, exitCode: -1 }));
++    return { terminated: true };
++  };
++  appServer = createFakeCodexAppServer({
++    "thread/backgroundTerminals/list": (params) => ({
++      data: (params as { threadId: string }).threadId === ROOT ? runningCommands : [],
++      nextCursor: null,
++    }),
++    "thread/backgroundTerminals/terminate": (params) => {
++      const { threadId, processId } = params as { threadId: string; processId: string };
++      return answerStopRequest(threadId, processId);
++    },
++  });
++  session = new CodexAppServerAgentSession(
++    { provider: "codex", cwd: "/workspace/project", model: "gpt-5.4" },
++    null,
++    createTestLogger(),
++    async () => appServer.child,
++  );
++  await startRootTurn();
++});
++
++afterEach(async () => {
++  await session.close();
++  appServer.assertNoErrors();
++});
++
++function notify(method: string, params: Record<string, unknown>): void {
++  appServer.child.stdout.write(`${JSON.stringify({ method, params })}\n`);
++}
++
++function endCommand(
++  threadId: string,
++  { processId = "1", exitCode = 0 }: { processId?: string; exitCode?: number } = {},
++): void {
++  notify("item/completed", {
++    threadId,
++    turnId: "turn-that-started-it",
++    item: {
++      type: "commandExecution",
++      id: `command-${processId}`,
++      processId,
++      command: "sleep 40",
++      status: exitCode === 0 ? "completed" : "failed",
++      exitCode,
++    },
++  });
++}
++
++/** Codex sends this when a model request of the turn has ended. */
++function reportUsage(threadId: string, turnId: string): void {
++  notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: {} });
++}
++
++function endRootModelRequest(): void {
++  reportUsage(ROOT, currentRootTurnId());
++}
++
++function deliverReplyToRoot(): void {
++  const activity = { callId: "reply", threadId: CHILD, agentPath: "/root/child" };
++  appServer.beginsSubAgentActivity({ ...activity, kind: "completed" });
++  appServer.completesSubAgentActivity({ ...activity, kind: "completed" });
++}
++
++let nextTurn = 1;
++const currentRootTurnId = () => `root-turn-${nextTurn - 1}`;
++async function startRootTurn(): Promise<void> {
++  await session.startTurn("hello");
++  appServer.startsTurn({ threadId: ROOT, turnId: `root-turn-${nextTurn++}` });
++}
++
++async function endRootTurn(
++  status: "completed" | "failed" | "interrupted" = "completed",
++): Promise<void> {
++  const ended = waitForNextTurnCompletion(session);
++  appServer.completeTurn({ threadId: ROOT, status });
++  await ended;
++}
++
++async function runRootTurn(status?: "completed" | "failed" | "interrupted"): Promise<void> {
++  await startRootTurn();
++  await endRootTurn(status);
++}
++
++/** Asks once the notifications and inventory requests under way are through. */
++async function mayClose(): Promise<boolean> {
++  for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
++  return session.canStopRuntime();
++}
++
++test.each(["completed", "failed"] as const)(
++  "a command that ends during a %s turn does not hold",
++  async (status) => {
++    endCommand(ROOT);
++    await endRootTurn(status);
++    expect(await mayClose()).toBe(true);
++  },
++);
++
++test.each(["completed", "failed", "interrupted"] as const)(
++  "a reply that no later model request of its %s turn could carry outlasts that turn",
++  async (status) => {
++    deliverReplyToRoot();
++    endRootModelRequest();
++    await endRootTurn(status);
++    expect(await mayClose()).toBe(false);
++    await runRootTurn();
++    expect(await mayClose()).toBe(true);
++  },
++);
++
++test.each(["completed", "interrupted"] as const)(
++  "a reply followed by another model request of its %s turn does not hold",
++  async (status) => {
++    deliverReplyToRoot();
++    endRootModelRequest();
++    endRootModelRequest();
++    await endRootTurn(status);
++    expect(await mayClose()).toBe(true);
++  },
++);
++
++test("a replayed usage event of an earlier turn does not count as a model request", async () => {
++  deliverReplyToRoot();
++  reportUsage(ROOT, "earlier-turn");
++  endRootModelRequest();
++  await endRootTurn();
++  expect(await mayClose()).toBe(false);
++});
++
++test("a compaction restarts the count of model requests after a reply", async () => {
++  deliverReplyToRoot();
++  endRootModelRequest();
++  appServer.startsCompaction({ threadId: ROOT, itemId: "compaction" });
++  endRootModelRequest();
++  appServer.completesCompaction({ threadId: ROOT, itemId: "compaction" });
++  endRootModelRequest();
++  await endRootTurn();
++  expect(await mayClose()).toBe(false);
++});
++
++test.each([0, 3])(
++  "a command that exits with %i after its turn holds until the next completed turn",
++  async (exitCode) => {
++    await endRootTurn();
++    endCommand(ROOT, { exitCode });
++    expect(await mayClose()).toBe(false);
++    await runRootTurn();
++    expect(await mayClose()).toBe(true);
++  },
++);
++
++test.each(["interrupted", "failed"] as const)(
++  "a turn that is %s releases nothing",
++  async (status) => {
++    await endRootTurn();
++    endCommand(ROOT);
++    deliverReplyToRoot();
++    await runRootTurn(status);
++    expect(await mayClose()).toBe(false);
++  },
++);
++
++test("a turn whose prompt a hook rejected releases nothing", async () => {
++  await endRootTurn();
++  endCommand(ROOT);
++  await startRootTurn();
++  appServer.completesHook({
++    threadId: ROOT,
++    turnId: currentRootTurnId(),
++    eventName: "userPromptSubmit",
++    status: "blocked",
++    entries: [],
++  });
++  await endRootTurn();
++  expect(await mayClose()).toBe(false);
++});
++
++test("a reply to an idle parent holds until the next completed turn", async () => {
++  await endRootTurn();
++  deliverReplyToRoot();
++  expect(await mayClose()).toBe(false);
++  await runRootTurn();
++  expect(await mayClose()).toBe(true);
++});
++
++test.each([
++  { requests: 1, status: "completed", released: false },
++  { requests: 2, status: "completed", released: true },
++  { requests: 2, status: "interrupted", released: false },
++] as const)(
++  "a sub-agent's command, $requests root model requests, root turn $status: released $released",
++  async ({ requests, status, released }) => {
++    appServer.startsSubAgent({ callId: "spawn", threadId: CHILD, agentPath: "/root/child" });
++    endCommand(CHILD);
++    for (let i = 0; i < requests; i++) endRootModelRequest();
++    await endRootTurn(status);
++    expect(await mayClose()).toBe(released);
++  },
++);
++
++test("a sub-agent's own next turn releases its command but not the root's", async () => {
++  appServer.startsSubAgent({ callId: "spawn", threadId: CHILD, agentPath: "/root/child" });
++  await endRootTurn();
++  const runChildTurn = () => {
++    appServer.startsTurn({ threadId: CHILD });
++    appServer.completeTurn({ threadId: CHILD });
++  };
++  endCommand(CHILD);
++  expect(await mayClose()).toBe(false);
++  runChildTurn();
++  expect(await mayClose()).toBe(true);
++  endCommand(ROOT);
++  runChildTurn();
++  expect(await mayClose()).toBe(false);
++});
++
++async function interruptTurnWithRunningCommand(): Promise<void> {
++  appServer.startsTerminalCommand({
++    threadId: ROOT,
++    turnId: currentRootTurnId(),
++    itemId: "command-1",
++    processId: "1",
++    command: "sleep 40",
++  });
++  const interrupted = session.interrupt();
++  await appServer.waitForRequest("turn/interrupt");
++  await endRootTurn("interrupted");
++  await interrupted;
++  await appServer.waitForRequest("thread/backgroundTerminals/terminate");
++}
++
++async function stopListedCommand(): Promise<void> {
++  const events: AgentStreamEvent[] = [];
++  session.subscribe((event) => events.push(event));
++  runningCommands = [{ processId: "1", command: "sleep 40" }];
++  await endRootTurn();
++  const listed = () => events.findLast((event) => event.type === "background_work")?.items?.[0];
++  await vi.waitFor(() => expect(listed()).toBeDefined());
++  await session.stopBackgroundWork(listed()!.id);
++}
++
++test("a command ended by interrupting its turn does not hold", async () => {
++  await interruptTurnWithRunningCommand();
++  expect(await mayClose()).toBe(true);
++});
++
++test("a background command the user stopped does not hold", async () => {
++  await stopListedCommand();
++  expect(await mayClose()).toBe(true);
++});
++
++test("a stopped command whose end is reported before the stop is confirmed does not hold", async () => {
++  answerStopRequest = (threadId, processId) => {
++    runningCommands = [];
++    endCommand(threadId, { processId, exitCode: -1 });
++    return { terminated: true };
++  };
++  await stopListedCommand();
++  expect(await mayClose()).toBe(true);
++});
++
++test("a command that ends by itself after a failed stop holds", async () => {
++  answerStopRequest = () => ({ terminated: false });
++  await expect(stopListedCommand()).rejects.toThrow("was not terminated");
++  runningCommands = [];
++  expect(await mayClose()).toBe(true);
++  endCommand(ROOT);
++  expect(await mayClose()).toBe(false);
++});
++
++test("a command that outlives a failed stop of its interrupted turn holds when it ends", async () => {
++  answerStopRequest = () => ({ terminated: false });
++  await interruptTurnWithRunningCommand();
++  expect(await mayClose()).toBe(true);
++  endCommand(ROOT);
++  expect(await mayClose()).toBe(false);
++});
++
++test("a disconnect clears what the process held", async () => {
++  await endRootTurn();
++  endCommand(ROOT);
++  expect(await mayClose()).toBe(false);
++  const replacement = createFakeCodexAppServer();
++  appServer.disconnect();
++  await mayClose();
++  appServer = replacement;
++  await session.connect();
++  expect(await mayClose()).toBe(true);
++});
++
++test("a command that ends after Codex lost its turn holds", async () => {
++  // Codex no longer runs the turn, so it rejects the interrupt and never completes the turn.
++  appServer.completeTurn({ threadId: CHILD });
++  await session.interrupt();
++  endCommand(ROOT);
++  expect(await mayClose()).toBe(false);
++});
+diff --git a/packages/server/src/server/agent/providers/codex/background-inventory.ts b/packages/server/src/server/agent/providers/codex/background-inventory.ts
+index 91f6fcf11..08f049a37 100644
+--- a/packages/server/src/server/agent/providers/codex/background-inventory.ts
++++ b/packages/server/src/server/agent/providers/codex/background-inventory.ts
+@@ -21,6 +21,10 @@ interface ReadInventoriesInput {
+   foreground: ReadonlyMap<string, ForegroundCommands>;
+ }
+ 
++export function backgroundCommandId(threadId: string, processId: string): string {
++  return JSON.stringify([threadId, processId]);
++}
++
+ export class CodexBackgroundInventory {
+   private generation = 0;
+   private client: Client | null = null;
+@@ -36,7 +40,7 @@ export class CodexBackgroundInventory {
+   private current: InventoryEvent | null = null;
+   private readonly listeners = new Set<() => void>();
+ 
+-  async stopItem(id: string): Promise<void> {
++  async stopItem(id: string, onTerminated: () => void): Promise<void> {
+     const client = this.client;
+     const origin = this.origins.get(id);
+     const generation = this.generation;
+@@ -53,6 +57,7 @@ export class CodexBackgroundInventory {
+       );
+     if (generation !== this.generation) throw new Error("Background terminal connection changed");
+     if (!result.terminated) throw new Error("Background terminal was not terminated");
++    onTerminated();
+     await this.waitUntilAbsent(id, generation);
+   }
+ 
+@@ -218,7 +223,7 @@ async function readInventories({ client, threads, foreground }: ReadInventoriesI
+           ((row.itemId && turn.items.has(row.itemId)) || turn.processes.has(row.processId))
+         )
+           continue;
+-        const id = JSON.stringify([threadId, row.processId]);
++        const id = backgroundCommandId(threadId, row.processId);
+         origins.set(id, { threadId, processId: row.processId });
+         items.push({
+           id,
+diff --git a/packages/server/src/server/agent/providers/codex/unreceived-results.ts b/packages/server/src/server/agent/providers/codex/unreceived-results.ts
+new file mode 100644
+index 000000000..e21ee2793
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex/unreceived-results.ts
+@@ -0,0 +1,121 @@
++interface Turn {
++  id: string;
++  compacting: boolean;
++}
++
++interface UnreceivedResult {
++  threadId: string;
++  /** Set for a command's output. */
++  commandId?: string;
++  /**
++   * Turns that were running when the result arrived and have not yet shown that they sent a
++   * later model request, with the number of usage events still needed to show it.
++   */
++  missedBy: Map<Turn, number>;
++}
++
++// Codex sends a usage event after its model request ends, so the first one after a result
++// can belong to a request that was already under way when the result arrived.
++const USAGE_EVENTS_TO_PROVE_A_LATER_REQUEST = 2;
++
++/**
++ * Results that exist only in the Codex process until the agent receives them: the output of a
++ * command that ended after its turn, and a sub-agent's reply. Codex adds a reply to its
++ * parent's next model request, if the running turn still makes one. It does not report when a
++ * result is received, so a later request of that turn or a later completed turn counts.
++ */
++export class CodexUnreceivedResults {
++  private readonly turns = new Map<string, Turn>();
++  private readonly results = new Set<UnreceivedResult>();
++  private readonly stoppedCommands = new Set<string>();
++
++  hasAny(): boolean {
++    return this.results.size > 0;
++  }
++
++  clear(): void {
++    this.turns.clear();
++    this.results.clear();
++    this.stoppedCommands.clear();
++  }
++
++  turnStarted(threadId: string, turnId: string): void {
++    this.turns.set(threadId, { id: turnId, compacting: false });
++  }
++
++  /**
++   * Only requests of the running turn count: on resume Codex replays a usage event of an earlier
++   * turn, and a compaction sends usage events of its own.
++   */
++  usageReported(threadId: string, turnId: string | null): void {
++    const turn = this.turns.get(threadId);
++    if (!turn || turn.id !== turnId || turn.compacting) return;
++    for (const result of this.results) {
++      const needed = result.missedBy.get(turn);
++      if (needed === undefined) continue;
++      if (needed > 1) {
++        result.missedBy.set(turn, needed - 1);
++        continue;
++      }
++      result.missedBy.delete(turn);
++      if (result.threadId === threadId) this.results.delete(result);
++    }
++  }
++
++  compactionStarted(threadId: string): void {
++    const turn = this.turns.get(threadId);
++    if (turn) turn.compacting = true;
++  }
++
++  /** The first model request after a compaction can leave replies out, so the count restarts. */
++  compactionCompleted(threadId: string): void {
++    const turn = this.turns.get(threadId);
++    if (!turn) return;
++    turn.compacting = false;
++    for (const { missedBy } of this.results) {
++      if (missedBy.has(turn)) missedBy.set(turn, USAGE_EVENTS_TO_PROVE_A_LATER_REQUEST);
++    }
++  }
++
++  /** A completed root turn receives every thread's results, a sub-agent's turn only its own. */
++  turnEnded(params: { threadId: string; isRoot: boolean; completed: boolean }): void {
++    const turn = this.turns.get(params.threadId);
++    this.turns.delete(params.threadId);
++    if (!params.completed) return;
++    for (const result of this.results) {
++      if (!params.isRoot && result.threadId !== params.threadId) continue;
++      if (turn && result.missedBy.has(turn)) continue;
++      this.results.delete(result);
++    }
++  }
++
++  /**
++   * Nobody waits for the output of a command that Paseo or the user stopped. Call it once Codex
++   * confirms the stop; the command's end can be reported before or after that.
++   */
++  commandStopped(commandId: string): void {
++    for (const result of this.results) {
++      if (result.commandId !== commandId) continue;
++      this.results.delete(result);
++      return;
++    }
++    this.stoppedCommands.add(commandId);
++  }
++
++  commandEnded(threadId: string, commandId: string): void {
++    if (this.stoppedCommands.delete(commandId) || this.turns.has(threadId)) return;
++    this.add({ threadId, commandId });
++  }
++
++  replyArrived(parentThreadId: string): void {
++    this.add({ threadId: parentThreadId });
++  }
++
++  private add(result: Omit<UnreceivedResult, "missedBy">): void {
++    const missedBy = new Map<Turn, number>();
++    for (const turn of this.turns.values()) {
++      missedBy.set(turn, USAGE_EVENTS_TO_PROVE_A_LATER_REQUEST);
++    }
++    this.results.add({ ...result, missedBy });
++  }
++}
