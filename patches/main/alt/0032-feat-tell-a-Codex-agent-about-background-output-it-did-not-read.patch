@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 11:12:56 +0000
+Date: Thu, 24 Dec 2026 12:00:26 +0000
 Subject: [PATCH] feat: tell a Codex agent about background output it did not
  read
 
@@ -29,7 +29,7 @@ or the turn that took the message back, and get the replies of all turns
 they have not heard about.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index 380e14c65..d9a3650f0 100644
+index 380e14c65..60486c8fd 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
 @@ -82,6 +82,8 @@ Provider checks follow the signals their runtimes expose:
@@ -37,15 +37,15 @@ index 380e14c65..d9a3650f0 100644
  - Codex queries background terminals for loaded threads, including native children, and protects
    pending provider requests. App servers without the terminal-list RPC stay resident.
 +  Output and replies the agent has not received do not keep a session open; the agent gets
-+  [a message](#unread-command-output) about them.
++  [a message](#unread-background-results) about them.
  - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
    inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
    another session's execution veto only when releasing the lease would stop the server; the shared
-@@ -109,6 +111,54 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
+@@ -109,6 +111,57 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
  Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
  the unfinished turn is lost.
  
-+### Unread command output
++### Unread background results
 +
 +Two results of background work can stay in the Codex process without the agent knowing: the output of
 +a command that ended, and a sub-agent's reply that arrived after the parent's last model request. The
@@ -83,6 +83,9 @@ index 380e14c65..d9a3650f0 100644
 +- Codex takes an ended command off its list up to 100 ms before it reports the end. If Paseo reads the
 +  list in between, an agent that waits for the command is told before the message is queued, and a second
 +  time after the message's turn.
++- If another turn starts while the daemon is still looking for unread results, agents that wait get only
++  that turn's reply, without the replies before it. This also happens when nothing turns out to be unread.
++  The check usually takes some tens of milliseconds, and up to 10 seconds if Codex does not answer.
 +- If the user removes the message from the queue, agents that wait are told at once, and the notice after
 +  the next turn repeats that report.
 +- Work started in a turn that only answers such a message does not lead to another message by itself,
@@ -96,18 +99,18 @@ index 380e14c65..d9a3650f0 100644
  ### Cancellation
  
  Provider interruption is idempotent at the `AgentSession` boundary. It resolves when the prior
-@@ -467,7 +517,8 @@ child's lifecycle, because the track is where a failed child stays visible.
+@@ -467,7 +520,8 @@ child's lifecycle, because the track is where a failed child stays visible.
  
  The queue track is the list above the composer of the messages the host holds for the open agent
  (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
 -them: your queued prompts, agent messages, finish notifications, and change-request updates.
 +them: your queued prompts, agent messages, finish notifications, change-request updates, and messages
-+about unread command output.
++about unread background results.
  
  The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
  agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
 diff --git a/docs/timeline-sync.md b/docs/timeline-sync.md
-index 1ea56f871..3c2f70ddd 100644
+index 1ea56f871..711075b09 100644
 --- a/docs/timeline-sync.md
 +++ b/docs/timeline-sync.md
 @@ -412,9 +412,10 @@ The daemon decides whether a delivery is a message or a tool call, and clients r
@@ -118,7 +121,7 @@ index 1ea56f871..3c2f70ddd 100644
 -  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
 -  the icon. Clients render the heading from the tool name, so no notification event reaches them.
 +  `agent_closed`), schedule fires (`heartbeat`), change-request updates, and messages about unread
-+  command output (`unread_command_output`) are plain tool calls. `plain_text` detail carries the
++  background results (`unread_command_output`) are plain tool calls. `plain_text` detail carries the
 +  sender in `label`, the body in `text`, and the icon. Clients render the heading from the tool name,
 +  so no notification event reaches them.
  
@@ -161,14 +164,14 @@ index 0a2ae80ce..f1e5d62a6 100644
              <Text style={styles.metaText} numberOfLines={1}>
                {row.label}
 diff --git a/packages/app/src/composer/queue/view.test.ts b/packages/app/src/composer/queue/view.test.ts
-index 15af56a5f..be1eb8968 100644
+index 15af56a5f..a2cd6ab19 100644
 --- a/packages/app/src/composer/queue/view.test.ts
 +++ b/packages/app/src/composer/queue/view.test.ts
 @@ -138,6 +138,22 @@ describe("presentQueue", () => {
      ]);
    });
  
-+  it("names a message about unread command output and does not let the user edit it", () => {
++  it("names a message about unread background results and does not let the user edit it", () => {
 +    const [row] = present([
 +      item("a", {
 +        text: "These commands ended:\n- session 4201",
@@ -178,7 +181,7 @@ index 15af56a5f..be1eb8968 100644
 +
 +    expect(row).toMatchObject({
 +      icon: "command_output",
-+      label: "Unread command output",
++      label: "Unread background results",
 +      preview: "These commands ended: - session 4201",
 +      canEdit: false,
 +    });
@@ -216,110 +219,110 @@ index 82def66fe..e7ecd2800 100644
      return { icon: "agent", label: t("composer.queue.sentBy", { title }), preview };
    }
 diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
-index 3a2019033..d1cb19c9b 100644
+index 3a2019033..0c42fd375 100644
 --- a/packages/app/src/i18n/resources/ar.ts
 +++ b/packages/app/src/i18n/resources/ar.ts
 @@ -272,6 +272,7 @@ export const ar: TranslationResources = {
        agentClosed: "أُغلق {{title}}",
        changeRequestUpdate: "تحديث PR",
        changeRequestUpdate_mr: "تحديث MR",
-+      unreadCommandOutput: "مخرجات أمر غير مقروءة",
++      unreadCommandOutput: "نتائج غير مقروءة من الخلفية",
        switchesTo: "ينتقل إلى {{provider}}",
        attachmentCount_one: "المرفقات: {{count}}",
        attachmentCount_zero: "المرفقات: {{count}}",
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index a2a7c499f..5203b15f1 100644
+index a2a7c499f..e5bd8cb70 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
 @@ -270,6 +270,7 @@ export const en = {
        agentClosed: "{{title}} closed",
        changeRequestUpdate: "PR update",
        changeRequestUpdate_mr: "MR update",
-+      unreadCommandOutput: "Unread command output",
++      unreadCommandOutput: "Unread background results",
        switchesTo: "Switches to {{provider}}",
        attachmentCount_one: "{{count}} attachment",
        attachmentCount_other: "{{count}} attachments",
 diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
-index 401a31967..2a95ebf11 100644
+index 401a31967..c0f3b15f8 100644
 --- a/packages/app/src/i18n/resources/es.ts
 +++ b/packages/app/src/i18n/resources/es.ts
 @@ -273,6 +273,7 @@ export const es: TranslationResources = {
        agentClosed: "{{title}} se cerró",
        changeRequestUpdate: "Actualización de PR",
        changeRequestUpdate_mr: "Actualización de MR",
-+      unreadCommandOutput: "Salida de comando sin leer",
++      unreadCommandOutput: "Resultados en segundo plano sin leer",
        switchesTo: "Cambia a {{provider}}",
        attachmentCount_one: "{{count}} adjunto",
        attachmentCount_other: "{{count}} adjuntos",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index b9307df17..4e1e0a87d 100644
+index b9307df17..c7213af92 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
 @@ -274,6 +274,7 @@ export const fr: TranslationResources = {
        agentClosed: "{{title}} s'est fermé",
        changeRequestUpdate: "Mise à jour de PR",
        changeRequestUpdate_mr: "Mise à jour de MR",
-+      unreadCommandOutput: "Sortie de commande non lue",
++      unreadCommandOutput: "Résultats en arrière-plan non lus",
        switchesTo: "Passe à {{provider}}",
        attachmentCount_one: "{{count}} pièce jointe",
        attachmentCount_other: "{{count}} pièces jointes",
 diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
-index 52219995f..1b2cb1d01 100644
+index 52219995f..ce00ec28a 100644
 --- a/packages/app/src/i18n/resources/ja.ts
 +++ b/packages/app/src/i18n/resources/ja.ts
 @@ -273,6 +273,7 @@ export const ja: TranslationResources = {
        agentClosed: "{{title}} が終了",
        changeRequestUpdate: "PR の更新",
        changeRequestUpdate_mr: "MR の更新",
-+      unreadCommandOutput: "未読のコマンド出力",
++      unreadCommandOutput: "未読のバックグラウンド結果",
        switchesTo: "{{provider}} に切り替え",
        attachmentCount_one: "添付 {{count}} 件",
        attachmentCount_other: "添付 {{count}} 件",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 73cf6eb28..48e27925b 100644
+index 73cf6eb28..be75cdc2c 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
 @@ -272,6 +272,7 @@ export const ko: TranslationResources = {
        agentClosed: "{{title}} 종료됨",
        changeRequestUpdate: "PR 업데이트",
        changeRequestUpdate_mr: "MR 업데이트",
-+      unreadCommandOutput: "읽지 않은 명령 출력",
++      unreadCommandOutput: "읽지 않은 백그라운드 결과",
        switchesTo: "{{provider}}(으)로 전환",
        attachmentCount_one: "첨부 파일 {{count}}개",
        attachmentCount_other: "첨부 파일 {{count}}개",
 diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
-index b9c985f4a..92aa75269 100644
+index b9c985f4a..e55a5a006 100644
 --- a/packages/app/src/i18n/resources/pt-BR.ts
 +++ b/packages/app/src/i18n/resources/pt-BR.ts
 @@ -273,6 +273,7 @@ export const ptBR: TranslationResources = {
        agentClosed: "{{title}} foi encerrado",
        changeRequestUpdate: "Atualização de PR",
        changeRequestUpdate_mr: "Atualização de MR",
-+      unreadCommandOutput: "Saída de comando não lida",
++      unreadCommandOutput: "Resultados em segundo plano não lidos",
        switchesTo: "Muda para {{provider}}",
        attachmentCount_one: "{{count}} anexo",
        attachmentCount_other: "{{count}} anexos",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index 7a1f54681..db717cc7e 100644
+index 7a1f54681..cd6f3d8ca 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
 @@ -273,6 +273,7 @@ export const ru: TranslationResources = {
        agentClosed: "{{title}}: закрыт",
        changeRequestUpdate: "Обновление PR",
        changeRequestUpdate_mr: "Обновление MR",
-+      unreadCommandOutput: "Непрочитанный вывод команды",
++      unreadCommandOutput: "Непрочитанные фоновые результаты",
        switchesTo: "Переключится на {{provider}}",
        attachmentCount_one: "Вложений: {{count}}",
        attachmentCount_few: "Вложений: {{count}}",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index e56c705ae..a3801a5c0 100644
+index e56c705ae..8ca248ff0 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
 @@ -272,6 +272,7 @@ export const zhCN: TranslationResources = {
        agentClosed: "{{title}} 已关闭",
        changeRequestUpdate: "PR 更新",
        changeRequestUpdate_mr: "MR 更新",
-+      unreadCommandOutput: "未读的命令输出",
++      unreadCommandOutput: "未读的后台结果",
        switchesTo: "切换到 {{provider}}",
        attachmentCount_one: "{{count}} 个附件",
        attachmentCount_other: "{{count}} 个附件",
@@ -355,14 +358,14 @@ index 8a06bb07b..3875a6ac3 100644
    }
    return false;
 diff --git a/packages/app/src/tool-calls/presentation.test.ts b/packages/app/src/tool-calls/presentation.test.ts
-index c2b45b40a..79bbb26a3 100644
+index c2b45b40a..601fdf38a 100644
 --- a/packages/app/src/tool-calls/presentation.test.ts
 +++ b/packages/app/src/tool-calls/presentation.test.ts
 @@ -141,6 +141,18 @@ it.each([
    expect(presentation.canOpenDetails).toBe(true);
  });
  
-+it("names a message about unread command output", () => {
++it("names a message about unread background results", () => {
 +  const presentation = buildToolCallPresentation({
 +    toolName: "unread_command_output",
 +    status: "completed",
@@ -370,7 +373,7 @@ index c2b45b40a..79bbb26a3 100644
 +    detail: { type: "plain_text", text: "- session 4201", icon: "square_terminal" },
 +    resolveIcon: fakeResolveIcon,
 +  });
-+  expect(presentation.displayName).toBe("Unread command output");
++  expect(presentation.displayName).toBe("Unread background results");
 +  expect(presentation.canOpenDetails).toBe(true);
 +});
 +
@@ -402,7 +405,7 @@ index 777902ceb..94e11a125 100644
  
  export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;
 diff --git a/packages/protocol/src/paseo-tool-presentation/catalog.ts b/packages/protocol/src/paseo-tool-presentation/catalog.ts
-index 14109e3ed..c1b31426f 100644
+index 14109e3ed..88247456f 100644
 --- a/packages/protocol/src/paseo-tool-presentation/catalog.ts
 +++ b/packages/protocol/src/paseo-tool-presentation/catalog.ts
 @@ -353,6 +353,10 @@ export const PASEO_TOOL_CATALOG = {
@@ -410,8 +413,8 @@ index 14109e3ed..c1b31426f 100644
      completedLabel: "Change request update",
    },
 +  unread_command_output: {
-+    label: "Unread command output",
-+    completedLabel: "Unread command output",
++    label: "Unread background results",
++    completedLabel: "Unread background results",
 +  },
  
    // Schedules and heartbeats
@@ -1481,10 +1484,10 @@ index 53e081512..915c30a7d 100644
      if (backgroundThread && parsed.kind === "turn_started")
 diff --git a/packages/server/src/server/agent/providers/codex-unread-results.test.ts b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
 new file mode 100644
-index 000000000..6d080bd08
+index 000000000..b6f039c5a
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,683 @@
 +import { appendFile, unlink, writeFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -1608,6 +1611,29 @@ index 000000000..6d080bd08
 +      result: "Process exited with code 0",
 +    });
 +    expect(unreadIds([...start(), ...read], command())).toEqual(["4201"]);
++  });
++
++  /** A tool result as a script prints it, with the session id spread in front. */
++  const printed = (result: Record<string, unknown>) =>
++    JSON.stringify({ session_id: 4201, chunk_id: "a1", wall_time_seconds: 0, ...result });
++  const scriptPoll = (result: string) =>
++    tool({
++      at: 70,
++      name: "exec",
++      args: "await tools.write_stdin({ session_id: 4201 })",
++      result,
++    });
++
++  test("a finished result printed with its session id reads it", () => {
++    const read = scriptPoll(printed({ exit_code: 0, output: "ok" }));
++    expect(unreadIds([...start(), ...read], command())).toEqual([]);
++  });
++
++  test("a poll that shows it still running does not read it", () => {
++    const running = printed({ output: 'last run: {"exit_code":0}' });
++    const finishedOther = JSON.stringify({ chunk_id: "a2", exit_code: 0, output: "ok" });
++    const poll = scriptPoll(`${running}\n${finishedOther}`);
++    expect(unreadIds([...start(), ...poll], command())).toEqual(["4201"]);
 +  });
 +
 +  test("a script that holds the id in a variable reads it", () => {
@@ -1888,6 +1914,13 @@ index 000000000..6d080bd08
 +    if (isUnread) expect(notice?.text).toContain("All fine.");
 +    else expect(notice).toBeNull();
 +    expect(lateEvents()).toBe(0);
++  });
++
++  test.each(["\u2028", "\u2029"])("looks things up past a tool result with %j", async (mark) => {
++    await record(tool({ at: 20, args: '{"cmd":"cat notes"}', result: `first${mark}second` }));
++    endCommand();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
 +  });
 +
 +  test("does not look for a sub-agent's command", async () => {
@@ -2181,14 +2214,13 @@ index 91f6fcf11..08f049a37 100644
            id,
 diff --git a/packages/server/src/server/agent/providers/codex/unread-results.ts b/packages/server/src/server/agent/providers/codex/unread-results.ts
 new file mode 100644
-index 000000000..120992c48
+index 000000000..e82b8099e
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex/unread-results.ts
-@@ -0,0 +1,570 @@
+@@ -0,0 +1,591 @@
 +import { randomUUID } from "node:crypto";
 +import { createReadStream } from "node:fs";
 +import { stat } from "node:fs/promises";
-+import { createInterface } from "node:readline";
 +import { z } from "zod";
 +import type { UnreadOutputNotice } from "../../agent-sdk-types.js";
 +import { normalizeCommandExecutionCommand } from "./tool-call-mapper.js";
@@ -2334,7 +2366,11 @@ index 000000000..120992c48
 +): boolean {
 +  const processId = escapeRegExp(command.processId);
 +  const id = new RegExp(`(?<!\\d)${processId}(?!\\d)`);
-+  const stillRuns = new RegExp(`(?:session_id\\W{1,8}|session ID )${processId}\\b`);
++  // A script can print a finished result with its session id; the exit code beside it shows that.
++  // The command's own output comes after both and is not looked into.
++  const stillRuns = new RegExp(
++    `session_id\\W{1,8}${processId}\\b(?!(?:(?!"output")[^{}])*"exit_code":\\s*-?\\d)|session ID ${processId}\\b`,
++  );
 +  const afterEndMs = command.endedAtMs - END_SLACK_MS;
 +  const readById = results.some(({ call, atMs, text }) => {
 +    if (atMs < afterEndMs) return false;
@@ -2433,12 +2469,15 @@ index 000000000..120992c48
 +): Promise<string[]> {
 +  const { size } = await stat(rolloutPath);
 +  const isPart = start > 0 && start <= size;
-+  const input = createReadStream(rolloutPath, { start: isPart ? start - 1 : 0 });
++  const input = createReadStream(rolloutPath, {
++    start: isPart ? start - 1 : 0,
++    encoding: "utf8",
++  });
 +  const kept: string[] = [];
 +  let last = "";
 +  // The first line is the rest of the one that was written when the offset was noted.
 +  let skip = isPart;
-+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
++  for await (const line of splitLines(input)) {
 +    if (skip) {
 +      skip = false;
 +      continue;
@@ -2449,6 +2488,21 @@ index 000000000..120992c48
 +  // Codex can be in the middle of writing the last line.
 +  if (kept.length > 0 && kept[kept.length - 1] === last && !isCompleteJson(last)) kept.pop();
 +  return kept;
++}
++
++/** `readline` also breaks at U+2028 and U+2029, which JSON leaves unescaped inside a string. */
++async function* splitLines(chunks: AsyncIterable<string>): AsyncGenerator<string> {
++  let parts: string[] = [];
++  for await (const chunk of chunks) {
++    const [first, ...others] = chunk.split("\n");
++    parts.push(first);
++    for (const other of others) {
++      yield parts.join("");
++      parts = [other];
++    }
++  }
++  const rest = parts.join("");
++  if (rest) yield rest;
 +}
 +
 +function isCompleteJson(line: string): boolean {
