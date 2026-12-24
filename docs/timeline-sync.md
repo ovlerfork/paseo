@@ -446,9 +446,10 @@ The daemon decides whether a delivery is a message or a tool call, and clients r
   agent is not an account, so it never rides on `user_message`'s `author`; clients present the tool
   call as a "Sent by" bubble.
 - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
-  `agent_closed`), schedule fires (`heartbeat`), and change-request updates
-  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
-  the icon. Clients render the heading from the tool name, so no notification event reaches them.
+  `agent_closed`), schedule fires (`heartbeat`), change-request updates, and messages about unread
+  background results (`unread_command_output`) are plain tool calls. `plain_text` detail carries the
+  sender in `label`, the body in `text`, and the icon. Clients render the heading from the tool name,
+  so no notification event reaches them.
 
 `isTimelineTurnTrigger` (`packages/protocol/src/timeline-turn.ts`) lists the delivered tool names that
 start a turn. Add a name there when the daemon projects a new delivery. Rows that older daemons stored

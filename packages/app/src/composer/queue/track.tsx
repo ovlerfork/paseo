@@ -10,6 +10,7 @@ import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Paperclip from "lucide-react-native/icons/paperclip";
 import Pause from "lucide-react-native/icons/pause";
 import Pencil from "lucide-react-native/icons/pencil";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
@@ -34,6 +35,7 @@ const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedBot = withUnistyles(Bot);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
+const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedPause = withUnistyles(Pause);
 const ThemedPencil = withUnistyles(Pencil);
@@ -214,9 +216,13 @@ function QueueRow({
             <LineIcon>
               {row.icon === "change_request" ? (
                 <ThemedGitPullRequest size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
-              ) : (
+              ) : null}
+              {row.icon === "command_output" ? (
+                <ThemedSquareTerminal size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+              ) : null}
+              {row.icon === "agent" ? (
                 <ThemedBot size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
-              )}
+              ) : null}
             </LineIcon>
             <Text style={styles.metaText} numberOfLines={1}>
               {row.label}
