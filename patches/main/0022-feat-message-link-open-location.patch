@@ -37,7 +37,7 @@ index 82ea2153d..b1714e14c 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 9897bc9b5..a2e0dedfa 100644
+index 8a8a1f069..6263f6d76 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
 @@ -113,6 +113,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -82,30 +82,22 @@ index a117f50ee..9fc2743f5 100644
        onMouseLeave={handleMouseLeave}
        onContextMenu={handleContextMenu}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index 1ddf89d6f..affcbf5d8 100644
+index c2a0b4bec..bcfab65c5 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
-@@ -2,6 +2,10 @@ import { AppearanceText } from "@/appearance/text";
+@@ -2,6 +2,11 @@ import { AppearanceText } from "@/appearance/text";
  import { useDisclosureHold } from "@/agent-stream/disclosure";
  import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
  import { useStableEvent } from "@/hooks/use-stable-event";
 +import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
++import { getIsElectron } from "@/constants/platform";
 +import { useAppSettings } from "@/hooks/use-settings";
 +import { isHttpUrl } from "@/utils/http-url";
 +import { openExternalUrl } from "@/utils/open-external-url";
  import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
  import { TurnMetricsButton } from "@/components/turn-metrics";
  import { CompactMessageAttachments } from "@/components/message-attachments";
-@@ -16,7 +20,7 @@ import { TaskListRow } from "@/components/task-list-row";
- import { Button } from "@/components/ui/button";
- import { LoadingSpinner } from "@/components/ui/loading-spinner";
- import { useIsCompactFormFactor } from "@/constants/layout";
--import { isNative, isWeb } from "@/constants/platform";
-+import { getIsElectron, isNative, isWeb } from "@/constants/platform";
- import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
- import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
- import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
-@@ -1024,6 +1028,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1023,6 +1028,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -126,7 +118,7 @@ index 1ddf89d6f..affcbf5d8 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1074,6 +1092,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1073,6 +1092,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -192,10 +184,10 @@ index 58a2cf9d3..20ca18c3f 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index 3a1e15d9b..6ec5eba69 100644
+index edf03f232..8a641b547 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -3009,6 +3009,11 @@ export const en = {
+@@ -3054,6 +3054,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -208,10 +200,10 @@ index 3a1e15d9b..6ec5eba69 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 2445d7b30..11204ff46 100644
+index a34a53381..940661023 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -3067,6 +3067,11 @@ export const fr: TranslationResources = {
+@@ -3111,6 +3111,11 @@ export const fr: TranslationResources = {
            side: "Sur le côté",
            explorer: "Barre latérale de l’explorateur",
          },
@@ -224,10 +216,10 @@ index 2445d7b30..11204ff46 100644
            explorerFiles: {
              label: "Clic sur un fichier dans la barre latérale de l’explorateur",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index d941cad28..30d412cfe 100644
+index 0ecffa55d..5e78a7ecc 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -3011,6 +3011,7 @@ export const ko: TranslationResources = {
+@@ -3055,6 +3055,7 @@ export const ko: TranslationResources = {
            side: "사이드 패널",
            explorer: "탐색기 사이드바",
          },
@@ -236,10 +228,10 @@ index d941cad28..30d412cfe 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index 39674a0a8..797197288 100644
+index 6cce6bbc3..7edd313c2 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -3044,6 +3044,11 @@ export const ru: TranslationResources = {
+@@ -3088,6 +3088,11 @@ export const ru: TranslationResources = {
            side: "В боковой панели",
            explorer: "В панели проводника",
          },
@@ -252,10 +244,10 @@ index 39674a0a8..797197288 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 411c8d5cd..777a0dc65 100644
+index 927c34014..1107d2e05 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -2960,6 +2960,11 @@ export const zhCN: TranslationResources = {
+@@ -3003,6 +3003,11 @@ export const zhCN: TranslationResources = {
            side: "侧边面板",
            explorer: "资源管理器侧边栏",
          },
