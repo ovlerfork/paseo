@@ -8,10 +8,12 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
   isNotificationOnlyPrompt,
+  isUnreadCommandOutputPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,
   projectAgentMessages,
+  projectedMessageIds,
   type AgentPromptSource,
 } from "./envelope.js";
 
@@ -283,6 +285,29 @@ describe("projection", () => {
         detail: { type: "plain_text", label: "https://github.com/o/r/pull/1", text: "CI green" },
       },
     ]);
+  });
+
+  test("a message about unread command output shows as its own tool call", () => {
+    const source: AgentPromptSource = { kind: "unread-command-output" };
+    const text = "- session 4201, exit code 0: make";
+    const prompt = formatAgentMessage({ id: "unread", source, text });
+    const items = project(prompt);
+    expect(items).toEqual([
+      {
+        type: "tool_call",
+        callId: "paseo-unread-output:unread",
+        name: "unread_command_output",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", text, icon: "square_terminal" },
+      },
+    ]);
+    expect(projectedMessageIds(items[0])).toEqual(["unread"]);
+
+    expect(isUnreadCommandOutputPrompt(prompt)).toBe(true);
+    const user = formatAgentMessage({ id: "user", source: null, text: "hello" });
+    expect(isUnreadCommandOutputPrompt(`${prompt}\n\n${user}`)).toBe(false);
+    expect(isUnreadCommandOutputPrompt("hello")).toBe(false);
   });
 });
 
