@@ -2515,6 +2515,7 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
     kind: z.literal("change_request_update"),
     url: z.string(),
   }),
+  z.object({ kind: z.literal("unread_command_output") }),
 ]);
 
 export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;

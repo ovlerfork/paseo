@@ -576,6 +576,14 @@ export type AgentStreamEvent =
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;
+    }
+  | {
+      /**
+       * A result of the agent's own work arrived while no turn runs, see `checkUnreadOutput`.
+       * It never reaches the timeline.
+       */
+      type: "unread_output";
+      provider: AgentProvider;
     };
 
 export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
@@ -949,6 +957,12 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+/** A message that tells the agent about output it has not read. */
+export interface UnreadOutputNotice {
+  messageId: string;
+  text: string;
+}
+
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -1007,6 +1021,16 @@ export interface AgentSession {
    * background task that reports back when it ends. Recurring triggers do not count.
    */
   hasPendingWakeup?(): boolean;
+  /**
+   * Called when a turn completed and after an `unread_output` event. Looks for results of the
+   * agent's own work that the agent never got. Null when there is nothing to look at.
+   */
+  checkUnreadOutput?(): Promise<UnreadOutputNotice | null> | null;
+  /**
+   * Called when a turn starts. `withdraw` takes back a notice that is still unsent and returns
+   * whether it was; the turn's end decides whether what it was about is still unread.
+   */
+  takeBackUnreadOutput?(withdraw: (messageId: string) => boolean): void;
   /** Release live runtime resources without archiving or deleting the durable native session. */
   close(): Promise<void>;
   listCommands?(): Promise<AgentSlashCommand[]>;

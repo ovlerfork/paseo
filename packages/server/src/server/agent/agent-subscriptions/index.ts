@@ -644,7 +644,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (attempt > 0) await delay(signal, attempt - 1);
         signal.throwIfAborted();
         try {
-          return (await observation?.readTurnReply(turnId)) ?? null;
+          const heardTurnId = watch.record.lastNotifiedTurnId;
+          return (await observation?.readTurnReply(turnId, heardTurnId)) ?? null;
         } catch (error) {
           deps.logger.warn(
             { err: error, subscriptionId: watch.record.id, turnId },
