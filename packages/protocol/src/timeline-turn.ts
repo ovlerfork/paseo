@@ -31,6 +31,7 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "agent_errored",
   "agent_needs_permission",
   "agent_closed",
+  "unread_command_output",
 ]);
 
 const PROVIDER_IMAGE_MESSAGE_ID_PREFIX = "tool-image:";
