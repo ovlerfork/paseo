@@ -86,6 +86,19 @@ Provider checks follow the signals their runtimes expose:
   demonstrate support by emitting one. Unknown versions stay resident until then.
 - Codex queries background terminals for loaded threads, including native children, and protects
   pending provider requests. App servers without the terminal-list RPC stay resident.
+  It also protects results that only the Codex process holds: the output of a command that ended
+  after its thread's turn, and a sub-agent's reply. Codex does not report when either is received.
+  A reply that arrives during its parent's turn counts as received once that turn has sent a later
+  model request. Codex reports usage after a request ends, so that takes two usage events of the
+  running turn after the reply. A context compaction's own usage events do not count, and the
+  count restarts after it. Whatever is still waiting counts as received when the next root turn
+  completes; a root turn that was already running when the result arrived only counts if it has
+  sent a later model request. A sub-agent's own next completed turn counts for its thread.
+  Interrupted and failed turns do not count, and commands that Paseo or the user stopped are not
+  protected. There is no time limit. Output that ends during a turn is not protected, even if the
+  agent never reads it. While a Codex agent is held this way, every agent above it, of any provider,
+  stays open too. With a model provider that reports no usage, a reply delivered during a turn stays
+  held after that turn, until a later one completes.
 - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
   inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
   another session's execution veto only when releasing the lease would stop the server; the shared
