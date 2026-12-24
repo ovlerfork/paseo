@@ -450,6 +450,27 @@ index e2ef30443..d9c38a053 100644
  ]);
  
  export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
+diff --git a/packages/protocol/src/tool-call-display.ts b/packages/protocol/src/tool-call-display.ts
+index 56e5c3d8d..cbe29ab7f 100644
+--- a/packages/protocol/src/tool-call-display.ts
++++ b/packages/protocol/src/tool-call-display.ts
+@@ -1,4 +1,5 @@
+ import type { McpToolIdentity, ToolCallTimelineItem } from "./agent-types.js";
++import { PASEO_TOOL_CATALOG } from "./paseo-tool-presentation/catalog.js";
+ import { buildPaseoToolDisplay } from "./paseo-tool-presentation/index.js";
+ import { stripCwdPrefix } from "./path-utils.js";
+ import { isSpeakToolName } from "./tool-name-normalization.js";
+@@ -139,6 +140,10 @@ function buildUnknownDetailOverride(input: ToolCallDisplayInput): DetailDisplay
+       displayName: "Thinking",
+     };
+   }
++  // The daemon writes this call under its bare name, which the Paseo namespace lookup skips.
++  if (lowerName === "unread_command_output") {
++    return { displayName: PASEO_TOOL_CATALOG.unread_command_output.label };
++  }
+   if (lowerName === "terminal") {
+     return {
+       displayName: "Terminal",
 diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
 index cdf25e201..e02d5660f 100644
 --- a/packages/server/src/server/agent/agent-manager.ts
