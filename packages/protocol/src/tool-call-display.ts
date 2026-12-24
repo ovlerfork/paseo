@@ -1,4 +1,5 @@
 import type { McpToolIdentity, ToolCallTimelineItem } from "./agent-types.js";
+import { PASEO_TOOL_CATALOG } from "./paseo-tool-presentation/catalog.js";
 import { buildPaseoToolDisplay } from "./paseo-tool-presentation/index.js";
 import { stripCwdPrefix } from "./path-utils.js";
 import { isSpeakToolName } from "./tool-name-normalization.js";
@@ -138,6 +139,10 @@ function buildUnknownDetailOverride(input: ToolCallDisplayInput): DetailDisplay 
     return {
       displayName: "Thinking",
     };
+  }
+  // The daemon writes this call under its bare name, which the Paseo namespace lookup skips.
+  if (lowerName === "unread_command_output") {
+    return { displayName: PASEO_TOOL_CATALOG.unread_command_output.label };
   }
   if (lowerName === "terminal") {
     return {

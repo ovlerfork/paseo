@@ -141,6 +141,18 @@ it.each([
   expect(presentation.canOpenDetails).toBe(true);
 });
 
+it("names a message about unread background results", () => {
+  const presentation = buildToolCallPresentation({
+    toolName: "unread_command_output",
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", text: "- session 4201", icon: "square_terminal" },
+    resolveIcon: fakeResolveIcon,
+  });
+  expect(presentation.displayName).toBe("Unread background results");
+  expect(presentation.canOpenDetails).toBe(true);
+});
+
 it("shows the target agent title as context for Paseo agent tools", () => {
   const presentation = buildToolCallPresentation({
     toolName: "mcp__paseo__kill_agent",

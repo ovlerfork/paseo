@@ -273,6 +273,7 @@ export const ptBR: TranslationResources = {
       agentClosed: "{{title}} foi encerrado",
       changeRequestUpdate: "Atualização de PR",
       changeRequestUpdate_mr: "Atualização de MR",
+      unreadCommandOutput: "Resultados em segundo plano não lidos",
       switchesTo: "Muda para {{provider}}",
       attachmentCount_one: "{{count}} anexo",
       attachmentCount_other: "{{count}} anexos",

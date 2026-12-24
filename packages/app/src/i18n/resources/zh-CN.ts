@@ -272,6 +272,7 @@ export const zhCN: TranslationResources = {
       agentClosed: "{{title}} 已关闭",
       changeRequestUpdate: "PR 更新",
       changeRequestUpdate_mr: "MR 更新",
+      unreadCommandOutput: "未读的后台结果",
       switchesTo: "切换到 {{provider}}",
       attachmentCount_one: "{{count}} 个附件",
       attachmentCount_other: "{{count}} 个附件",
