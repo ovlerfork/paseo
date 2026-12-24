@@ -192,7 +192,7 @@ export async function openSubscriptionObservation(input: {
 
   return {
     next: () => buffer.next(),
-    readTurnReply: (turnId) => observed.readTurnReply(turnId),
+    readTurnReply: (turnId, heardTurnId) => observed.readTurnReply(turnId, heardTurnId),
     async close() {
       controller.abort();
       buffer.dispose();

@@ -381,7 +381,10 @@ export interface AgentMessageDelivery {
   /** Message IDs whose durable clear failed and still require startup purge. */
   unclearedMessageIds(recipientId: string): string[];
   /** Remove matching messages that the queue still owns before dispatcher handoff. */
-  withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
+  withdrawPending(
+    recipientId: string,
+    matches: (source: AgentPromptSource, messageId: string) => boolean,
+  ): number;
   /** The recipient's saved queue changed. */
   onChange(listener: (recipientId: string) => void): () => void;
   /** A message was admitted to a recipient's queue. */
@@ -2165,7 +2168,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     withdrawPending(recipientId, matches) {
       const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
-        (message) => isQueued(message) && message.source !== null && matches(message.source),
+        (message) =>
+          isQueued(message) && message.source !== null && matches(message.source, message.id),
       );
       if (!withdrawn.length) return 0;
       for (const message of withdrawn) withdrawFromInbox(message, "withdrawn");

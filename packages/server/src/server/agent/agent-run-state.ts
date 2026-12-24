@@ -61,9 +61,17 @@ export interface ForegroundRunAgentState {
 const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
 const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
 
+/** A turn, and the turns before it that nobody has heard about. */
+export interface FollowUpTurn {
+  turnId: string;
+  previousTurnIds: string[];
+}
+
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
   private readonly notificationOnlyTurnSources = new Map<string, Map<string, Set<string>>>();
+  private readonly followUpTurns = new Map<string, FollowUpTurn>();
+  private readonly unreportedTurns = new Map<string, string>();
 
   createPendingRun(
     agentId: string,
@@ -145,8 +153,33 @@ export class AgentRunState {
     return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
   }
 
+  /** Whoever waits for the agent hears about its last turn only after the message to come. */
+  holdReport(agentId: string, turnId: string): void {
+    this.unreportedTurns.set(agentId, turnId);
+  }
+
+  /**
+   * `turnId` starts after `previousTurnId`. If the report of that turn was held, it is told with
+   * this one, whether this one answers the message or took it back.
+   */
+  noteFollowUpTurn(agentId: string, turnId: string, previousTurnId: string): void {
+    if (this.unreportedTurns.get(agentId) !== previousTurnId) return;
+    const previous = this.getFollowUpTurn(agentId, previousTurnId);
+    this.followUpTurns.set(agentId, {
+      turnId,
+      previousTurnIds: [...(previous?.previousTurnIds ?? []), previousTurnId],
+    });
+  }
+
+  getFollowUpTurn(agentId: string, turnId: string | null | undefined): FollowUpTurn | null {
+    const turn = this.followUpTurns.get(agentId);
+    return turn && turn.turnId === turnId ? turn : null;
+  }
+
   discardAgentHistory(agentId: string): void {
     this.notificationOnlyTurnSources.delete(agentId);
+    this.followUpTurns.delete(agentId);
+    this.unreportedTurns.delete(agentId);
   }
 
   private rememberNotificationOnlyTurn(

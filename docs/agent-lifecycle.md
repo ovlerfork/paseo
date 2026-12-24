@@ -86,6 +86,8 @@ Provider checks follow the signals their runtimes expose:
   demonstrate support by emitting one. Unknown versions stay resident until then.
 - Codex queries background terminals for loaded threads, including native children, and protects
   pending provider requests. App servers without the terminal-list RPC stay resident.
+  Output and replies the agent has not received do not keep a session open; the agent gets
+  [a message](#unread-background-results) about them.
 - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
   inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
   another session's execution veto only when releasing the lease would stop the server; the shared
@@ -112,6 +114,59 @@ between turns nothing is watching, so the agent sits at `idle` looking healthy w
 work is gone. Report that exit as a turn failure so the agent lands in `error` with a timeline entry.
 Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
 the unfinished turn is lost.
+
+### Unread background results
+
+Two results of background work can stay in the Codex process without the agent knowing: the output of
+a command that ended, and a sub-agent's reply that arrived after the parent's last model request. The
+daemon sends the agent one message about them. For a command it gives the session id, exit code and
+command line, without the output. For a sub-agent it contains the reply, up to 10,000 characters.
+
+`providers/codex/unread-results.ts` decides what is unread:
+
+- **After a completed turn**, a result is unread as soon as it arrives.
+- **During a turn**, it is looked up when that turn completes. Codex does not report what the agent
+  received, so this reads the thread's rollout file, from where it ended when the turn that started the
+  work began. Only a command that outlived the call that started it is looked at: a tool result showed
+  its session id while it ran, or every call that ran when it started had returned at least half a
+  second before it ended. The second case covers scripts that do not print the id. A script that has
+  not finished counts as still running. A command counts as read if, once it had ended, a call named
+  its session id or the file it wrote to, or a script called `write_stdin` with an id it held in a
+  variable, or if the end of its output shows up in any tool result. A reply counts as received if the
+  model produced anything after Codex recorded it.
+- **After a stopped or failed turn**, a result waits for the end of the next turn and is looked up
+  then. What arrived during the stopped or failed turn is dropped.
+
+Commands stopped through Paseo are left out whatever their exit code, and so are commands that exited
+with -1, 130, 137 or 143. Only work of the main thread counts. Commands and replies in a sub-agent's own
+thread are not announced, and they do not keep the session open.
+
+The message goes through the agent's queue as `unread-command-output`, so results that arrive within
+its two-second quiet window share one turn. If another turn starts before the message is sent, the
+message is withdrawn and its results are looked up at the end of that turn.
+
+The agent has a pending wake-up until the message is queued, and then a queued message, so agents that
+wait for it hear from it after the message's turn or the turn that took the message back. The reply
+they get (`getLastAssistantMessage`) starts with the replies of the turns they have not heard about.
+An agent that was already reported as finished when a result arrives is reported a second time, with
+only the new reply. This is always so for a sub-agent's reply. It is also usual for a command that
+outlives the turn, because Paseo lists such commands only a moment after the turn has ended.
+
+Limits:
+
+- Codex takes an ended command off its list up to 100 ms before it reports the end. If Paseo reads the
+  list in between, an agent that waits for the command is told before the message is queued, and a second
+  time after the message's turn.
+- If another turn starts while the daemon is still looking for unread results, agents that wait get only
+  that turn's reply, without the replies before it. This also happens when nothing turns out to be unread.
+  The check usually takes some tens of milliseconds, and up to 10 seconds if Codex does not answer.
+- Work started in a turn that only answers such a message does not lead to another message by itself,
+  which prevents loops. It is looked at after the next other turn, and lost if the session closes first.
+- Each result is announced once. If the agent does not read a command's output then, the output is lost
+  when the session closes.
+- If the rollout file is missing, has another format, or Codex does not say within 10 seconds where it
+  is, nothing is sent about the results that had to be looked up, and the daemon logs why. Results that
+  arrived after a completed turn are still announced.
 
 ### Cancellation
 
@@ -471,7 +526,8 @@ child's lifecycle, because the track is where a failed child stays visible.
 
 The queue track is the list above the composer of the messages the host holds for the open agent
 (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
-them: your queued prompts, agent messages, finish notifications, and change-request updates.
+them: your queued prompts, agent messages, finish notifications, change-request updates, and messages
+about unread background results.
 
 The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
 agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
