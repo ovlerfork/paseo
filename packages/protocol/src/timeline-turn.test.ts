@@ -9,6 +9,7 @@ describe("timeline turn triggers", () => {
     "agent_errored",
     "agent_needs_permission",
     "agent_closed",
+    "unread_command_output",
   ])("a delivered %s prompt starts a turn", (name) => {
     expect(isTimelineTurnTrigger({ type: "tool_call", name })).toBe(true);
   });
