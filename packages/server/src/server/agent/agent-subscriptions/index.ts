@@ -60,6 +60,8 @@ export interface SubscriptionObservation {
     subscription: AgentSubscription,
     signal: AbortSignal,
     reportTracker?: SubscriptionReportTracker,
+    /** The last turn the subscriber has heard about. */
+    heardTurnId?: () => string | null,
   ): Promise<SubscriptionObservationSession>;
   /**
    * True when the local agent has real root work of its own (active turn not triggered solely by
@@ -640,7 +642,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     async function nextEvent(): Promise<SubscriptionObservationEvent | "recheck" | undefined> {
       try {
-        observation ??= await deps.open(watch.record, signal, watch.reportTracker);
+        observation ??= await deps.open(
+          watch.record,
+          signal,
+          watch.reportTracker,
+          () => watch.record.lastNotifiedTurnId,
+        );
         if (watch.recheckPending) {
           watch.recheckPending = false;
           return "recheck";

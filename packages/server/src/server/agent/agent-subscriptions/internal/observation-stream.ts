@@ -186,6 +186,7 @@ export async function openSubscriptionObservation(input: {
   signal: AbortSignal;
   reportTracker?: ObservationReportTracker;
   holdPermissionNotices?: () => boolean;
+  heardTurnId?: () => string | null;
   readInitial?: (signal: AbortSignal) => Promise<SubscriptionObservationEvent | null>;
 }): Promise<SubscriptionObservationSession> {
   const { resolver, record, signal, reportTracker, holdPermissionNotices, readInitial } = input;
@@ -219,6 +220,7 @@ export async function openSubscriptionObservation(input: {
             }),
           lifetime,
           (error) => buffer.fail(error),
+          input.heardTurnId,
         );
         opened();
 

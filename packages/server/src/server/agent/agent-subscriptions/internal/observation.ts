@@ -77,14 +77,18 @@ export function createSubscriptionObservation(input: {
           error: live.lastError ?? null,
         };
       },
-      async observe(agentId, handler, signal, onError) {
+      async observe(agentId, handler, signal, onError, heardTurnId) {
         await input.waitForResume(agentId, signal);
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
           updates = updates
             .then(async () =>
-              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
+              handler(
+                snapshot,
+                event,
+                await agentManager.getLastAssistantMessage(agentId, undefined, heardTurnId?.()),
+              ),
             )
             .catch(onError);
         };
@@ -227,13 +231,14 @@ export function createSubscriptionObservation(input: {
   }
 
   return {
-    open: (record, signal, reportTracker) =>
+    open: (record, signal, reportTracker, heardTurnId) =>
       openSubscriptionObservation({
         resolver,
         record,
         signal,
         reportTracker,
         holdPermissionNotices: input.holdPermissionNotices,
+        heardTurnId,
         readInitial:
           record.targetServerId === null
             ? (lifetime) => readInitialLocal(record.targetAgentId, lifetime)

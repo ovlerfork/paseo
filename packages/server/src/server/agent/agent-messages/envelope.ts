@@ -25,16 +25,19 @@ const agentNotificationSourceSchema = z.object({
   title: z.string().min(1).optional(),
   event: z.enum(["finished", "errored", "permission-required", "closed"]),
 });
+const unreadCommandOutputSourceSchema = z.object({ kind: z.literal("unread-command-output") });
 /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
 export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
+  unreadCommandOutputSourceSchema,
 ]);
 const markedSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
+  unreadCommandOutputSourceSchema,
   z.object({ kind: z.literal("schedule") }),
 ]);
 export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
@@ -218,12 +221,8 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
   return parseMarkedMessages(text) ?? parseLegacyEnvelopes(text);
 }
 
-/**
- * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
- * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
- * carries any non-notification work.
- */
-export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
+/** Null unless the whole prompt is made of marked messages. */
+function parsePromptMessages(prompt: AgentPromptInput): AgentMessage[] | null {
   let text: string;
   if (typeof prompt === "string") {
     text = prompt;
@@ -236,8 +235,17 @@ export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set
     }
     text = parts.join("\n");
   }
-  const messages = parseAgentMessages(text);
-  if (!messages || messages.length === 0) return null;
+  return parseAgentMessages(text);
+}
+
+/**
+ * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
+ * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
+ * carries any non-notification work.
+ */
+export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
+  const messages = parsePromptMessages(prompt);
+  if (!messages) return null;
   const sources = new Set<string>();
   for (const message of messages) {
     if (message.source?.kind !== "agent-notification") return null;
@@ -249,6 +257,12 @@ export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set
 /** True when the prompt carries only finish/status notifications and no other user or agent message. */
 export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
   return getNotificationOnlySourceAgentIds(prompt) !== null;
+}
+
+/** True when the prompt only tells the agent about output it has not read. */
+export function isUnreadCommandOutputPrompt(prompt: AgentPromptInput): boolean {
+  const messages = parsePromptMessages(prompt);
+  return messages?.every(({ source }) => source?.kind === "unread-command-output") ?? false;
 }
 
 export function parseAgentMessage(text: string): AgentMessage | null {
@@ -316,13 +330,14 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
 
 const AGENT_MESSAGE_CALL = "paseo-agent-message:";
 const CHANGE_REQUEST_CALL = "paseo-change-request:";
+const UNREAD_OUTPUT_CALL = "paseo-unread-output:";
 
 /** The delivery ids a timeline item stands for, as the projection below names them. */
 export function projectedMessageIds(item: AgentTimelineItem): string[] {
   if (item.type === "user_message")
     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
   if (item.type !== "tool_call") return [];
-  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
+  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL, UNREAD_OUTPUT_CALL]
     .filter((prefix) => item.callId.startsWith(prefix))
     .map((prefix) => item.callId.slice(prefix.length));
 }
@@ -357,6 +372,15 @@ function projectAgentMessage(
         status: "completed",
         error: null,
         detail: { type: "plain_text", label: source.url, text: message.text },
+      };
+    case "unread-command-output":
+      return {
+        type: "tool_call",
+        callId: `${UNREAD_OUTPUT_CALL}${message.id}`,
+        name: "unread_command_output",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", text: message.text, icon: "square_terminal" },
       };
     case "agent-notification":
       return {

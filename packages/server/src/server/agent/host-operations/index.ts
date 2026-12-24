@@ -102,6 +102,11 @@ export interface HostObservation {
     ) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
+    /**
+     * The last turn the observer has heard about. `lastMessage` can start with the replies of
+     * earlier turns whose report was held, but only of those after this one.
+     */
+    heardTurnId?: () => string | null,
   ): Promise<() => Promise<void>>;
 }
 export interface ToolHosts {
