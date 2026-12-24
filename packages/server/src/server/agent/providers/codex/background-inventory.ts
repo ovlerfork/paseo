@@ -21,6 +21,10 @@ interface ReadInventoriesInput {
   foreground: ReadonlyMap<string, ForegroundCommands>;
 }
 
+export function backgroundCommandId(threadId: string, processId: string): string {
+  return JSON.stringify([threadId, processId]);
+}
+
 export class CodexBackgroundInventory {
   private generation = 0;
   private client: Client | null = null;
@@ -36,7 +40,7 @@ export class CodexBackgroundInventory {
   private current: InventoryEvent | null = null;
   private readonly listeners = new Set<() => void>();
 
-  async stopItem(id: string): Promise<void> {
+  async stopItem(id: string, onTerminated: () => void): Promise<void> {
     const client = this.client;
     const origin = this.origins.get(id);
     const generation = this.generation;
@@ -53,6 +57,7 @@ export class CodexBackgroundInventory {
       );
     if (generation !== this.generation) throw new Error("Background terminal connection changed");
     if (!result.terminated) throw new Error("Background terminal was not terminated");
+    onTerminated();
     await this.waitUntilAbsent(id, generation);
   }
 
@@ -218,7 +223,7 @@ async function readInventories({ client, threads, foreground }: ReadInventoriesI
           ((row.itemId && turn.items.has(row.itemId)) || turn.processes.has(row.processId))
         )
           continue;
-        const id = JSON.stringify([threadId, row.processId]);
+        const id = backgroundCommandId(threadId, row.processId);
         origins.set(id, { threadId, processId: row.processId });
         items.push({
           id,
