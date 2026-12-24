@@ -1,0 +1,1861 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:02:47 +0000
+Subject: [PATCH] feat: tell a Codex agent about background output it did not
+ read
+
+A background command that ends while a Codex turn is running leaves its
+output in the Codex process. If the agent does not read it before the
+turn ends, nobody tells the agent that the command is done.
+
+When a turn of the main thread completes, read the tool calls and results
+in the thread's rollout file and send the agent one message that names
+the commands it did not read: session id, exit code and command, without
+the output. The message has its own kind, so the timeline and the queue
+show it as an automatic message and the queue does not offer to edit it.
+
+Each command is looked at once. A turn that only answers this message
+does not lead to another one, a turn that starts during the check defers
+it, and nothing is sent when the file is missing or has another format.
+Agents that wait for this agent hear from it after both turns, and get
+the reply of the first turn together with the reply to the message.
+
+diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
+index 51283f7b1..9828db87b 100644
+--- a/docs/agent-lifecycle.md
++++ b/docs/agent-lifecycle.md
+@@ -95,10 +95,10 @@ Provider checks follow the signals their runtimes expose:
+   completes; a root turn that was already running when the result arrived only counts if it has
+   sent a later model request. A sub-agent's own next completed turn counts for its thread.
+   Interrupted and failed turns do not count, and commands that Paseo or the user stopped are not
+-  protected. There is no time limit. Output that ends during a turn is not protected, even if the
+-  agent never reads it. While a Codex agent is held this way, every agent above it, of any provider,
+-  stays open too. With a model provider that reports no usage, a reply delivered during a turn stays
+-  held after that turn, until a later one completes.
++  protected. There is no time limit. Output that ends during a turn does not hold the session; the
++  agent gets [a message](#unread-command-output) about it. While a Codex agent is held this way,
++  every agent above it, of any provider, stays open too. With a model provider that reports no
++  usage, a reply delivered during a turn stays held after that turn, until a later one completes.
+ - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
+   inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
+   another session's execution veto only when releasing the lease would stop the server; the shared
+@@ -126,6 +126,26 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
+ Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
+ the unfinished turn is lost.
+ 
++### Unread command output
++
++When a turn of the main Codex thread completes, the daemon looks for background commands that ended
++during a turn and whose output the agent never read, and sends the agent one message that names them.
++It does not repeat the output. Codex does not report what the agent read, so
++`providers/codex/unread-commands.ts` works it out from the tool calls and results in the thread's
++rollout file. A command counts as read if, once it had ended, a call named its session id or the
++file it wrote to, or a script called `write_stdin` with an id it held in a variable, or if the end
++of its output shows up in any tool result. Commands that a signal or a stop ended are left out, and
++so is everything that ended in a stopped or failed turn. If the file is missing or has another
++format, nothing is sent and the daemon logs why.
++
++The message goes through the agent's queue as `unread-command-output`. Each command is looked at
++once. If another turn starts during the check, the commands wait for the end of that turn. A turn
++that only answers such a message does not lead to another one; its commands wait for the next turn.
++
++The agent has a pending wake-up while the check runs, and then a queued message, so agents that wait
++for it hear from it after both turns. The reply they get for the second turn
++(`getLastAssistantMessage`) starts with the reply of the turn before it.
++
+ ### Cancellation
+ 
+ Provider interruption is idempotent at the `AgentSession` boundary. It resolves when the prior
+@@ -484,7 +504,8 @@ child's lifecycle, because the track is where a failed child stays visible.
+ 
+ The queue track is the list above the composer of the messages the host holds for the open agent
+ (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
+-them: your queued prompts, agent messages, finish notifications, and change-request updates.
++them: your queued prompts, agent messages, finish notifications, change-request updates, and messages
++about unread command output.
+ 
+ The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
+ agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
+diff --git a/docs/timeline-sync.md b/docs/timeline-sync.md
+index 9d1c6aee1..1e8fb335f 100644
+--- a/docs/timeline-sync.md
++++ b/docs/timeline-sync.md
+@@ -446,9 +446,10 @@ The daemon decides whether a delivery is a message or a tool call, and clients r
+   agent is not an account, so it never rides on `user_message`'s `author`; clients present the tool
+   call as a "Sent by" bubble.
+ - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
+-  `agent_closed`), schedule fires (`heartbeat`), and change-request updates
+-  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
+-  the icon. Clients render the heading from the tool name, so no notification event reaches them.
++  `agent_closed`), schedule fires (`heartbeat`), change-request updates, and messages about unread
++  command output (`unread_command_output`) are plain tool calls. `plain_text` detail carries the
++  sender in `label`, the body in `text`, and the icon. Clients render the heading from the tool name,
++  so no notification event reaches them.
+ 
+ `isTimelineTurnTrigger` (`packages/protocol/src/timeline-turn.ts`) lists the delivered tool names that
+ start a turn. Add a name there when the daemon projects a new delivery. Rows that older daemons stored
+diff --git a/packages/app/src/composer/queue/track.tsx b/packages/app/src/composer/queue/track.tsx
+index 0a2ae80ce..f1e5d62a6 100644
+--- a/packages/app/src/composer/queue/track.tsx
++++ b/packages/app/src/composer/queue/track.tsx
+@@ -10,6 +10,7 @@ import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+ import Paperclip from "lucide-react-native/icons/paperclip";
+ import Pause from "lucide-react-native/icons/pause";
+ import Pencil from "lucide-react-native/icons/pencil";
++import SquareTerminal from "lucide-react-native/icons/square-terminal";
+ import X from "lucide-react-native/icons/x";
+ import type { PaseoAgentQueueItem } from "@getpaseo/client";
+ import { useAgentQueue } from "@/agent-queue";
+@@ -34,6 +35,7 @@ const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
+ const ThemedArrowUp = withUnistyles(ArrowUp);
+ const ThemedBot = withUnistyles(Bot);
+ const ThemedGitPullRequest = withUnistyles(GitPullRequest);
++const ThemedSquareTerminal = withUnistyles(SquareTerminal);
+ const ThemedPaperclip = withUnistyles(Paperclip);
+ const ThemedPause = withUnistyles(Pause);
+ const ThemedPencil = withUnistyles(Pencil);
+@@ -214,9 +216,13 @@ function QueueRow({
+             <LineIcon>
+               {row.icon === "change_request" ? (
+                 <ThemedGitPullRequest size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+-              ) : (
++              ) : null}
++              {row.icon === "command_output" ? (
++                <ThemedSquareTerminal size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
++              ) : null}
++              {row.icon === "agent" ? (
+                 <ThemedBot size={ICON_SIZE.xs} uniProps={mutedIconColorMapping} />
+-              )}
++              ) : null}
+             </LineIcon>
+             <Text style={styles.metaText} numberOfLines={1}>
+               {row.label}
+diff --git a/packages/app/src/composer/queue/view.test.ts b/packages/app/src/composer/queue/view.test.ts
+index 15af56a5f..be1eb8968 100644
+--- a/packages/app/src/composer/queue/view.test.ts
++++ b/packages/app/src/composer/queue/view.test.ts
+@@ -138,6 +138,22 @@ describe("presentQueue", () => {
+     ]);
+   });
+ 
++  it("names a message about unread command output and does not let the user edit it", () => {
++    const [row] = present([
++      item("a", {
++        text: "These commands ended:\n- session 4201",
++        sender: { kind: "unread_command_output" },
++      }),
++    ]).rows;
++
++    expect(row).toMatchObject({
++      icon: "command_output",
++      label: "Unread command output",
++      preview: "These commands ended: - session 4201",
++      canEdit: false,
++    });
++  });
++
+   it("disables a row that is dispatching or already running a command", () => {
+     const rows = present([item("a", { state: "dispatching" }), item("b"), item("c")], {
+       busy: ["b"],
+diff --git a/packages/app/src/composer/queue/view.ts b/packages/app/src/composer/queue/view.ts
+index 82def66fe..e7ecd2800 100644
+--- a/packages/app/src/composer/queue/view.ts
++++ b/packages/app/src/composer/queue/view.ts
+@@ -4,7 +4,7 @@ import type { AgentQueueSnapshot } from "@/agent-queue";
+ 
+ export interface QueueRowView {
+   id: string;
+-  icon: "agent" | "change_request" | null;
++  icon: "agent" | "change_request" | "command_output" | null;
+   /** Who or what queued the message. Null for the user's own messages. */
+   label: string | null;
+   preview: string;
+@@ -79,10 +79,13 @@ function presentSender(
+       preview: sender.url,
+     };
+   }
+-  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
+   // Messages written for agents open with blank lines and markup. Run them together so the
+   // two preview lines carry text.
+   const preview = item.text.replace(/\s+/g, " ").trim();
++  if (sender.kind === "unread_command_output") {
++    return { icon: "command_output", label: t("composer.queue.unreadCommandOutput"), preview };
++  }
++  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
+   if (sender.kind === "agent_message") {
+     return { icon: "agent", label: t("composer.queue.sentBy", { title }), preview };
+   }
+diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
+index 86dae5781..60405f12b 100644
+--- a/packages/app/src/i18n/resources/ar.ts
++++ b/packages/app/src/i18n/resources/ar.ts
+@@ -272,6 +272,7 @@ export const ar: TranslationResources = {
+       agentClosed: "أُغلق {{title}}",
+       changeRequestUpdate: "تحديث PR",
+       changeRequestUpdate_mr: "تحديث MR",
++      unreadCommandOutput: "مخرجات أمر غير مقروءة",
+       switchesTo: "ينتقل إلى {{provider}}",
+       attachmentCount_one: "المرفقات: {{count}}",
+       attachmentCount_zero: "المرفقات: {{count}}",
+diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
+index 7548a0876..fcdab1a78 100644
+--- a/packages/app/src/i18n/resources/en.ts
++++ b/packages/app/src/i18n/resources/en.ts
+@@ -270,6 +270,7 @@ export const en = {
+       agentClosed: "{{title}} closed",
+       changeRequestUpdate: "PR update",
+       changeRequestUpdate_mr: "MR update",
++      unreadCommandOutput: "Unread command output",
+       switchesTo: "Switches to {{provider}}",
+       attachmentCount_one: "{{count}} attachment",
+       attachmentCount_other: "{{count}} attachments",
+diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
+index 5ac2917d5..1f2c750f6 100644
+--- a/packages/app/src/i18n/resources/es.ts
++++ b/packages/app/src/i18n/resources/es.ts
+@@ -273,6 +273,7 @@ export const es: TranslationResources = {
+       agentClosed: "{{title}} se cerró",
+       changeRequestUpdate: "Actualización de PR",
+       changeRequestUpdate_mr: "Actualización de MR",
++      unreadCommandOutput: "Salida de comando sin leer",
+       switchesTo: "Cambia a {{provider}}",
+       attachmentCount_one: "{{count}} adjunto",
+       attachmentCount_other: "{{count}} adjuntos",
+diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
+index 9941998a0..8b8b38426 100644
+--- a/packages/app/src/i18n/resources/fr.ts
++++ b/packages/app/src/i18n/resources/fr.ts
+@@ -274,6 +274,7 @@ export const fr: TranslationResources = {
+       agentClosed: "{{title}} s'est fermé",
+       changeRequestUpdate: "Mise à jour de PR",
+       changeRequestUpdate_mr: "Mise à jour de MR",
++      unreadCommandOutput: "Sortie de commande non lue",
+       switchesTo: "Passe à {{provider}}",
+       attachmentCount_one: "{{count}} pièce jointe",
+       attachmentCount_other: "{{count}} pièces jointes",
+diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
+index 7a41fd4cc..2db55aad4 100644
+--- a/packages/app/src/i18n/resources/ja.ts
++++ b/packages/app/src/i18n/resources/ja.ts
+@@ -273,6 +273,7 @@ export const ja: TranslationResources = {
+       agentClosed: "{{title}} が終了",
+       changeRequestUpdate: "PR の更新",
+       changeRequestUpdate_mr: "MR の更新",
++      unreadCommandOutput: "未読のコマンド出力",
+       switchesTo: "{{provider}} に切り替え",
+       attachmentCount_one: "添付 {{count}} 件",
+       attachmentCount_other: "添付 {{count}} 件",
+diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
+index 9280aa886..ecb96774b 100644
+--- a/packages/app/src/i18n/resources/ko.ts
++++ b/packages/app/src/i18n/resources/ko.ts
+@@ -272,6 +272,7 @@ export const ko: TranslationResources = {
+       agentClosed: "{{title}} 종료됨",
+       changeRequestUpdate: "PR 업데이트",
+       changeRequestUpdate_mr: "MR 업데이트",
++      unreadCommandOutput: "읽지 않은 명령 출력",
+       switchesTo: "{{provider}}(으)로 전환",
+       attachmentCount_one: "첨부 파일 {{count}}개",
+       attachmentCount_other: "첨부 파일 {{count}}개",
+diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
+index 9b6f6a757..db6be9f55 100644
+--- a/packages/app/src/i18n/resources/pt-BR.ts
++++ b/packages/app/src/i18n/resources/pt-BR.ts
+@@ -273,6 +273,7 @@ export const ptBR: TranslationResources = {
+       agentClosed: "{{title}} foi encerrado",
+       changeRequestUpdate: "Atualização de PR",
+       changeRequestUpdate_mr: "Atualização de MR",
++      unreadCommandOutput: "Saída de comando não lida",
+       switchesTo: "Muda para {{provider}}",
+       attachmentCount_one: "{{count}} anexo",
+       attachmentCount_other: "{{count}} anexos",
+diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
+index e271d98a1..a81f06b17 100644
+--- a/packages/app/src/i18n/resources/ru.ts
++++ b/packages/app/src/i18n/resources/ru.ts
+@@ -273,6 +273,7 @@ export const ru: TranslationResources = {
+       agentClosed: "{{title}}: закрыт",
+       changeRequestUpdate: "Обновление PR",
+       changeRequestUpdate_mr: "Обновление MR",
++      unreadCommandOutput: "Непрочитанный вывод команды",
+       switchesTo: "Переключится на {{provider}}",
+       attachmentCount_one: "Вложений: {{count}}",
+       attachmentCount_few: "Вложений: {{count}}",
+diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
+index ece7b7150..76c3799ce 100644
+--- a/packages/app/src/i18n/resources/zh-CN.ts
++++ b/packages/app/src/i18n/resources/zh-CN.ts
+@@ -272,6 +272,7 @@ export const zhCN: TranslationResources = {
+       agentClosed: "{{title}} 已关闭",
+       changeRequestUpdate: "PR 更新",
+       changeRequestUpdate_mr: "MR 更新",
++      unreadCommandOutput: "未读的命令输出",
+       switchesTo: "切换到 {{provider}}",
+       attachmentCount_one: "{{count}} 个附件",
+       attachmentCount_other: "{{count}} 个附件",
+diff --git a/packages/app/src/timeline/session-stream-reducers.ts b/packages/app/src/timeline/session-stream-reducers.ts
+index e2d3ae931..dea7e5222 100644
+--- a/packages/app/src/timeline/session-stream-reducers.ts
++++ b/packages/app/src/timeline/session-stream-reducers.ts
+@@ -2110,7 +2110,11 @@ interface StreamStatePatch {
+   taskSnapshot?: TodoEntry[];
+ }
+ 
+-const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
++const DELIVERED_TOOL_CALL_PREFIXES = [
++  "paseo-agent-message:",
++  "paseo-change-request:",
++  "paseo-unread-output:",
++] as const;
+ 
+ function extractDeliveredQueueMessageIds(events: readonly AgentStreamReducerEvent[]): string[] {
+   const ids: string[] = [];
+diff --git a/packages/app/src/timeline/viewed-timeline-sync.ts b/packages/app/src/timeline/viewed-timeline-sync.ts
+index e6228a2ce..6dac87e2b 100644
+--- a/packages/app/src/timeline/viewed-timeline-sync.ts
++++ b/packages/app/src/timeline/viewed-timeline-sync.ts
+@@ -840,7 +840,8 @@ function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]):
+   if (event.item.type === "tool_call") {
+     return (
+       event.item.callId.startsWith("paseo-agent-message:") ||
+-      event.item.callId.startsWith("paseo-change-request:")
++      event.item.callId.startsWith("paseo-change-request:") ||
++      event.item.callId.startsWith("paseo-unread-output:")
+     );
+   }
+   return false;
+diff --git a/packages/app/src/tool-calls/presentation.test.ts b/packages/app/src/tool-calls/presentation.test.ts
+index c2b45b40a..79bbb26a3 100644
+--- a/packages/app/src/tool-calls/presentation.test.ts
++++ b/packages/app/src/tool-calls/presentation.test.ts
+@@ -141,6 +141,18 @@ it.each([
+   expect(presentation.canOpenDetails).toBe(true);
+ });
+ 
++it("names a message about unread command output", () => {
++  const presentation = buildToolCallPresentation({
++    toolName: "unread_command_output",
++    status: "completed",
++    error: null,
++    detail: { type: "plain_text", text: "- session 4201", icon: "square_terminal" },
++    resolveIcon: fakeResolveIcon,
++  });
++  expect(presentation.displayName).toBe("Unread command output");
++  expect(presentation.canOpenDetails).toBe(true);
++});
++
+ it("shows the target agent title as context for Paseo agent tools", () => {
+   const presentation = buildToolCallPresentation({
+     toolName: "mcp__paseo__kill_agent",
+diff --git a/packages/protocol/src/messages.agent-queue.test.ts b/packages/protocol/src/messages.agent-queue.test.ts
+index 765222f77..14ce0d8eb 100644
+--- a/packages/protocol/src/messages.agent-queue.test.ts
++++ b/packages/protocol/src/messages.agent-queue.test.ts
+@@ -54,6 +54,7 @@ describe("agent message queue protocol", () => {
+       { kind: "agent_message", agentId: "agent-1", serverId: "srv-1", title: "Worker" },
+       { kind: "agent_notification", agentId: "agent-2", event: "finished" },
+       { kind: "change_request_update", url: "https://github.com/org/repo/pull/42" },
++      { kind: "unread_command_output" },
+     ]) {
+       expect(QueuedMessageSenderSchema.parse(sender)).toEqual(sender);
+     }
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 53d6b31e7..77e467553 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -2515,6 +2515,7 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
+     kind: z.literal("change_request_update"),
+     url: z.string(),
+   }),
++  z.object({ kind: z.literal("unread_command_output") }),
+ ]);
+ 
+ export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;
+diff --git a/packages/protocol/src/paseo-tool-presentation/catalog.ts b/packages/protocol/src/paseo-tool-presentation/catalog.ts
+index 14109e3ed..c1b31426f 100644
+--- a/packages/protocol/src/paseo-tool-presentation/catalog.ts
++++ b/packages/protocol/src/paseo-tool-presentation/catalog.ts
+@@ -353,6 +353,10 @@ export const PASEO_TOOL_CATALOG = {
+     label: "Change request update",
+     completedLabel: "Change request update",
+   },
++  unread_command_output: {
++    label: "Unread command output",
++    completedLabel: "Unread command output",
++  },
+ 
+   // Schedules and heartbeats
+   create_schedule: {
+diff --git a/packages/protocol/src/timeline-turn.test.ts b/packages/protocol/src/timeline-turn.test.ts
+index a00053b0e..583b10753 100644
+--- a/packages/protocol/src/timeline-turn.test.ts
++++ b/packages/protocol/src/timeline-turn.test.ts
+@@ -9,6 +9,7 @@ describe("timeline turn triggers", () => {
+     "agent_errored",
+     "agent_needs_permission",
+     "agent_closed",
++    "unread_command_output",
+   ])("a delivered %s prompt starts a turn", (name) => {
+     expect(isTimelineTurnTrigger({ type: "tool_call", name })).toBe(true);
+   });
+diff --git a/packages/protocol/src/timeline-turn.ts b/packages/protocol/src/timeline-turn.ts
+index e2ef30443..d9c38a053 100644
+--- a/packages/protocol/src/timeline-turn.ts
++++ b/packages/protocol/src/timeline-turn.ts
+@@ -20,6 +20,7 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "agent_errored",
+   "agent_needs_permission",
+   "agent_closed",
++  "unread_command_output",
+ ]);
+ 
+ export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
+diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
+index cdf25e201..a20a3defc 100644
+--- a/packages/server/src/server/agent/agent-manager.ts
++++ b/packages/server/src/server/agent/agent-manager.ts
+@@ -170,10 +170,12 @@ import {
+ } from "./rewind/rewind.js";
+ import {
+   getNotificationOnlySourceAgentIds,
++  isUnreadCommandOutputPrompt,
+   parseAgentMessage,
+   projectAgentMessages,
+   type AgentPromptSource,
+ } from "./agent-messages/index.js";
++import type { UnreadOutputHandler } from "./unread-output.js";
+ import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
+ import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
+ import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
+@@ -1611,6 +1613,8 @@ export class AgentManager {
+   private readonly runningProviderSubagents = new Map<string, Set<string>>();
+   private readonly backgroundWork = new AgentBackgroundWorkStore();
+   private awaitedAgents?: AwaitedAgents;
++  private readonly unreadOutputChecks = new Map<string, Promise<void>>();
++  private onUnreadOutput?: UnreadOutputHandler;
+   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
+   private readonly sessionEventTails = new Map<string, Promise<void>>();
+   private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
+@@ -2907,7 +2911,37 @@ export class AgentManager {
+ 
+   /** The live session started work that will start another turn by itself. */
+   hasPendingWakeup(agentId: string): boolean {
+-    return this.agents.get(agentId)?.session.hasPendingWakeup?.() ?? false;
++    return (
++      this.unreadOutputChecks.has(agentId) ||
++      (this.agents.get(agentId)?.session.hasPendingWakeup?.() ?? false)
++    );
++  }
++
++  setUnreadOutputHandler(handler: UnreadOutputHandler): void {
++    this.onUnreadOutput = handler;
++  }
++
++  /** The agent counts as waiting for its next turn until its message is queued. */
++  private checkUnreadOutput(agent: ActiveManagedAgent): void {
++    const { id: agentId, session } = agent;
++    const check = agent.internal ? null : session.checkUnreadOutput?.();
++    if (!check) return;
++    const task = check
++      .then(async (notice) => {
++        if (notice && this.agents.get(agentId)?.session === session)
++          await this.onUnreadOutput?.(agentId, notice);
++        return undefined;
++      })
++      .catch((err) => {
++        this.logger.warn({ err, agentId }, "Could not tell an agent about unread output");
++      })
++      .finally(() => {
++        if (this.unreadOutputChecks.get(agentId) !== task) return;
++        this.unreadOutputChecks.delete(agentId);
++        this.dispatch({ type: "waiting_on", agentId });
++      });
++    this.unreadOutputChecks.set(agentId, task);
++    this.trackBackgroundTask(task);
+   }
+ 
+   private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
+@@ -6315,6 +6349,12 @@ export class AgentManager {
+         return;
+       }
+       const { turnId, effectivePrompt } = startedTurn;
++      if (agent.lastSettledTurnId && isUnreadCommandOutputPrompt(prompt)) {
++        this.runs.rememberFollowUpTurn(agentId, {
++          turnId,
++          previousTurnId: agent.lastSettledTurnId,
++        });
++      }
+ 
+       agent.pendingTurnClaim = null;
+       const turnStartedAt = new Date();
+@@ -7688,7 +7728,18 @@ export class AgentManager {
+     if (!(await this.timeline.describe(scope))) {
+       return null;
+     }
+-    return await this.timeline.lastAssistantMessage(scope, turnId);
++    const agent = this.agents.get(agentId);
++    const followUp = this.runs.getFollowUpTurn(
++      agentId,
++      turnId ?? agent?.activeForegroundTurnId ?? agent?.lastSettledTurnId,
++    );
++    if (!followUp) return await this.timeline.lastAssistantMessage(scope, turnId);
++    // Whoever waits for the agent hears from it once both turns are over.
++    const replies = [
++      await this.timeline.lastAssistantMessage(scope, followUp.previousTurnId),
++      await this.timeline.lastAssistantMessage(scope, followUp.turnId),
++    ].filter((reply) => reply !== null);
++    return replies.length > 0 ? replies.join("\n\n") : null;
+   }
+ 
+   private getLastAssistantMessageFromTimeline(
+@@ -8934,6 +8985,14 @@ export class AgentManager {
+       streamCaller,
+     } = params;
+     let wakeQueuedFollowUp = false;
++    if (
++      event.type === "turn_completed" &&
++      !options?.fromHistory &&
++      terminalDisposition !== "stale"
++    ) {
++      // Before anyone hears that the agent is idle.
++      this.checkUnreadOutput(agent);
++    }
+     if (isTurnTerminalEvent(event)) {
+       wakeQueuedFollowUp = this.finalizeStreamTurn({
+         agent,
+diff --git a/packages/server/src/server/agent/agent-messages/envelope.test.ts b/packages/server/src/server/agent/agent-messages/envelope.test.ts
+index b149d7b86..6fac78641 100644
+--- a/packages/server/src/server/agent/agent-messages/envelope.test.ts
++++ b/packages/server/src/server/agent/agent-messages/envelope.test.ts
+@@ -8,10 +8,12 @@ import {
+   formatAgentMessage,
+   formatSystemNotificationPrompt,
+   isNotificationOnlyPrompt,
++  isUnreadCommandOutputPrompt,
+   parseAgentMessage,
+   parseAgentMessages,
+   prepareAgentMessage,
+   projectAgentMessages,
++  projectedMessageIds,
+   type AgentPromptSource,
+ } from "./envelope.js";
+ 
+@@ -284,6 +286,29 @@ describe("projection", () => {
+       },
+     ]);
+   });
++
++  test("a message about unread command output shows as its own tool call", () => {
++    const source: AgentPromptSource = { kind: "unread-command-output" };
++    const text = "- session 4201, exit code 0: make";
++    const prompt = formatAgentMessage({ id: "unread", source, text });
++    const items = project(prompt);
++    expect(items).toEqual([
++      {
++        type: "tool_call",
++        callId: "paseo-unread-output:unread",
++        name: "unread_command_output",
++        status: "completed",
++        error: null,
++        detail: { type: "plain_text", text, icon: "square_terminal" },
++      },
++    ]);
++    expect(projectedMessageIds(items[0])).toEqual(["unread"]);
++
++    expect(isUnreadCommandOutputPrompt(prompt)).toBe(true);
++    const user = formatAgentMessage({ id: "user", source: null, text: "hello" });
++    expect(isUnreadCommandOutputPrompt(`${prompt}\n\n${user}`)).toBe(false);
++    expect(isUnreadCommandOutputPrompt("hello")).toBe(false);
++  });
+ });
+ 
+ // COMPAT(leadingPaseoSystemEnvelope): transcripts written before trailing markers.
+diff --git a/packages/server/src/server/agent/agent-messages/envelope.ts b/packages/server/src/server/agent/agent-messages/envelope.ts
+index 5e4c24e7e..ba016b498 100644
+--- a/packages/server/src/server/agent/agent-messages/envelope.ts
++++ b/packages/server/src/server/agent/agent-messages/envelope.ts
+@@ -26,16 +26,19 @@ const agentNotificationSourceSchema = z.object({
+   title: z.string().min(1).optional(),
+   event: z.enum(["finished", "errored", "permission-required", "closed"]),
+ });
++const unreadCommandOutputSourceSchema = z.object({ kind: z.literal("unread-command-output") });
+ /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
+ export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
+   changeRequestSourceSchema,
+   agentMessageSourceSchema,
+   agentNotificationSourceSchema,
++  unreadCommandOutputSourceSchema,
+ ]);
+ const markedSourceSchema = z.discriminatedUnion("kind", [
+   changeRequestSourceSchema,
+   agentMessageSourceSchema,
+   agentNotificationSourceSchema,
++  unreadCommandOutputSourceSchema,
+   z.object({ kind: z.literal("schedule") }),
+ ]);
+ export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
+@@ -219,12 +222,8 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
+   return parseMarkedMessages(text) ?? parseLegacyEnvelopes(text);
+ }
+ 
+-/**
+- * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
+- * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
+- * carries any non-notification work.
+- */
+-export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
++/** Null unless the whole prompt is made of marked messages. */
++function parsePromptMessages(prompt: AgentPromptInput): AgentMessage[] | null {
+   let text: string;
+   if (typeof prompt === "string") {
+     text = prompt;
+@@ -237,8 +236,17 @@ export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set
+     }
+     text = parts.join("\n");
+   }
+-  const messages = parseAgentMessages(text);
+-  if (!messages || messages.length === 0) return null;
++  return parseAgentMessages(text);
++}
++
++/**
++ * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
++ * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
++ * carries any non-notification work.
++ */
++export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
++  const messages = parsePromptMessages(prompt);
++  if (!messages) return null;
+   const sources = new Set<string>();
+   for (const message of messages) {
+     if (message.source?.kind !== "agent-notification") return null;
+@@ -252,6 +260,12 @@ export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
+   return getNotificationOnlySourceAgentIds(prompt) !== null;
+ }
+ 
++/** True when the prompt only tells the agent about output it has not read. */
++export function isUnreadCommandOutputPrompt(prompt: AgentPromptInput): boolean {
++  const messages = parsePromptMessages(prompt);
++  return messages?.every(({ source }) => source?.kind === "unread-command-output") ?? false;
++}
++
+ export function parseAgentMessage(text: string): AgentMessage | null {
+   const messages = parseAgentMessages(text);
+   return messages?.length === 1 ? messages[0]! : null;
+@@ -343,13 +357,14 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
+ 
+ const AGENT_MESSAGE_CALL = "paseo-agent-message:";
+ const CHANGE_REQUEST_CALL = "paseo-change-request:";
++const UNREAD_OUTPUT_CALL = "paseo-unread-output:";
+ 
+ /** The delivery ids a timeline item stands for, as the projection below names them. */
+ export function projectedMessageIds(item: AgentTimelineItem): string[] {
+   if (item.type === "user_message")
+     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
+   if (item.type !== "tool_call") return [];
+-  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
++  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL, UNREAD_OUTPUT_CALL]
+     .filter((prefix) => item.callId.startsWith(prefix))
+     .map((prefix) => item.callId.slice(prefix.length));
+ }
+@@ -385,6 +400,15 @@ function projectAgentMessage(
+         error: null,
+         detail: { type: "plain_text", label: source.url, text: message.text },
+       };
++    case "unread-command-output":
++      return {
++        type: "tool_call",
++        callId: `${UNREAD_OUTPUT_CALL}${message.id}`,
++        name: "unread_command_output",
++        status: "completed",
++        error: null,
++        detail: { type: "plain_text", text: message.text, icon: "square_terminal" },
++      };
+     case "agent-notification":
+       return {
+         type: "tool_call",
+diff --git a/packages/server/src/server/agent/agent-messages/index.ts b/packages/server/src/server/agent/agent-messages/index.ts
+index 8c5a97932..c614ad9fe 100644
+--- a/packages/server/src/server/agent/agent-messages/index.ts
++++ b/packages/server/src/server/agent/agent-messages/index.ts
+@@ -2,6 +2,7 @@ export {
+   formatAgentMessage,
+   getNotificationOnlySourceAgentIds,
+   isNotificationOnlyPrompt,
++  isUnreadCommandOutputPrompt,
+   parseAgentMessage,
+   parseAgentMessages,
+   prepareAgentMessage,
+diff --git a/packages/server/src/server/agent/agent-prompt.ts b/packages/server/src/server/agent/agent-prompt.ts
+index d23b8544a..3fff4986b 100644
+--- a/packages/server/src/server/agent/agent-prompt.ts
++++ b/packages/server/src/server/agent/agent-prompt.ts
+@@ -551,7 +551,7 @@ async function resolvePromptSource(
+   manager: Pick<AgentManager, "getAgent">,
+   storage: AgentStorage,
+ ): Promise<AgentPromptSource | undefined> {
+-  if (!source || source.kind === "change-request-update" || source.title) return source;
++  if (!source || !("agentId" in source) || source.title) return source;
+   const title = await resolveLocalSenderTitle(source.agentId, manager, storage);
+   return title ? { ...source, title } : source;
+ }
+diff --git a/packages/server/src/server/agent/agent-run-state.ts b/packages/server/src/server/agent/agent-run-state.ts
+index e24e51cfe..62688d32b 100644
+--- a/packages/server/src/server/agent/agent-run-state.ts
++++ b/packages/server/src/server/agent/agent-run-state.ts
+@@ -61,9 +61,16 @@ export interface ForegroundRunAgentState {
+ const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
+ const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
+ 
++/** A turn that only answers a message about the turn before it. */
++export interface FollowUpTurn {
++  turnId: string;
++  previousTurnId: string;
++}
++
+ export class AgentRunState {
+   private readonly runs = new Map<string, TrackedAgentRun>();
+   private readonly notificationOnlyTurnSources = new Map<string, Map<string, Set<string>>>();
++  private readonly followUpTurns = new Map<string, FollowUpTurn>();
+ 
+   createPendingRun(
+     agentId: string,
+@@ -145,8 +152,19 @@ export class AgentRunState {
+     return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
+   }
+ 
++  /** Keeps the agent's last one. */
++  rememberFollowUpTurn(agentId: string, turn: FollowUpTurn): void {
++    this.followUpTurns.set(agentId, turn);
++  }
++
++  getFollowUpTurn(agentId: string, turnId: string | null | undefined): FollowUpTurn | null {
++    const turn = this.followUpTurns.get(agentId);
++    return turn && turn.turnId === turnId ? turn : null;
++  }
++
+   discardAgentHistory(agentId: string): void {
+     this.notificationOnlyTurnSources.delete(agentId);
++    this.followUpTurns.delete(agentId);
+   }
+ 
+   private rememberNotificationOnlyTurn(
+diff --git a/packages/server/src/server/agent/agent-sdk-types.ts b/packages/server/src/server/agent/agent-sdk-types.ts
+index bced73f31..d32bc72b4 100644
+--- a/packages/server/src/server/agent/agent-sdk-types.ts
++++ b/packages/server/src/server/agent/agent-sdk-types.ts
+@@ -949,6 +949,13 @@ export interface ProviderUsageEnvironment {
+   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
+ }
+ 
++/** A message that tells the agent about output it has not read. */
++export interface UnreadOutputNotice {
++  /** The same for the same output, so that the agent gets one message about it. */
++  messageId: string;
++  text: string;
++}
++
+ export interface AgentSession {
+   /** Persist the session's current handle immediately after an interactive resume. */
+   readonly persistenceUpdatedOnResume?: boolean;
+@@ -1007,6 +1014,11 @@ export interface AgentSession {
+    * background task that reports back when it ends. Recurring triggers do not count.
+    */
+   hasPendingWakeup?(): boolean;
++  /**
++   * Called when a turn completed. Looks for output of the agent's own work that arrived during
++   * a turn and that the agent never read. Null when there is nothing to look at.
++   */
++  checkUnreadOutput?(): Promise<UnreadOutputNotice | null> | null;
+   /** Release live runtime resources without archiving or deleting the durable native session. */
+   close(): Promise<void>;
+   listCommands?(): Promise<AgentSlashCommand[]>;
+diff --git a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
+index f8f78930a..5b25d9739 100644
+--- a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
++++ b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
+@@ -20,7 +20,9 @@ import type {
+   AgentSession,
+   AgentSessionConfig,
+   AgentStreamEvent,
++  UnreadOutputNotice,
+ } from "../agent-sdk-types.js";
++import { createUnreadOutputHandler } from "../unread-output.js";
+ import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
+ import { createAgentCommand } from "../create-agent/create.js";
+ import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
+@@ -76,6 +78,8 @@ class ControllableSession implements AgentSession {
+   readonly turns: TurnRecord[] = [];
+   readonly steers: string[] = [];
+   pendingWakeup = false;
++  /** What the look for unread output at the next turn's end resolves to. */
++  unreadOutput: Promise<UnreadOutputNotice | null> | null = null;
+   canSteer: boolean;
+   readonly provider: string;
+   readonly config: AgentSessionConfig;
+@@ -100,6 +104,12 @@ class ControllableSession implements AgentSession {
+     return this.pendingWakeup;
+   }
+ 
++  checkUnreadOutput(): Promise<UnreadOutputNotice | null> | null {
++    const check = this.unreadOutput;
++    this.unreadOutput = null;
++    return check;
++  }
++
+   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+     this.subscribers.add(callback);
+     return () => this.subscribers.delete(callback);
+@@ -346,6 +356,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+       ...observation,
+     });
+     manager.setAwaitedAgents(subscriptions);
++    manager.setUnreadOutputHandler(
++      createUnreadOutputHandler({ agentStorage: storage, messages: () => delivery }),
++    );
+     await delivery.start(
+       options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
+     );
+@@ -980,6 +993,123 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+     }
+   });
+ 
++  const unreadNotice = { messageId: "unread-1", text: "- session 4201, exit code 0: make check" };
++  const isUnreadNotice = (prompt: string) =>
++    parseAgentMessages(prompt)?.[0]?.source?.kind === "unread-command-output";
++
++  async function openWatchedWorker(onNotice: string | null) {
++    const home = await mkdtemp(join(tmpdir(), "subs-unread-output-"));
++    homes.push(home);
++    const daemon = await openIntegratedDaemon(home, {
++      canSteer: false,
++      onTurnStart: (_agentId, turn) => (isUnreadNotice(turn.prompt) ? onNotice : null),
++    });
++    const parent = await daemon.createAgent("Parent");
++    const worker = await daemon.createAgent("Worker");
++    await daemon.subscribeAndPrompt(parent.id, worker.id, "Do the work", "queue");
++    await until(() => worker.session.turns.length === 1);
++    return { daemon, parent, worker };
++  }
++
++  test("unread output: the waiting parent gets the report and the reply to the message in one notice", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      const found = deferred<UnreadOutputNotice | null>();
++      worker.session.unreadOutput = found.promise;
++      worker.session.completeTurn("The full report.");
++      await until(() => daemon.manager.getAgent(worker.id)?.lifecycle === "idle");
++      await new Promise((resolve) => setTimeout(resolve, 100));
++      expect(daemon.notificationsReceived(parent.session)).toBe(0);
++
++      found.resolve(unreadNotice);
++      await until(() => worker.session.turns.length === 2);
++      worker.session.completeTurn("The check passed.");
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      expect(worker.session.turns).toHaveLength(2);
++      expect(parent.session.turns[0]!.prompt).toContain("The full report.\n\nThe check passed.");
++      expect(await daemon.manager.getLastAssistantMessage(worker.id)).toBe(
++        "The full report.\n\nThe check passed.",
++      );
++
++      const { rows } = await daemon.manager.fetchTimeline(worker.id, { limit: 0 });
++      const text = unreadNotice.text;
++      expect(rows.map(({ item }) => item).filter((item) => "name" in item)).toMatchObject([
++        { name: "agent_message" },
++        { name: "unread_command_output", detail: { type: "plain_text", text } },
++      ]);
++
++      await new Promise((resolve) => setTimeout(resolve, 100));
++      expect(daemon.notificationsReceived(parent.session)).toBe(1);
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test("unread output: the parent gets the report when the reply to the message is stopped", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      worker.session.unreadOutput = Promise.resolve(unreadNotice);
++      worker.session.completeTurn("The full report.");
++      await until(() => worker.session.turns.length === 2);
++      await daemon.manager.cancelAgentRun(worker.id);
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      expect(parent.session.turns[0]!.prompt).toContain("The full report.");
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test("unread output: the parent gets the report when nothing was left unread", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      worker.session.unreadOutput = Promise.resolve(null);
++      worker.session.completeTurn("The full report.");
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      expect(parent.session.turns[0]!.prompt).toContain("The full report.");
++      expect(worker.session.turns).toHaveLength(1);
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test("unread output: the user's queued message stays as written and is sent", async () => {
++    const { daemon, worker } = await openWatchedWorker("Noted.");
++    try {
++      await daemon.sendHumanPrompt(worker.id, "And then the docs");
++      worker.session.unreadOutput = Promise.resolve(unreadNotice);
++      worker.session.completeTurn("The full report.");
++      await until(() => worker.session.turns.length >= 2);
++      if (!isUnreadNotice(worker.session.turns[1]!.prompt))
++        worker.session.completeTurn("Docs done.");
++      await until(() => worker.session.turns.length === 3);
++      const prompts = worker.session.turns.slice(1).map(({ prompt }) => prompt);
++      expect(prompts.filter(isUnreadNotice)).toHaveLength(1);
++      expect(prompts).toContain("And then the docs");
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test.each(["archiveAgent", "closeAgent"] as const)(
++    "unread output: %s during the check sends nothing",
++    async (end) => {
++      const { daemon, worker } = await openWatchedWorker("Noted.");
++      try {
++        const found = deferred<UnreadOutputNotice | null>();
++        worker.session.unreadOutput = found.promise;
++        worker.session.completeTurn("The full report.");
++        await until(() => daemon.manager.hasPendingWakeup(worker.id));
++        await daemon.manager[end](worker.id);
++        found.resolve(unreadNotice);
++        await until(() => !daemon.manager.hasPendingWakeup(worker.id));
++        expect(daemon.delivery.hasPending(worker.id)).toBe(false);
++        expect(worker.session.turns).toHaveLength(1);
++      } finally {
++        await daemon.close();
++      }
++    },
++  );
++
+   test("an agent still waiting for its restart resume has local root work", async () => {
+     const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
+     homes.push(home);
+diff --git a/packages/server/src/server/agent/provider-registry.ts b/packages/server/src/server/agent/provider-registry.ts
+index f2962e853..6dc6f1257 100644
+--- a/packages/server/src/server/agent/provider-registry.ts
++++ b/packages/server/src/server/agent/provider-registry.ts
+@@ -556,6 +556,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
+     close: () => inner.close(),
+     canStopRuntime: inner.canStopRuntime?.bind(inner),
+     hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
++    checkUnreadOutput: inner.checkUnreadOutput?.bind(inner),
+     listCommands: inner.listCommands?.bind(inner),
+     setModel: inner.setModel?.bind(inner),
+     setThinkingOption: inner.setThinkingOption?.bind(inner),
+diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+index df32f9f99..4c3b2ea63 100644
+--- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
++++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+@@ -5,6 +5,8 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
+ import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+ import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
+ import { CodexUnreceivedResults } from "./codex/unreceived-results.js";
++import { CodexUnreadCommands } from "./codex/unread-commands.js";
++import { isUnreadCommandOutputPrompt } from "../agent-messages/index.js";
+ import {
+   type CodexPromptInput,
+   type CodexSkillPromptBlock,
+@@ -47,6 +49,7 @@ import {
+   type AgentStreamEvent,
+   type AgentTimelineItem,
+   type ToolCallTimelineItem,
++  type UnreadOutputNotice,
+   type AgentUsage,
+   type FetchCatalogOptions,
+   type ImportableProviderSession,
+@@ -4033,6 +4036,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+   private client: CodexAppServerClient | null = null;
+   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
+   private readonly unreceivedResults = new CodexUnreceivedResults();
++  private readonly unreadCommands = new CodexUnreadCommands();
+   private threadRollbackAvailable = true;
+   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+   private startupEvents: AgentStreamEvent[] | null = null;
+@@ -4440,6 +4444,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.background.stop();
+     this.runningShellTurnIds.clear();
+     this.unreceivedResults.clear();
++    this.unreadCommands.clear();
+     this.terminalProcessIdsByTurnId.clear();
+     this.currentThreadId = this.savedCurrentThreadId();
+   }
+@@ -4449,6 +4454,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.background.stop();
+     this.runningShellTurnIds.clear();
+     this.unreceivedResults.clear();
++    this.unreadCommands.clear();
+     const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
+     this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
+     if (hasActiveRootTurn) {
+@@ -5283,6 +5289,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       if (pendingStart.cancelRequested) {
+         throw new AgentTurnStartCanceledError();
+       }
++      this.unreadCommands.promptSubmitted(isUnreadCommandOutputPrompt(prompt));
+       const turnStartResponse = await client.request(
+         "turn/start",
+         turnStart.params,
+@@ -5410,6 +5417,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
+       : null;
+     if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
++    this.unreadCommands.promptSteered();
+     try {
+       const response = await admission.client.request(
+         "turn/steer",
+@@ -6283,10 +6291,28 @@ export class CodexAppServerAgentSession implements AgentSession {
+         isRoot: true,
+         completed: false,
+       });
++      this.unreadCommands.turnEnded({ completed: false });
+     }
+     this.finishInterruptedTurn();
+   }
+ 
++  checkUnreadOutput(): Promise<UnreadOutputNotice | null> | null {
++    const { client, currentThreadId: threadId } = this;
++    if (!client || !threadId) return null;
++    return this.unreadCommands.check({
++      readRolloutPath: async () => {
++        const response = await client.request("thread/read", { threadId, includeTurns: false });
++        return nonEmptyString(toObjectRecord(toObjectRecord(response)?.thread)?.path);
++      },
++      isTurnStarting: () => this.pendingForegroundStart !== null,
++      onSkipped: (reason) =>
++        this.logger.warn(
++          { err: reason, threadId },
++          "Could not tell whether the agent read its background commands",
++        ),
++    });
++  }
++
+   stopBackgroundWork(id: string): Promise<void> {
+     return this.background.stopItem(id, () => this.unreceivedResults.commandStopped(id));
+   }
+@@ -6500,6 +6526,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.background.stop();
+     this.runningShellTurnIds.clear();
+     this.unreceivedResults.clear();
++    this.unreadCommands.clear();
+     const client = this.client;
+     this.connectionState = "disconnected";
+     this.currentTurnId = null;
+@@ -6933,6 +6960,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       return;
+     }
+     this.observeUnreceivedResults(parsed);
++    this.observeUnreadCommands(parsed);
+     const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
+     if (route.kind === "pending_sub_agent") {
+       this.bufferPendingSubAgentNotification(route.threadId, parsed);
+@@ -6993,6 +7021,25 @@ export class CodexAppServerAgentSession implements AgentSession {
+     }
+   }
+ 
++  private observeUnreadCommands(parsed: ParsedCodexNotification): void {
++    const threadId = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
++    if (!threadId || threadId !== this.currentThreadId) return;
++    if (parsed.kind === "turn_started") {
++      this.unreadCommands.turnStarted(threadId);
++    } else if (parsed.kind === "turn_completed") {
++      const promptRejected = typeof this.turnPromptOutcome === "object";
++      this.unreadCommands.turnEnded({
++        completed: parsed.status === "completed" && !promptRejected,
++      });
++    } else if (
++      parsed.kind === "item_completed" &&
++      parsed.source === "item" &&
++      normalizeCodexThreadItemType(parsed.item.type) === "commandExecution"
++    ) {
++      this.unreadCommands.commandEnded(parsed.item);
++    }
++  }
++
+   private observeBackgroundWork(parsed: ParsedCodexNotification): void {
+     const backgroundThread = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
+     if (backgroundThread && parsed.kind === "turn_started")
+diff --git a/packages/server/src/server/agent/providers/codex-unread-commands.test.ts b/packages/server/src/server/agent/providers/codex-unread-commands.test.ts
+new file mode 100644
+index 000000000..7779643a5
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex-unread-commands.test.ts
+@@ -0,0 +1,348 @@
++import { unlink, writeFile } from "node:fs/promises";
++import { join } from "node:path";
++import { afterEach, beforeEach, describe, expect, test } from "vitest";
++
++import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
++import { createTestLogger } from "../../../test-utils/test-logger.js";
++import { formatAgentMessage } from "../agent-messages/index.js";
++import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
++import {
++  createFakeCodexAppServer,
++  type FakeCodexAppServer,
++  waitForNextTurnCompletion,
++} from "./codex/test-utils/fake-app-server.js";
++import { type EndedCommand, findUnreadCommands } from "./codex/unread-commands.js";
++
++const T0 = Date.parse("2026-01-01T10:00:00.000Z");
++const STILL_RUNS = "Process running with session ID 4201";
++
++/** One line of a rollout, `seconds` after the first command started. */
++function line(seconds: number, payload: Record<string, unknown>): string {
++  const timestamp = new Date(T0 + seconds * 1000).toISOString();
++  return JSON.stringify({ timestamp, type: "response_item", payload });
++}
++
++let nextCall = 1;
++/** A tool call and its result. */
++function tool(input: {
++  at: number;
++  until?: number;
++  name?: string;
++  args: string;
++  result: string;
++}): string[] {
++  const { at, until = at + 0.1, name = "exec_command", args, result } = input;
++  const callId = `call-${nextCall++}`;
++  return [
++    line(at, { type: "function_call", name, arguments: args, call_id: callId }),
++    line(until, { type: "function_call_output", call_id: callId, output: result }),
++  ];
++}
++
++const start = (id = "4201") =>
++  tool({
++    at: 0,
++    args: '{"cmd":"make check"}',
++    result: `Process running with session ID ${id}`,
++  });
++
++/** Runs from 0 s to 60 s. */
++function command(overrides: Partial<EndedCommand> = {}): EndedCommand {
++  return {
++    processId: "4201",
++    command: "make check",
++    exitCode: 0,
++    output: "one\ntwo\nthree\nfour\n",
++    startedAtMs: T0,
++    endedAtMs: T0 + 60_000,
++    ...overrides,
++  };
++}
++
++describe("findUnreadCommands", () => {
++  const unreadIds = (lines: string[], ...commands: EndedCommand[]) =>
++    findUnreadCommands(lines, commands).map(({ processId }) => processId);
++
++  test("reports a background command that nothing read", () => {
++    const poll = tool({
++      at: 20,
++      name: "write_stdin",
++      args: '{"session_id":4201}',
++      result: STILL_RUNS,
++    });
++    const other = tool({ at: 70, args: '{"cmd":"ls"}', result: "README.md" });
++    expect(unreadIds([...start(), ...poll, ...other], command())).toEqual(["4201"]);
++  });
++
++  test("reports a command that printed nothing", () => {
++    expect(unreadIds(start(), command({ output: "", exitCode: 1 }))).toEqual(["4201"]);
++  });
++
++  test("ignores a command that ended within its own call", () => {
++    const lines = tool({ at: 0, until: 60.1, args: '{"cmd":"make check"}', result: "done" });
++    expect(unreadIds(lines, command())).toEqual([]);
++  });
++
++  test.each([-1, 130, 137, 143])("ignores a command that was stopped (exit %s)", (exitCode) => {
++    expect(unreadIds(start(), command({ exitCode }))).toEqual([]);
++  });
++
++  test("a call with its id after the end reads it", () => {
++    const read = tool({
++      at: 70,
++      name: "write_stdin",
++      args: '{"session_id":4201}',
++      result: "Process exited with code 0",
++    });
++    expect(unreadIds([...start(), ...read], command())).toEqual([]);
++  });
++
++  test("a poll that began before the end and returned at the end reads it", () => {
++    const read = tool({
++      at: 30,
++      until: 60,
++      name: "write_stdin",
++      args: '{"session_id":4201}',
++      result: "Process exited with code 0",
++    });
++    expect(unreadIds([...start(), ...read], command())).toEqual([]);
++  });
++
++  test("a call for another id does not read it", () => {
++    const read = tool({
++      at: 70,
++      name: "write_stdin",
++      args: '{"session_id":14201}',
++      result: "Process exited with code 0",
++    });
++    expect(unreadIds([...start(), ...read], command())).toEqual(["4201"]);
++  });
++
++  test("a script that holds the id in a variable reads it", () => {
++    const script = tool({
++      at: 70,
++      name: "exec",
++      args: "await tools.write_stdin({ session_id: running.id })",
++      result: "ok",
++    });
++    expect(unreadIds([...start(), ...script], command())).toEqual([]);
++  });
++
++  test("a script that is still running reads it once a later wait returns", () => {
++    const script = tool({
++      at: 40,
++      name: "exec",
++      args: "await tools.write_stdin({ session_id: 4201 })",
++      result: "Script running with cell ID 7",
++    });
++    const wait = tool({ at: 65, name: "wait", args: '{"cell_id":"7"}', result: "ok" });
++    expect(unreadIds([...start(), ...script], command())).toEqual(["4201"]);
++    expect(unreadIds([...start(), ...script, ...wait], command())).toEqual([]);
++  });
++
++  test("seeing the end of its output in another result reads it", () => {
++    const seen = tool({
++      at: 70,
++      args: '{"cmd":"cat log"}',
++      result: '{"output":"two\\nthree\\nfour\\n"}',
++    });
++    const partly = tool({ at: 70, args: '{"cmd":"cat log"}', result: "one\ntwo\nthree" });
++    expect(unreadIds([...start(), ...seen], command())).toEqual([]);
++    expect(unreadIds([...start(), ...partly], command())).toEqual(["4201"]);
++  });
++
++  test.each(["make > /tmp/build.log 2>&1", "make &> build.log", "make | tee -a out/build.log"])(
++    "naming the file it wrote to reads it: %s",
++    (text) => {
++      const redirected = command({ command: text, output: "" });
++      const named = tool({ at: 70, args: '{"cmd":"tail build.log"}', result: "ok" });
++      const namedEarlier = tool({ at: 30, args: '{"cmd":"tail build.log"}', result: "ok" });
++      expect(unreadIds([...start(), ...named], redirected)).toEqual([]);
++      expect(unreadIds([...start(), ...namedEarlier], redirected)).toEqual(["4201"]);
++    },
++  );
++
++  test("tells several commands apart", () => {
++    const read = tool({
++      at: 70,
++      name: "write_stdin",
++      args: '{"session_id":4201}',
++      result: "Process exited with code 0",
++    });
++    const second = command({ processId: "4302", output: "" });
++    expect(unreadIds([...start(), ...start("4302"), ...read], command(), second)).toEqual(["4302"]);
++  });
++
++  test("throws on a tool result it cannot read", () => {
++    const changed = line(1, { type: "function_call_output", call_id: "x", output: { body: 1 } });
++    expect(() => unreadIds([...start(), changed], command())).toThrow();
++  });
++});
++
++describe("a Codex session", () => {
++  const ROOT = "thread-1";
++  let home: string;
++  let rolloutPath: string | null;
++  let threadRead: () => unknown;
++  let appServer: FakeCodexAppServer;
++  let session: CodexAppServerAgentSession;
++  let nextTurn: number;
++
++  beforeEach(async () => {
++    home = await createTempDir("codex-unread-");
++    rolloutPath = join(home, "rollout.jsonl");
++    await writeFile(rolloutPath, `${start().join("\n")}\n`);
++    threadRead = () => ({ thread: { id: ROOT, path: rolloutPath } });
++    nextTurn = 1;
++    appServer = createFakeCodexAppServer({ "thread/read": () => threadRead() });
++    session = new CodexAppServerAgentSession(
++      { provider: "codex", cwd: "/workspace/project", model: "gpt-5.4" },
++      null,
++      createTestLogger(),
++      async () => appServer.child,
++    );
++    await startTurn();
++  });
++
++  afterEach(async () => {
++    await session.close();
++    appServer.assertNoErrors();
++    await removeTempDir(home);
++  });
++
++  async function startTurn(prompt = "hello"): Promise<void> {
++    await session.startTurn(prompt);
++    appServer.startsTurn({ threadId: ROOT, turnId: `turn-${nextTurn++}` });
++  }
++
++  async function endTurn(status: "completed" | "failed" | "interrupted" = "completed") {
++    const ended = waitForNextTurnCompletion(session);
++    appServer.completeTurn({ threadId: ROOT, status });
++    await ended;
++  }
++
++  function endCommand({ threadId = ROOT, exitCode = 0 } = {}): void {
++    const params = {
++      threadId,
++      turnId: "turn-1",
++      item: {
++        type: "commandExecution",
++        id: "command",
++        processId: "4201",
++        command: "/bin/bash -lc 'make check'",
++        status: exitCode === 0 ? "completed" : "failed",
++        exitCode,
++        aggregatedOutput: "one\ntwo\nthree\nfour\n",
++        startedAtMs: T0,
++        completedAtMs: T0 + 60_000,
++      },
++    };
++    appServer.child.stdout.write(`${JSON.stringify({ method: "item/completed", params })}\n`);
++  }
++
++  const check = async () => (await session.checkUnreadOutput()) ?? null;
++  const noticePrompt = () =>
++    formatAgentMessage({
++      id: "notice",
++      source: { kind: "unread-command-output" },
++      text: "unread",
++    });
++
++  test("tells about an unread command once, without its output", async () => {
++    endCommand({ exitCode: 2 });
++    await endTurn();
++    const notice = await check();
++    expect(notice?.text).toContain("- session 4201, exit code 2: make check\n");
++    expect(notice?.text).toContain("write_stdin");
++    expect(notice?.text).not.toContain("three");
++    expect(await check()).toBeNull();
++
++    await startTurn();
++    await endTurn();
++    expect(await check()).toBeNull();
++  });
++
++  test("does not look for a command that still runs or is a sub-agent's", async () => {
++    endCommand({ threadId: "child-thread" });
++    await endTurn();
++    expect(session.checkUnreadOutput()).toBeNull();
++  });
++
++  test.each(["interrupted", "failed"] as const)("drops what ended in a %s turn", async (status) => {
++    endCommand();
++    await endTurn(status);
++    expect(await check()).toBeNull();
++    await startTurn();
++    await endTurn();
++    expect(await check()).toBeNull();
++  });
++
++  test("a turn that only answers a notice does not lead to another one", async () => {
++    await endTurn();
++    await startTurn(noticePrompt());
++    endCommand();
++    await endTurn();
++    expect(await check()).toBeNull();
++
++    await startTurn();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
++  });
++
++  test("a turn that starts during the check defers the notice to its own end", async () => {
++    endCommand();
++    await endTurn();
++    const pending = check();
++    await startTurn();
++    expect(await pending).toBeNull();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
++  });
++
++  test("closing during the check sends nothing", async () => {
++    endCommand();
++    await endTurn();
++    const pending = check();
++    await session.close();
++    expect(await pending).toBeNull();
++  });
++
++  test("ignores a last line that Codex is still writing", async () => {
++    const half = tool({ at: 61, args: '{"cmd":"ls"}', result: "README.md" })[1].slice(0, -10);
++    await writeFile(rolloutPath!, `${start().join("\n")}\n${half}`);
++    endCommand();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
++  });
++
++  test.each([
++    ["Codex reports no file", async () => void (rolloutPath = null)],
++    ["the file is missing", async () => void (await unlink(rolloutPath!))],
++    [
++      "the file cannot be read",
++      async () => {
++        // A directory: root can read a file whatever its mode is.
++        await unlink(rolloutPath!);
++        rolloutPath = home;
++      },
++    ],
++    ["the file has no known format", async () => writeFile(rolloutPath!, '\u0000junk _call"\n{}')],
++    [
++      "tool results have another shape",
++      async () => writeFile(rolloutPath!, start().join("\n").replaceAll('"output"', '"body"')),
++    ],
++    [
++      "Codex refuses to name the file",
++      async () => {
++        threadRead = () => {
++          throw new Error("thread not found");
++        };
++      },
++    ],
++  ])("sends nothing when %s", async (_, arrange) => {
++    await arrange();
++    endCommand();
++    await endTurn();
++    expect(await check()).toBeNull();
++  });
++});
+diff --git a/packages/server/src/server/agent/providers/codex/unread-commands.ts b/packages/server/src/server/agent/providers/codex/unread-commands.ts
+new file mode 100644
+index 000000000..81736161f
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex/unread-commands.ts
+@@ -0,0 +1,343 @@
++import { createHash } from "node:crypto";
++import { createReadStream } from "node:fs";
++import { createInterface } from "node:readline";
++import { z } from "zod";
++import type { UnreadOutputNotice } from "../../agent-sdk-types.js";
++import { normalizeCommandExecutionCommand } from "./tool-call-mapper.js";
++
++export interface EndedCommand {
++  /** The id Codex shows the model as the session id. */
++  processId: string;
++  command: string;
++  exitCode: number;
++  output: string;
++  startedAtMs: number;
++  endedAtMs: number;
++}
++
++interface ToolCall {
++  atMs: number;
++  name: string;
++  input: string;
++}
++
++interface ToolResult {
++  call: ToolCall;
++  atMs: number;
++  text: string;
++}
++
++const rolloutLineSchema = z.object({ timestamp: z.string(), payload: z.looseObject({}) });
++const toolCallSchema = z.object({ call_id: z.string(), name: z.string() });
++const toolOutputSchema = z.object({
++  call_id: z.string(),
++  output: z.union([z.string(), z.array(z.looseObject({ text: z.string().optional() }))]),
++});
++
++const TOOL_CALL_INPUTS: ReadonlyMap<unknown, string> = new Map([
++  ["function_call", "arguments"],
++  ["custom_tool_call", "input"],
++]);
++const TOOL_OUTPUTS: ReadonlySet<unknown> = new Set([
++  "function_call_output",
++  "custom_tool_call_output",
++]);
++
++/** Exits of a command that was stopped: by Codex, Ctrl-C, SIGKILL and SIGTERM. */
++const STOPPED_EXIT_CODES: ReadonlySet<number> = new Set([-1, 130, 137, 143]);
++
++// Codex records a tool result and the command's end from different places, so their times can
++// be slightly out of order.
++const START_SLACK_MS = 1_000;
++const SHOWN_SLACK_MS = 200;
++const END_SLACK_MS = 500;
++
++/**
++ * Picks the background commands whose end the model has not seen, from the tool calls and
++ * results Codex recorded in the thread's rollout file. A command counts as read when in doubt.
++ * Throws when a tool call or result does not have the shape this reads.
++ */
++export function findUnreadCommands(
++  rolloutLines: Iterable<string>,
++  ended: readonly EndedCommand[],
++): EndedCommand[] {
++  const candidates = ended.filter((command) => !STOPPED_EXIT_CODES.has(command.exitCode));
++  if (candidates.length === 0) return [];
++  const { calls, results } = readToolUse(rolloutLines);
++  return candidates.filter(
++    (command) => wasShownWhileRunning(command, results) && !wasRead(command, calls, results),
++  );
++}
++
++function readToolUse(lines: Iterable<string>): { calls: ToolCall[]; results: ToolResult[] } {
++  const calls = new Map<string, ToolCall>();
++  // A script that is still running hands its result to later `wait` calls for its cell.
++  const cells = new Map<string, ToolCall>();
++  const results: ToolResult[] = [];
++  for (const line of lines) {
++    if (!isToolUseLine(line)) continue;
++    const { timestamp, payload } = rolloutLineSchema.parse(JSON.parse(line));
++    const inputField = TOOL_CALL_INPUTS.get(payload.type);
++    if (inputField === undefined && !TOOL_OUTPUTS.has(payload.type)) continue;
++    const atMs = Date.parse(timestamp);
++    if (Number.isNaN(atMs)) throw new Error("Codex rollout line has no valid time");
++    if (inputField !== undefined) {
++      const { call_id: callId, name } = toolCallSchema.parse(payload);
++      calls.set(callId, { atMs, name, input: z.string().parse(payload[inputField]) });
++      continue;
++    }
++    const { call_id: callId, output } = toolOutputSchema.parse(payload);
++    const call = calls.get(callId);
++    if (!call) continue;
++    const text = unescapeText(
++      typeof output === "string" ? output : output.map((part) => part.text ?? "").join("\n"),
++    );
++    results.push({ call, atMs, text });
++    if (call.name === "exec") {
++      const cell = /cell ID ([\w-]+)/.exec(text.slice(0, 300))?.[1];
++      if (cell) cells.set(cell, call);
++    } else if (call.name === "wait") {
++      const cell = /cell_id\W+([\w-]+)/.exec(call.input)?.[1];
++      const script = cell && cells.get(cell);
++      if (script) results.push({ call: script, atMs, text });
++    }
++  }
++  return { calls: [...calls.values()], results };
++}
++
++/** Most of a rollout is something else, and parsing it all takes much longer. */
++function isToolUseLine(line: string): boolean {
++  return line.includes('_call"') || line.includes('_call_output"');
++}
++
++/** A script prints a tool result as JSON, which escapes the command output inside it. */
++function unescapeText(text: string): string {
++  return text.replace(/\\([nt"])/g, (_, character: string) => (character === '"' ? '"' : " "));
++}
++
++/** Otherwise it ended within its own call, which returned its output. */
++function wasShownWhileRunning(command: EndedCommand, results: readonly ToolResult[]): boolean {
++  const id = new RegExp(`(?<!\\w)${escapeRegExp(command.processId)}(?!\\w)`);
++  return results.some(
++    ({ atMs, text }) =>
++      atMs >= command.startedAtMs - START_SLACK_MS &&
++      atMs < command.endedAtMs + SHOWN_SLACK_MS &&
++      id.test(text),
++  );
++}
++
++function wasRead(
++  command: EndedCommand,
++  calls: readonly ToolCall[],
++  results: readonly ToolResult[],
++): boolean {
++  const processId = escapeRegExp(command.processId);
++  const id = new RegExp(`(?<!\\d)${processId}(?!\\d)`);
++  const stillRuns = new RegExp(`(?:session_id\\W{1,8}|session ID )${processId}\\b`);
++  const afterEndMs = command.endedAtMs - END_SLACK_MS;
++  const readById = results.some(({ call, atMs, text }) => {
++    if (atMs < afterEndMs) return false;
++    if (id.test(call.input)) return !stillRuns.test(text);
++    // The script holds the id in a variable, so this may be the command it read.
++    return call.input.includes("write_stdin") && !/session_id\W{1,4}\d/.test(call.input);
++  });
++  if (readById) return true;
++
++  const lastLines = command.output.split("\n").map(collapseSpace).filter(Boolean).slice(-3);
++  const ending = lastLines.join(" ");
++  if (
++    ending &&
++    results.some(
++      ({ atMs, text }) =>
++        atMs >= command.startedAtMs - START_SLACK_MS && collapseSpace(text).includes(ending),
++    )
++  ) {
++    return true;
++  }
++
++  const files = redirectTargets(command.command);
++  return calls.some(
++    ({ atMs, input }) => atMs >= afterEndMs && files.some((file) => input.includes(file)),
++  );
++}
++
++/** Names of the files a command writes its output to. Short names match too much else. */
++function redirectTargets(command: string): string[] {
++  const targets = [
++    ...command.matchAll(/(?<![0-9&])&?>>?\s*"?([^\s";&|)']+)/g),
++    ...command.matchAll(/\btee (?:-a )?"?([^\s";&|]+)/g),
++  ];
++  return targets
++    .map((match) => match[1].split("/").pop() ?? "")
++    .filter((fileName) => fileName.length > 4);
++}
++
++function collapseSpace(text: string): string {
++  return text.replace(/\s+/g, " ").trim();
++}
++
++function escapeRegExp(text: string): string {
++  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++}
++
++async function readToolUseLines(rolloutPath: string): Promise<string[]> {
++  const kept: string[] = [];
++  let last = "";
++  const lines = createInterface({ input: createReadStream(rolloutPath), crlfDelay: Infinity });
++  for await (const line of lines) {
++    last = line;
++    if (isToolUseLine(line)) kept.push(line);
++  }
++  // Codex can be in the middle of writing the last line.
++  if (kept.length > 0 && kept[kept.length - 1] === last && !isCompleteJson(last)) kept.pop();
++  return kept;
++}
++
++function isCompleteJson(line: string): boolean {
++  try {
++    JSON.parse(line);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++const itemSchema = z.object({
++  processId: z.string(),
++  command: z.string(),
++  exitCode: z.number(),
++  aggregatedOutput: z.string().nullish(),
++  startedAtMs: z.number(),
++  completedAtMs: z.number(),
++});
++
++/**
++ * Keeps the root thread's commands that end while a turn runs, and at the end of a completed
++ * turn finds those whose output the agent never read. Each command is looked at once.
++ */
++export class CodexUnreadCommands {
++  private threadId: string | null = null;
++  private turnActive = false;
++  private turnCount = 0;
++  private promptIsNotice = false;
++  private turnIsNotice = false;
++  private endedInTurn: EndedCommand[] = [];
++  /** Ended in a completed turn and not looked at yet. */
++  private waiting: EndedCommand[] = [];
++  private checkDue = false;
++
++  clear(): void {
++    this.threadId = null;
++    this.turnActive = false;
++    this.turnCount += 1;
++    this.promptIsNotice = false;
++    this.turnIsNotice = false;
++    this.endedInTurn = [];
++    this.waiting = [];
++    this.checkDue = false;
++  }
++
++  /** `isNotice` is true when the prompt holds nothing but a notice from here. */
++  promptSubmitted(isNotice: boolean): void {
++    this.promptIsNotice = isNotice;
++  }
++
++  promptSteered(): void {
++    this.promptIsNotice = false;
++    this.turnIsNotice = false;
++  }
++
++  turnStarted(threadId: string): void {
++    if (this.threadId !== threadId) this.waiting = [];
++    this.threadId = threadId;
++    this.turnActive = true;
++    this.turnCount += 1;
++    this.turnIsNotice = this.promptIsNotice;
++    this.promptIsNotice = false;
++    this.endedInTurn = [];
++    this.checkDue = false;
++  }
++
++  commandEnded(item: unknown): void {
++    if (!this.turnActive) return;
++    const { success, data } = itemSchema.safeParse(item);
++    if (!success) return;
++    this.endedInTurn.push({
++      processId: data.processId,
++      command: data.command,
++      exitCode: data.exitCode,
++      output: data.aggregatedOutput ?? "",
++      startedAtMs: data.startedAtMs,
++      endedAtMs: data.completedAtMs,
++    });
++  }
++
++  /**
++   * What ended in a turn that was stopped or failed is dropped. A turn that only answers a
++   * notice does not lead to another one; its commands wait for the next turn's end.
++   */
++  turnEnded({ completed }: { completed: boolean }): void {
++    if (completed && this.turnActive) {
++      this.waiting.push(...this.endedInTurn);
++      this.checkDue = !this.turnIsNotice && this.waiting.length > 0;
++    }
++    this.turnActive = false;
++    this.endedInTurn = [];
++  }
++
++  /**
++   * Null when there is nothing to look at. If another turn starts during the check, its result
++   * is dropped and the commands wait for that turn's end.
++   */
++  check(input: {
++    readRolloutPath: () => Promise<string | null | undefined>;
++    isTurnStarting: () => boolean;
++    onSkipped: (reason: unknown) => void;
++  }): Promise<UnreadOutputNotice | null> | null {
++    if (!this.checkDue) return null;
++    this.checkDue = false;
++    return this.findUnread(input);
++  }
++
++  private async findUnread({
++    readRolloutPath,
++    isTurnStarting,
++    onSkipped,
++  }: Parameters<CodexUnreadCommands["check"]>[0]): Promise<UnreadOutputNotice | null> {
++    const { threadId, turnCount } = this;
++    let unread: EndedCommand[] = [];
++    try {
++      const rolloutPath = await readRolloutPath();
++      if (!rolloutPath) throw new Error("Codex did not report where it records the thread");
++      unread = findUnreadCommands(await readToolUseLines(rolloutPath), this.waiting);
++    } catch (error) {
++      if (this.turnCount === turnCount) onSkipped(error);
++    }
++    if (this.turnCount !== turnCount || isTurnStarting()) return null;
++    this.waiting = [];
++    return unread.length > 0 ? formatNotice(threadId, unread) : null;
++  }
++}
++
++const MAX_COMMAND_LENGTH = 120;
++
++function formatNotice(
++  threadId: string | null,
++  unread: readonly EndedCommand[],
++): UnreadOutputNotice {
++  const commands = unread.map(({ processId, command, exitCode }) => {
++    const text = collapseSpace(normalizeCommandExecutionCommand(command) ?? command);
++    const shown =
++      text.length > MAX_COMMAND_LENGTH ? `${text.slice(0, MAX_COMMAND_LENGTH - 1)}…` : text;
++    return `- session ${processId}, exit code ${exitCode}: ${shown}`;
++  });
++  const key = JSON.stringify([threadId, unread.map((c) => [c.processId, c.endedAtMs])]);
++  return {
++    messageId: `unread-output-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`,
++    text: [
++      "These background commands ended during your last turn and you have not read their output:",
++      ...commands,
++      "If you still need the output, read it with `write_stdin`: pass the session id and no input.",
++    ].join("\n"),
++  };
++}
+diff --git a/packages/server/src/server/agent/unread-output.ts b/packages/server/src/server/agent/unread-output.ts
+new file mode 100644
+index 000000000..f628f695d
+--- /dev/null
++++ b/packages/server/src/server/agent/unread-output.ts
+@@ -0,0 +1,24 @@
++import { fingerprintRequest } from "../message-receipts/index.js";
++import type { AgentMessageDelivery } from "./agent-messages/index.js";
++import type { UnreadOutputNotice } from "./agent-sdk-types.js";
++import type { AgentStorage } from "./agent-storage.js";
++
++export type UnreadOutputHandler = (agentId: string, notice: UnreadOutputNotice) => Promise<void>;
++
++/** Queues the notice for the agent; it is sent when no turn runs. */
++export function createUnreadOutputHandler(deps: {
++  agentStorage: Pick<AgentStorage, "get">;
++  messages: () => Pick<AgentMessageDelivery, "enqueue">;
++}): UnreadOutputHandler {
++  return async (agentId, { messageId, text }) => {
++    if ((await deps.agentStorage.get(agentId))?.archivedAt) return;
++    await deps.messages().enqueue({
++      recipientId: agentId,
++      messageId,
++      fingerprint: fingerprintRequest({ kind: "unread-command-output", text }),
++      source: { kind: "unread-command-output" },
++      text,
++      unarchive: false,
++    });
++  };
++}
+diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
+index 537a39a6d..42a1e45db 100644
+--- a/packages/server/src/server/bootstrap.ts
++++ b/packages/server/src/server/bootstrap.ts
+@@ -136,6 +136,7 @@ import {
+ } from "./agent/timeline/index.js";
+ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+ import { creationStoreSchema } from "./creation/index.js";
++import { createUnreadOutputHandler } from "./agent/unread-output.js";
+ import { messageReceiptsSchema } from "./message-receipts/index.js";
+ import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
+ import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
+@@ -1819,6 +1820,16 @@ async function assemblePaseoDaemon({
+     },
+   });
+ 
++  agentManager.setUnreadOutputHandler(
++    createUnreadOutputHandler({
++      agentStorage,
++      messages: () => {
++        if (!wsServer) throw new Error("Daemon is not accepting agent messages");
++        return wsServer.agentMessages;
++      },
++    }),
++  );
++
+   agentManager.setArchivedQueueBoundary({
+     pendingIds: (agentId) => wsServer?.agentMessages.pendingMessageIds(agentId) ?? [],
+     pendingSources: (agentId) => wsServer?.agentMessages.pendingMessageSources(agentId) ?? [],
+diff --git a/packages/server/src/server/session/agent-queue-source.ts b/packages/server/src/server/session/agent-queue-source.ts
+index 489348a41..cbf3530f2 100644
+--- a/packages/server/src/server/session/agent-queue-source.ts
++++ b/packages/server/src/server/session/agent-queue-source.ts
+@@ -35,6 +35,8 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
+         kind: "change_request_update",
+         url: source.url,
+       };
++    case "unread-command-output":
++      return { kind: "unread_command_output" };
+   }
+ }
+ 
