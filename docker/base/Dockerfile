@@ -55,6 +55,55 @@ ENV HOME=/home/paseo \
     PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}
 ENV PATH="${PNPM_HOME}/bin:${PNPM_HOME}:${PATH}"
 
+# The Ubuntu sandbox image also carries a C and C++ toolchain.
+RUN set -eux; \
+    . /etc/os-release; \
+    if [ "${ID}" = ubuntu ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends \
+        binutils \
+        clang \
+        cmake \
+        g++ \
+        gcc \
+        libc6-dev \
+        libncurses6 \
+        libsqlite3-dev \
+        libssl-dev \
+        lld \
+        make \
+        pkg-config \
+        zlib1g-dev; \
+      check_dir="$(mktemp -d)"; \
+      printf '%s\n' \
+        '#include <sqlite3.h>' \
+        '#include <stdio.h>' \
+        '#include <zlib.h>' \
+        'int main(void) { printf("C program runs: sqlite %s, zlib %s\n", sqlite3_libversion(), zlibVersion()); return 0; }' \
+        > "${check_dir}/check.c"; \
+      printf '%s\n' \
+        '#include <iostream>' \
+        'int main() { std::cout << "C++ program runs\n"; }' \
+        > "${check_dir}/check.cpp"; \
+      gcc "${check_dir}/check.c" -o "${check_dir}/check-c" -lsqlite3 -lz; \
+      g++ "${check_dir}/check.cpp" -o "${check_dir}/check-cpp"; \
+      "${check_dir}/check-c"; \
+      "${check_dir}/check-cpp"; \
+      printf '%s\n' \
+        'cmake_minimum_required(VERSION 3.16)' \
+        'project(check C)' \
+        'find_package(PkgConfig REQUIRED)' \
+        'pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET openssl sqlite3 zlib)' \
+        'add_executable(check-cmake check.c)' \
+        'target_link_libraries(check-cmake PkgConfig::DEPS)' \
+        'target_link_options(check-cmake PRIVATE -fuse-ld=lld)' \
+        > "${check_dir}/CMakeLists.txt"; \
+      CC=clang cmake -S "${check_dir}" -B "${check_dir}/build"; \
+      cmake --build "${check_dir}/build"; \
+      "${check_dir}/build/check-cmake"; \
+      rm -rf "${check_dir}" /var/lib/apt/lists/*; \
+    fi
+
 RUN set -eux; \
     case "${PASEO_RUNTIME_USER}" in paseo|root) ;; *) echo "Unsupported PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}" >&2; exit 1 ;; esac; \
     apt-get update; \
