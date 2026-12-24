@@ -136,6 +136,7 @@ import {
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { creationStoreSchema } from "./creation/index.js";
+import { createUnreadOutputHandler } from "./agent/unread-output.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
@@ -1819,6 +1820,16 @@ async function assemblePaseoDaemon({
       return wsServer.messageReceipts;
     },
   });
+
+  agentManager.setUnreadOutputHandler(
+    createUnreadOutputHandler({
+      agentStorage,
+      messages: () => {
+        if (!wsServer) throw new Error("Daemon is not accepting agent messages");
+        return wsServer.agentMessages;
+      },
+    }),
+  );
 
   agentManager.setArchivedQueueBoundary({
     pendingIds: (agentId) => wsServer?.agentMessages.pendingMessageIds(agentId) ?? [],

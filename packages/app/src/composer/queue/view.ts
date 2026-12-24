@@ -4,7 +4,7 @@ import type { AgentQueueSnapshot } from "@/agent-queue";
 
 export interface QueueRowView {
   id: string;
-  icon: "agent" | "change_request" | null;
+  icon: "agent" | "change_request" | "command_output" | null;
   /** Who or what queued the message. Null for the user's own messages. */
   label: string | null;
   preview: string;
@@ -79,10 +79,13 @@ function presentSender(
       preview: sender.url,
     };
   }
-  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
   // Messages written for agents open with blank lines and markup. Run them together so the
   // two preview lines carry text.
   const preview = item.text.replace(/\s+/g, " ").trim();
+  if (sender.kind === "unread_command_output") {
+    return { icon: "command_output", label: t("composer.queue.unreadCommandOutput"), preview };
+  }
+  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
   if (sender.kind === "agent_message") {
     return { icon: "agent", label: t("composer.queue.sentBy", { title }), preview };
   }
