@@ -3,7 +3,8 @@ import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
-import { CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { CodexUnreceivedResults } from "./codex/unreceived-results.js";
 import {
   type CodexPromptInput,
   type CodexSkillPromptBlock,
@@ -2705,6 +2706,7 @@ const TurnDiffUpdatedNotificationSchema = z
 const ThreadTokenUsageUpdatedNotificationSchema = z
   .object({
     threadId: z.string().optional(),
+    turnId: z.string().optional(),
     tokenUsage: z.unknown(),
   })
   .passthrough();
@@ -2995,7 +2997,12 @@ type ParsedCodexNotification =
       threadId: string | null;
     }
   | { kind: "diff_updated"; diff: string; threadId: string | null }
-  | { kind: "token_usage_updated"; tokenUsage: unknown; threadId: string | null }
+  | {
+      kind: "token_usage_updated";
+      tokenUsage: unknown;
+      threadId: string | null;
+      turnId: string | null;
+    }
   | { kind: "rate_limits_updated"; rateLimits: unknown; threadId: null }
   | { kind: "agent_message_delta"; itemId: string; delta: string; threadId: string | null }
   | { kind: "reasoning_delta"; itemId: string; delta: string; threadId: string | null }
@@ -3282,6 +3289,7 @@ const CodexNotificationSchema = z.union([
         kind: "token_usage_updated",
         tokenUsage: params.tokenUsage,
         threadId: params.threadId ?? null,
+        turnId: params.turnId ?? null,
       }),
     ),
   z.object({ method: z.literal("thread/tokenUsage/updated"), params: z.unknown() }).transform(
@@ -4022,6 +4030,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   } | null = null;
   private client: CodexAppServerClient | null = null;
   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
+  private readonly unreceivedResults = new CodexUnreceivedResults();
   private threadRollbackAvailable = true;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private startupEvents: AgentStreamEvent[] | null = null;
@@ -4429,6 +4438,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreceivedResults.clear();
     this.terminalProcessIdsByTurnId.clear();
     this.currentThreadId = this.savedCurrentThreadId();
   }
@@ -4437,6 +4447,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreceivedResults.clear();
     const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
     this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
     if (hasActiveRootTurn) {
@@ -6262,11 +6273,18 @@ export class CodexAppServerAgentSession implements AgentSession {
   private settleInterruptedTurn(): void {
     this.clearPendingPermissions();
     this.completePendingRootCompactions();
+    if (this.currentThreadId) {
+      this.unreceivedResults.turnEnded({
+        threadId: this.currentThreadId,
+        isRoot: true,
+        completed: false,
+      });
+    }
     this.finishInterruptedTurn();
   }
 
   stopBackgroundWork(id: string): Promise<void> {
-    return this.background.stopItem(id);
+    return this.background.stopItem(id, () => this.unreceivedResults.commandStopped(id));
   }
 
   async canStopRuntime(): Promise<boolean> {
@@ -6299,7 +6317,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         .parse(await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000));
       if (response.data.length > 0 || response.nextCursor !== null) return false;
     }
-    return !this.client.hasPendingRequests();
+    // Checked last: a command can end while the requests above are waiting.
+    return !this.client.hasPendingRequests() && !this.unreceivedResults.hasAny();
   }
 
   // Remember which turn started a command, so an interrupt ends that turn's commands and
@@ -6392,8 +6411,12 @@ export class CodexAppServerAgentSession implements AgentSession {
             { threadId, processId },
             INTERRUPTED_TURN_TERMINATE_TIMEOUT_MS,
           );
+          const terminated = toObjectRecord(response)?.terminated ?? null;
+          if (terminated === true) {
+            this.unreceivedResults.commandStopped(backgroundCommandId(threadId, processId));
+          }
           this.logger.info(
-            { ...logContext, processId, terminated: toObjectRecord(response)?.terminated ?? null },
+            { ...logContext, processId, terminated },
             "provider.codex.interrupt.terminal_terminated",
           );
         } catch (error) {
@@ -6472,6 +6495,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async disposeClient(): Promise<void> {
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreceivedResults.clear();
     const client = this.client;
     this.connectionState = "disconnected";
     this.currentTurnId = null;
@@ -6904,6 +6928,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.handleHookCompletedNotification(parsed);
       return;
     }
+    this.observeUnreceivedResults(parsed);
     const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
     if (route.kind === "pending_sub_agent") {
       this.bufferPendingSubAgentNotification(route.threadId, parsed);
@@ -6928,6 +6953,40 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.observeBackgroundWork(parsed);
     await this.dispatchParsedNotification(parsed);
+  }
+
+  // Sees every thread's notifications in the order Codex sent them, before those of a
+  // sub-agent that is not known yet are held back.
+  private observeUnreceivedResults(parsed: ParsedCodexNotification): void {
+    const threadId = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
+    if (!threadId) return;
+    const isRoot = threadId === this.currentThreadId;
+    if (parsed.kind === "turn_started") {
+      this.unreceivedResults.turnStarted(threadId, parsed.turnId);
+    } else if (parsed.kind === "token_usage_updated") {
+      this.unreceivedResults.usageReported(threadId, parsed.turnId);
+    } else if (parsed.kind === "turn_completed") {
+      // Codex completes a root turn whose prompt a hook rejected; Paseo reports it as failed.
+      const promptRejected = isRoot && typeof this.turnPromptOutcome === "object";
+      const completed = parsed.status === "completed" && !promptRejected;
+      this.unreceivedResults.turnEnded({ threadId, isRoot, completed });
+    } else if (parsed.kind === "item_started" && parsed.source === "item") {
+      if (this.isContextCompactionItem(parsed.item)) {
+        this.unreceivedResults.compactionStarted(threadId);
+      }
+    } else if (parsed.kind === "item_completed" && parsed.source === "item") {
+      const itemType = normalizeCodexThreadItemType(parsed.item.type);
+      if (itemType === "commandExecution" && typeof parsed.item.processId === "string") {
+        this.unreceivedResults.commandEnded(
+          threadId,
+          backgroundCommandId(threadId, parsed.item.processId),
+        );
+      } else if (itemType === "subAgentActivity" && parsed.item.kind === "completed") {
+        this.unreceivedResults.replyArrived(threadId);
+      } else if (this.isContextCompactionItem(parsed.item)) {
+        this.unreceivedResults.compactionCompleted(threadId);
+      }
+    }
   }
 
   private observeBackgroundWork(parsed: ParsedCodexNotification): void {
