@@ -1,72 +1,96 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 09:02:47 +0000
+Date: Thu, 24 Dec 2026 10:41:24 +0000
 Subject: [PATCH] feat: tell a Codex agent about background output it did not
  read
 
-A background command that ends while a Codex turn is running leaves its
-output in the Codex process. If the agent does not read it before the
-turn ends, nobody tells the agent that the command is done.
+A background command of a Codex agent can end, or a sub-agent can reply,
+without the agent getting the result: Codex keeps it in its process and
+adds it at best to the next request to the model. Nobody tells the agent
+that the work is done.
 
-When a turn of the main thread completes, read the tool calls and results
-in the thread's rollout file and send the agent one message that names
-the commands it did not read: session id, exit code and command, without
-the output. The message has its own kind, so the timeline and the queue
-show it as an automatic message and the queue does not offer to edit it.
+Send the agent one message about such results. For a command it names
+the session id, exit code and command, without the output. For a
+sub-agent it contains the reply. A result that arrives after a completed
+turn is announced at once. One that arrives during a turn is looked up
+in the thread's rollout file when the turn completes, from where the
+file ended when the work was started. The message has its own kind, so
+the timeline and the queue show it as an automatic message and the queue
+does not offer to edit it.
 
-Each command is looked at once. A turn that only answers this message
-does not lead to another one, a turn that starts during the check defers
-it, and nothing is sent when the file is missing or has another format.
-Agents that wait for this agent hear from it after both turns, and get
-the reply of the first turn together with the reply to the message.
+If another turn starts before the message is sent, the message is taken
+back and its results are looked up again after that turn. Commands
+stopped through Paseo are left out. Work started in a turn that only
+answers this message does not lead to another one by itself, and nothing
+is looked up when the file is missing or has another format.
+
+Agents that wait for this agent hear from it after the message's turn
+and get the replies of all turns they have not heard about.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index 51283f7b1..9828db87b 100644
+index b5cff188d..6a960503d 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
-@@ -95,10 +95,10 @@ Provider checks follow the signals their runtimes expose:
-   completes; a root turn that was already running when the result arrived only counts if it has
-   sent a later model request. A sub-agent's own next completed turn counts for its thread.
-   Interrupted and failed turns do not count, and commands that Paseo or the user stopped are not
--  protected. There is no time limit. Output that ends during a turn is not protected, even if the
--  agent never reads it. While a Codex agent is held this way, every agent above it, of any provider,
--  stays open too. With a model provider that reports no usage, a reply delivered during a turn stays
--  held after that turn, until a later one completes.
-+  protected. There is no time limit. Output that ends during a turn does not hold the session; the
-+  agent gets [a message](#unread-command-output) about it. While a Codex agent is held this way,
-+  every agent above it, of any provider, stays open too. With a model provider that reports no
-+  usage, a reply delivered during a turn stays held after that turn, until a later one completes.
+@@ -86,6 +86,8 @@ Provider checks follow the signals their runtimes expose:
+   demonstrate support by emitting one. Unknown versions stay resident until then.
+ - Codex queries background terminals for loaded threads, including native children, and protects
+   pending provider requests. App servers without the terminal-list RPC stay resident.
++  Output and replies the agent has not received do not keep a session open; the agent gets
++  [a message](#unread-command-output) about them.
  - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
    inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
    another session's execution veto only when releasing the lease would stop the server; the shared
-@@ -126,6 +126,26 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
+@@ -113,6 +115,49 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
  Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
  the unfinished turn is lost.
  
 +### Unread command output
 +
-+When a turn of the main Codex thread completes, the daemon looks for background commands that ended
-+during a turn and whose output the agent never read, and sends the agent one message that names them.
-+It does not repeat the output. Codex does not report what the agent read, so
-+`providers/codex/unread-commands.ts` works it out from the tool calls and results in the thread's
-+rollout file. A command counts as read if, once it had ended, a call named its session id or the
-+file it wrote to, or a script called `write_stdin` with an id it held in a variable, or if the end
-+of its output shows up in any tool result. Commands that a signal or a stop ended are left out, and
-+so is everything that ended in a stopped or failed turn. If the file is missing or has another
-+format, nothing is sent and the daemon logs why.
++Two results of background work can stay in the Codex process without the agent knowing: the output of
++a command that ended, and a sub-agent's reply that arrived after the parent's last model request. The
++daemon sends the agent one message about them. For a command it gives the session id, exit code and
++command line, without the output. For a sub-agent it contains the reply, up to 10,000 characters.
 +
-+The message goes through the agent's queue as `unread-command-output`. Each command is looked at
-+once. If another turn starts during the check, the commands wait for the end of that turn. A turn
-+that only answers such a message does not lead to another one; its commands wait for the next turn.
++`providers/codex/unread-results.ts` decides what is unread:
 +
-+The agent has a pending wake-up while the check runs, and then a queued message, so agents that wait
-+for it hear from it after both turns. The reply they get for the second turn
-+(`getLastAssistantMessage`) starts with the reply of the turn before it.
++- **After a completed turn**, a result is unread as soon as it arrives.
++- **During a turn**, it is looked up when that turn completes. Codex does not report what the agent
++  received, so this reads the thread's rollout file, from where it ended when the turn that started the
++  work began. A command counts as read if, once it had ended, a call named its session id or the file
++  it wrote to, or a script called `write_stdin` with an id it held in a variable, or if the end of its
++  output shows up in any tool result. A reply counts as received if the model produced anything after
++  Codex recorded it.
++- **After a stopped or failed turn**, a result waits for the end of the next turn and is looked up
++  then. What arrived during the stopped or failed turn is dropped.
++
++Commands stopped through Paseo are left out whatever their exit code, and so are commands that exited
++with -1, 130, 137 or 143. Only work of the main thread counts. Commands and replies in a sub-agent's own
++thread are not announced, and they do not keep the session open.
++
++The message goes through the agent's queue as `unread-command-output`, so results that arrive within
++its two-second quiet window share one turn. If another turn starts before the message is sent, the
++message is withdrawn and its results are looked up at the end of that turn.
++
++The agent has a pending wake-up until the message is queued, and then a queued message, so agents that
++wait for it hear from it once, after the message's turn. The reply they get
++(`getLastAssistantMessage`) starts with the replies of the turns they have not heard about. An agent
++that was already reported as finished when a sub-agent's reply arrives is reported a second time, with
++only the new reply.
++
++Limits:
++
++- Work started in a turn that only answers such a message does not lead to another message by itself,
++  which prevents loops. It is looked at after the next other turn, and lost if the session closes first.
++- Each result is announced once. If the agent does not read a command's output then, the output is lost
++  when the session closes.
++- If the rollout file is missing, has another format, or Codex does not say within 10 seconds where it
++  is, nothing is sent about the results that had to be looked up, and the daemon logs why. Results that
++  arrived after a completed turn are still announced.
 +
  ### Cancellation
  
  Provider interruption is idempotent at the `AgentSession` boundary. It resolves when the prior
-@@ -484,7 +504,8 @@ child's lifecycle, because the track is where a failed child stays visible.
+@@ -471,7 +516,8 @@ child's lifecycle, because the track is where a failed child stays visible.
  
  The queue track is the list above the composer of the messages the host holds for the open agent
  (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
@@ -411,7 +435,7 @@ index e2ef30443..d9c38a053 100644
  
  export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
 diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
-index cdf25e201..a20a3defc 100644
+index cdf25e201..4187453a1 100644
 --- a/packages/server/src/server/agent/agent-manager.ts
 +++ b/packages/server/src/server/agent/agent-manager.ts
 @@ -170,10 +170,12 @@ import {
@@ -432,11 +456,11 @@ index cdf25e201..a20a3defc 100644
    private readonly backgroundWork = new AgentBackgroundWorkStore();
    private awaitedAgents?: AwaitedAgents;
 +  private readonly unreadOutputChecks = new Map<string, Promise<void>>();
-+  private onUnreadOutput?: UnreadOutputHandler;
++  private unreadOutput?: UnreadOutputHandler;
    private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
    private readonly sessionEventTails = new Map<string, Promise<void>>();
    private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
-@@ -2907,7 +2911,37 @@ export class AgentManager {
+@@ -2907,7 +2911,52 @@ export class AgentManager {
  
    /** The live session started work that will start another turn by itself. */
    hasPendingWakeup(agentId: string): boolean {
@@ -448,19 +472,34 @@ index cdf25e201..a20a3defc 100644
 +  }
 +
 +  setUnreadOutputHandler(handler: UnreadOutputHandler): void {
-+    this.onUnreadOutput = handler;
++    this.unreadOutput = handler;
 +  }
 +
-+  /** The agent counts as waiting for its next turn until its message is queued. */
-+  private checkUnreadOutput(agent: ActiveManagedAgent): void {
++  private takeBackUnreadOutputOnTurnStart(agent: ActiveManagedAgent, event: AgentStreamEvent) {
++    if (event.type === "turn_started") this.takeBackUnreadOutput(agent);
++  }
++
++  /** A turn that starts before an agent's message is sent may read what the message is about. */
++  private takeBackUnreadOutput({ id, session }: ActiveManagedAgent): void {
++    session.takeBackUnreadOutput?.(
++      (messageId) => this.unreadOutput?.withdraw(id, messageId) ?? false,
++    );
++  }
++
++  /**
++   * The agent counts as waiting for its next turn until its message is queued. `holdsReport`
++   * is true when nobody has heard yet that the last turn ended.
++   */
++  private checkUnreadOutput(agent: ActiveManagedAgent, holdsReport: boolean): void {
 +    const { id: agentId, session } = agent;
 +    const check = agent.internal ? null : session.checkUnreadOutput?.();
 +    if (!check) return;
 +    const task = check
 +      .then(async (notice) => {
-+        if (notice && this.agents.get(agentId)?.session === session)
-+          await this.onUnreadOutput?.(agentId, notice);
-+        return undefined;
++        if (!notice || this.agents.get(agentId)?.session !== session) return undefined;
++        if (holdsReport && agent.lastSettledTurnId)
++          this.runs.holdReport(agentId, agent.lastSettledTurnId);
++        return this.unreadOutput?.announce(agentId, notice);
 +      })
 +      .catch((err) => {
 +        this.logger.warn({ err, agentId }, "Could not tell an agent about unread output");
@@ -475,20 +514,18 @@ index cdf25e201..a20a3defc 100644
    }
  
    private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
-@@ -6315,6 +6349,12 @@ export class AgentManager {
+@@ -6315,6 +6364,10 @@ export class AgentManager {
          return;
        }
        const { turnId, effectivePrompt } = startedTurn;
++      this.takeBackUnreadOutput(agent);
 +      if (agent.lastSettledTurnId && isUnreadCommandOutputPrompt(prompt)) {
-+        this.runs.rememberFollowUpTurn(agentId, {
-+          turnId,
-+          previousTurnId: agent.lastSettledTurnId,
-+        });
++        this.runs.noteFollowUpTurn(agentId, turnId, agent.lastSettledTurnId);
 +      }
  
        agent.pendingTurnClaim = null;
        const turnStartedAt = new Date();
-@@ -7688,7 +7728,18 @@ export class AgentManager {
+@@ -7688,7 +7741,19 @@ export class AgentManager {
      if (!(await this.timeline.describe(scope))) {
        return null;
      }
@@ -499,16 +536,30 @@ index cdf25e201..a20a3defc 100644
 +      turnId ?? agent?.activeForegroundTurnId ?? agent?.lastSettledTurnId,
 +    );
 +    if (!followUp) return await this.timeline.lastAssistantMessage(scope, turnId);
-+    // Whoever waits for the agent hears from it once both turns are over.
-+    const replies = [
-+      await this.timeline.lastAssistantMessage(scope, followUp.previousTurnId),
-+      await this.timeline.lastAssistantMessage(scope, followUp.turnId),
-+    ].filter((reply) => reply !== null);
++    // Whoever waits for the agent hears from it once all these turns are over.
++    const replies: string[] = [];
++    for (const id of [...followUp.previousTurnIds, followUp.turnId]) {
++      const reply = await this.timeline.lastAssistantMessage(scope, id);
++      if (reply !== null) replies.push(reply);
++    }
 +    return replies.length > 0 ? replies.join("\n\n") : null;
    }
  
    private getLastAssistantMessageFromTimeline(
-@@ -8934,6 +8985,14 @@ export class AgentManager {
+@@ -8649,6 +8714,12 @@ export class AgentManager {
+       this.publishBackgroundWork(agent.id, items);
+       return;
+     }
++    if (event.type === "unread_output") {
++      // A command still counts here: the event that takes it off the list comes later.
++      this.checkUnreadOutput(agent, this.getAgentWaitingOn(agent.id) > 0);
++      return;
++    }
++    this.takeBackUnreadOutputOnTurnStart(agent, event);
+     // Resolve notice membership before selecting the foreground run's waiters.
+     if (event.type === "timeline" && event.item.type === "notification") {
+       event = attachManagedTurnIdentity(agent, event, false).event;
+@@ -8934,6 +9005,14 @@ export class AgentManager {
        streamCaller,
      } = params;
      let wakeQueuedFollowUp = false;
@@ -518,11 +569,37 @@ index cdf25e201..a20a3defc 100644
 +      terminalDisposition !== "stale"
 +    ) {
 +      // Before anyone hears that the agent is idle.
-+      this.checkUnreadOutput(agent);
++      this.checkUnreadOutput(agent, true);
 +    }
      if (isTurnTerminalEvent(event)) {
        wakeQueuedFollowUp = this.finalizeStreamTurn({
          agent,
+diff --git a/packages/server/src/server/agent/agent-messages/delivery.ts b/packages/server/src/server/agent/agent-messages/delivery.ts
+index c0b3f76a3..c69fc0171 100644
+--- a/packages/server/src/server/agent/agent-messages/delivery.ts
++++ b/packages/server/src/server/agent/agent-messages/delivery.ts
+@@ -381,7 +381,10 @@ export interface AgentMessageDelivery {
+   /** Message IDs whose durable clear failed and still require startup purge. */
+   unclearedMessageIds(recipientId: string): string[];
+   /** Remove matching messages that the queue still owns before dispatcher handoff. */
+-  withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
++  withdrawPending(
++    recipientId: string,
++    matches: (source: AgentPromptSource, messageId: string) => boolean,
++  ): number;
+   /** The recipient's saved queue changed. */
+   onChange(listener: (recipientId: string) => void): () => void;
+   /** A message was admitted to a recipient's queue. */
+@@ -2165,7 +2168,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
+     },
+     withdrawPending(recipientId, matches) {
+       const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
+-        (message) => isQueued(message) && message.source !== null && matches(message.source),
++        (message) =>
++          isQueued(message) && message.source !== null && matches(message.source, message.id),
+       );
+       if (!withdrawn.length) return 0;
+       for (const message of withdrawn) withdrawFromInbox(message, "withdrawn");
 diff --git a/packages/server/src/server/agent/agent-messages/envelope.test.ts b/packages/server/src/server/agent/agent-messages/envelope.test.ts
 index b149d7b86..6fac78641 100644
 --- a/packages/server/src/server/agent/agent-messages/envelope.test.ts
@@ -700,33 +777,44 @@ index d23b8544a..3fff4986b 100644
    return title ? { ...source, title } : source;
  }
 diff --git a/packages/server/src/server/agent/agent-run-state.ts b/packages/server/src/server/agent/agent-run-state.ts
-index e24e51cfe..62688d32b 100644
+index e24e51cfe..85cd36e9f 100644
 --- a/packages/server/src/server/agent/agent-run-state.ts
 +++ b/packages/server/src/server/agent/agent-run-state.ts
-@@ -61,9 +61,16 @@ export interface ForegroundRunAgentState {
+@@ -61,9 +61,17 @@ export interface ForegroundRunAgentState {
  const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
  const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
  
-+/** A turn that only answers a message about the turn before it. */
++/** A turn that only answers a message, and the turns before it that nobody has heard about. */
 +export interface FollowUpTurn {
 +  turnId: string;
-+  previousTurnId: string;
++  previousTurnIds: string[];
 +}
 +
  export class AgentRunState {
    private readonly runs = new Map<string, TrackedAgentRun>();
    private readonly notificationOnlyTurnSources = new Map<string, Map<string, Set<string>>>();
 +  private readonly followUpTurns = new Map<string, FollowUpTurn>();
++  private readonly unreportedTurns = new Map<string, string>();
  
    createPendingRun(
      agentId: string,
-@@ -145,8 +152,19 @@ export class AgentRunState {
+@@ -145,8 +153,30 @@ export class AgentRunState {
      return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
    }
  
-+  /** Keeps the agent's last one. */
-+  rememberFollowUpTurn(agentId: string, turn: FollowUpTurn): void {
-+    this.followUpTurns.set(agentId, turn);
++  /** Whoever waits for the agent hears about its last turn only after the message to come. */
++  holdReport(agentId: string, turnId: string): void {
++    this.unreportedTurns.set(agentId, turnId);
++  }
++
++  /** `turnId` only answers a message. Keeps the agent's last such turn. */
++  noteFollowUpTurn(agentId: string, turnId: string, previousTurnId: string): void {
++    if (this.unreportedTurns.get(agentId) !== previousTurnId) return;
++    const previous = this.getFollowUpTurn(agentId, previousTurnId);
++    this.followUpTurns.set(agentId, {
++      turnId,
++      previousTurnIds: [...(previous?.previousTurnIds ?? []), previousTurnId],
++    });
 +  }
 +
 +  getFollowUpTurn(agentId: string, turnId: string | null | undefined): FollowUpTurn | null {
@@ -737,20 +825,35 @@ index e24e51cfe..62688d32b 100644
    discardAgentHistory(agentId: string): void {
      this.notificationOnlyTurnSources.delete(agentId);
 +    this.followUpTurns.delete(agentId);
++    this.unreportedTurns.delete(agentId);
    }
  
    private rememberNotificationOnlyTurn(
 diff --git a/packages/server/src/server/agent/agent-sdk-types.ts b/packages/server/src/server/agent/agent-sdk-types.ts
-index bced73f31..d32bc72b4 100644
+index bced73f31..1c5408cf8 100644
 --- a/packages/server/src/server/agent/agent-sdk-types.ts
 +++ b/packages/server/src/server/agent/agent-sdk-types.ts
-@@ -949,6 +949,13 @@ export interface ProviderUsageEnvironment {
+@@ -576,6 +576,14 @@ export type AgentStreamEvent =
+       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
+       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
+       planLabel?: string;
++    }
++  | {
++      /**
++       * A result of the agent's own work arrived while no turn runs, see `checkUnreadOutput`.
++       * It never reaches the timeline.
++       */
++      type: "unread_output";
++      provider: AgentProvider;
+     };
+ 
+ export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
+@@ -949,6 +957,12 @@ export interface ProviderUsageEnvironment {
    launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
  }
  
 +/** A message that tells the agent about output it has not read. */
 +export interface UnreadOutputNotice {
-+  /** The same for the same output, so that the agent gets one message about it. */
 +  messageId: string;
 +  text: string;
 +}
@@ -758,20 +861,25 @@ index bced73f31..d32bc72b4 100644
  export interface AgentSession {
    /** Persist the session's current handle immediately after an interactive resume. */
    readonly persistenceUpdatedOnResume?: boolean;
-@@ -1007,6 +1014,11 @@ export interface AgentSession {
+@@ -1007,6 +1021,16 @@ export interface AgentSession {
     * background task that reports back when it ends. Recurring triggers do not count.
     */
    hasPendingWakeup?(): boolean;
 +  /**
-+   * Called when a turn completed. Looks for output of the agent's own work that arrived during
-+   * a turn and that the agent never read. Null when there is nothing to look at.
++   * Called when a turn completed and after an `unread_output` event. Looks for results of the
++   * agent's own work that the agent never got. Null when there is nothing to look at.
 +   */
 +  checkUnreadOutput?(): Promise<UnreadOutputNotice | null> | null;
++  /**
++   * Called when a turn starts. `withdraw` takes back a notice that is still unsent and returns
++   * whether it was; the turn's end decides whether what it was about is still unread.
++   */
++  takeBackUnreadOutput?(withdraw: (messageId: string) => boolean): void;
    /** Release live runtime resources without archiving or deleting the durable native session. */
    close(): Promise<void>;
    listCommands?(): Promise<AgentSlashCommand[]>;
 diff --git a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
-index f8f78930a..5b25d9739 100644
+index f8f78930a..c5d5550d8 100644
 --- a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 +++ b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 @@ -20,7 +20,9 @@ import type {
@@ -784,16 +892,19 @@ index f8f78930a..5b25d9739 100644
  import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
  import { createAgentCommand } from "../create-agent/create.js";
  import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
-@@ -76,6 +78,8 @@ class ControllableSession implements AgentSession {
+@@ -76,6 +78,11 @@ class ControllableSession implements AgentSession {
    readonly turns: TurnRecord[] = [];
    readonly steers: string[] = [];
    pendingWakeup = false;
-+  /** What the look for unread output at the next turn's end resolves to. */
++  /** What the next look for unread output resolves to. */
 +  unreadOutput: Promise<UnreadOutputNotice | null> | null = null;
++  /** The notice to take back when a turn starts, then whether that worked. */
++  sentNotice: string | null = null;
++  tookBack: boolean | null = null;
    canSteer: boolean;
    readonly provider: string;
    readonly config: AgentSessionConfig;
-@@ -100,6 +104,12 @@ class ControllableSession implements AgentSession {
+@@ -100,6 +107,33 @@ class ControllableSession implements AgentSession {
      return this.pendingWakeup;
    }
  
@@ -803,10 +914,31 @@ index f8f78930a..5b25d9739 100644
 +    return check;
 +  }
 +
++  takeBackUnreadOutput(withdraw: (messageId: string) => boolean): void {
++    if (this.sentNotice) this.tookBack = withdraw(this.sentNotice);
++    this.sentNotice = null;
++  }
++
++  /** A result of the agent's own work arrives while no turn runs. */
++  announceLate(notice: UnreadOutputNotice): void {
++    this.unreadOutput = Promise.resolve(notice);
++    this.push({ type: "unread_output", provider: this.provider });
++  }
++
++  runsCommands(...ids: string[]): void {
++    const items = ids.map((id) => ({
++      id,
++      kind: "shell" as const,
++      canStop: true,
++      description: null,
++    }));
++    this.push({ type: "background_work", provider: this.provider, items });
++  }
++
    subscribe(callback: (event: AgentStreamEvent) => void): () => void {
      this.subscribers.add(callback);
      return () => this.subscribers.delete(callback);
-@@ -346,6 +356,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+@@ -346,6 +380,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
        ...observation,
      });
      manager.setAwaitedAgents(subscriptions);
@@ -816,7 +948,7 @@ index f8f78930a..5b25d9739 100644
      await delivery.start(
        options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
      );
-@@ -980,6 +993,123 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+@@ -980,6 +1017,224 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
      }
    });
  
@@ -824,16 +956,18 @@ index f8f78930a..5b25d9739 100644
 +  const isUnreadNotice = (prompt: string) =>
 +    parseAgentMessages(prompt)?.[0]?.source?.kind === "unread-command-output";
 +
-+  async function openWatchedWorker(onNotice: string | null) {
++  async function openWatchedWorker(onNotice: string | null, options = { manualTimers: false }) {
 +    const home = await mkdtemp(join(tmpdir(), "subs-unread-output-"));
 +    homes.push(home);
 +    const daemon = await openIntegratedDaemon(home, {
 +      canSteer: false,
++      ...options,
 +      onTurnStart: (_agentId, turn) => (isUnreadNotice(turn.prompt) ? onNotice : null),
 +    });
 +    const parent = await daemon.createAgent("Parent");
 +    const worker = await daemon.createAgent("Worker");
 +    await daemon.subscribeAndPrompt(parent.id, worker.id, "Do the work", "queue");
++    if (options.manualTimers) await daemon.tickTimers();
 +    await until(() => worker.session.turns.length === 1);
 +    return { daemon, parent, worker };
 +  }
@@ -899,6 +1033,105 @@ index f8f78930a..5b25d9739 100644
 +    }
 +  });
 +
++  test("unread output: a parent waiting for commands gets one notice with every reply", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      const { session } = worker;
++      session.runsCommands("first", "second");
++      session.completeTurn("The full report.");
++      session.announceLate({ messageId: "late-1", text: "first ended" });
++      session.runsCommands("second");
++      await until(() => session.turns.length === 2);
++      session.completeTurn("The first passed.");
++      session.announceLate({ messageId: "late-2", text: "second ended" });
++      session.runsCommands();
++      await until(() => session.turns.length === 3);
++      expect(daemon.notificationsReceived(parent.session)).toBe(0);
++      session.completeTurn("The second passed.");
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      expect(parent.session.turns[0]!.prompt).toContain(
++        "The full report.\n\nThe first passed.\n\nThe second passed.",
++      );
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test("unread output: a parent that has the report does not get it again after a late reply", async () => {
++    const { daemon, parent, worker } = await openWatchedWorker(null);
++    try {
++      worker.session.completeTurn("The full report.");
++      await until(() => daemon.notificationsReceived(parent.session) === 1);
++      parent.session.completeTurn("Noted.");
++      worker.session.announceLate({ messageId: "late-1", text: "Sub-agent finished" });
++      await until(() => worker.session.turns.length === 2);
++      worker.session.completeTurn("The sub-agent agrees.");
++      await until(() => daemon.notificationsReceived(parent.session) === 2);
++      expect(parent.session.turns[1]!.prompt).toContain("The sub-agent agrees.");
++      expect(parent.session.turns[1]!.prompt).not.toContain("The full report.");
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test("unread output: results that arrive before the message is sent share its turn", async () => {
++    const { daemon, worker } = await openWatchedWorker("Noted.", { manualTimers: true });
++    try {
++      worker.session.completeTurn("The full report.");
++      worker.session.announceLate({ messageId: "late-1", text: "first ended" });
++      await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 1);
++      worker.session.announceLate({ messageId: "late-2", text: "second ended" });
++      await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 2);
++      await daemon.tickTimers();
++      await until(() => worker.session.turns.length === 2);
++      expect(worker.session.turns[1]!.prompt).toContain("first ended");
++      expect(worker.session.turns[1]!.prompt).toContain("second ended");
++    } finally {
++      await daemon.close();
++    }
++  });
++
++  test.each(["prompt", "autonomous turn"])(
++    "unread output: a %s that starts first takes the message back",
++    async (kind) => {
++      const { daemon, worker } = await openWatchedWorker("Noted.", { manualTimers: true });
++      try {
++        const { session } = worker;
++        session.completeTurn("The full report.");
++        session.announceLate({ messageId: "late-1", text: "first ended" });
++        session.sentNotice = "late-1";
++        await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 1);
++        expect(daemon.delivery.hasPending(worker.id)).toBe(true);
++
++        if (kind === "prompt") void daemon.manager.runAgent(worker.id, "And then the docs");
++        else session.startAutonomousTurn();
++        await until(() => session.tookBack !== null);
++        expect(session.tookBack).toBe(true);
++        expect(daemon.delivery.hasPending(worker.id)).toBe(false);
++        session.completeTurn("Docs done.");
++        await until(() => daemon.manager.getAgent(worker.id)?.lifecycle === "idle");
++        await daemon.tickTimers();
++        expect(session.turns.some(({ prompt }) => isUnreadNotice(prompt))).toBe(false);
++      } finally {
++        await daemon.close();
++      }
++    },
++  );
++
++  test("unread output: the message is not taken back by the turn it starts", async () => {
++    const { daemon, worker } = await openWatchedWorker(null);
++    try {
++      worker.session.completeTurn("The full report.");
++      worker.session.sentNotice = "late-1";
++      worker.session.announceLate({ messageId: "late-1", text: "first ended" });
++      await until(() => worker.session.tookBack !== null);
++      expect(worker.session.tookBack).toBe(false);
++      expect(isUnreadNotice(worker.session.turns[1]!.prompt)).toBe(true);
++    } finally {
++      await daemon.close();
++    }
++  });
++
 +  test("unread output: the user's queued message stays as written and is sent", async () => {
 +    const { daemon, worker } = await openWatchedWorker("Noted.");
 +    try {
@@ -941,31 +1174,34 @@ index f8f78930a..5b25d9739 100644
      const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
      homes.push(home);
 diff --git a/packages/server/src/server/agent/provider-registry.ts b/packages/server/src/server/agent/provider-registry.ts
-index f2962e853..6dc6f1257 100644
+index f2962e853..a41c2dd3c 100644
 --- a/packages/server/src/server/agent/provider-registry.ts
 +++ b/packages/server/src/server/agent/provider-registry.ts
-@@ -556,6 +556,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
+@@ -556,6 +556,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
      close: () => inner.close(),
      canStopRuntime: inner.canStopRuntime?.bind(inner),
      hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
 +    checkUnreadOutput: inner.checkUnreadOutput?.bind(inner),
++    takeBackUnreadOutput: inner.takeBackUnreadOutput?.bind(inner),
      listCommands: inner.listCommands?.bind(inner),
      setModel: inner.setModel?.bind(inner),
      setThinkingOption: inner.setThinkingOption?.bind(inner),
 diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
-index df32f9f99..4c3b2ea63 100644
+index c4cc762e8..cee85e21e 100644
 --- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 +++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
-@@ -5,6 +5,8 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
+@@ -3,7 +3,9 @@ import { readCodexModelPages } from "./codex-model-pages.js";
+ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+ import { applyProviderOptionsPatch } from "../option-controls.js";
  import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
- import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
- import { CodexUnreceivedResults } from "./codex/unreceived-results.js";
-+import { CodexUnreadCommands } from "./codex/unread-commands.js";
+-import { CodexBackgroundInventory } from "./codex/background-inventory.js";
++import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
++import { CodexUnreadResults } from "./codex/unread-results.js";
 +import { isUnreadCommandOutputPrompt } from "../agent-messages/index.js";
  import {
    type CodexPromptInput,
    type CodexSkillPromptBlock,
-@@ -47,6 +49,7 @@ import {
+@@ -46,6 +48,7 @@ import {
    type AgentStreamEvent,
    type AgentTimelineItem,
    type ToolCallTimelineItem,
@@ -973,137 +1209,265 @@ index df32f9f99..4c3b2ea63 100644
    type AgentUsage,
    type FetchCatalogOptions,
    type ImportableProviderSession,
-@@ -4033,6 +4036,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4024,6 +4027,11 @@ export class CodexAppServerAgentSession implements AgentSession {
+   } | null = null;
    private client: CodexAppServerClient | null = null;
    private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
-   private readonly unreceivedResults = new CodexUnreceivedResults();
-+  private readonly unreadCommands = new CodexUnreadCommands();
++  private readonly unreadResults = new CodexUnreadResults(() =>
++    this.emitEvent({ type: "unread_output", provider: CODEX_PROVIDER }),
++  );
++  /** Where Codex said it records the thread. */
++  private rollout: { threadId: string; path: string } | null = null;
    private threadRollbackAvailable = true;
    private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
    private startupEvents: AgentStreamEvent[] | null = null;
-@@ -4440,6 +4444,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4430,6 +4438,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
-     this.unreceivedResults.clear();
-+    this.unreadCommands.clear();
++    this.unreadResults.clear();
      this.terminalProcessIdsByTurnId.clear();
      this.currentThreadId = this.savedCurrentThreadId();
    }
-@@ -4449,6 +4454,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4438,6 +4447,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
-     this.unreceivedResults.clear();
-+    this.unreadCommands.clear();
++    this.unreadResults.clear();
      const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
      this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
      if (hasActiveRootTurn) {
-@@ -5283,6 +5289,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4892,6 +4902,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+         this.rememberResolvedSandboxPolicy(response);
+         this.rememberRestoredCollaborationMode(response);
+         this.applyImportedThreadSettings(response);
++        this.rememberRollout(response);
+       }
+     } catch (error) {
+       const threadId = this.currentThreadId;
+@@ -4908,6 +4919,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+         this.rememberResolvedSandboxPolicy(response);
+         this.rememberRestoredCollaborationMode(response);
+         this.applyImportedThreadSettings(response);
++        this.rememberRollout(response);
+         this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
+       } else {
+         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
+@@ -5266,12 +5278,17 @@ export class CodexAppServerAgentSession implements AgentSession {
+         hasDeveloperInstructions: turnStart.hasDeveloperInstructions,
+         hasCodexConfig: turnStart.hasCodexConfig,
+       });
++      const rolloutSize = await this.readRolloutSize();
+       // The interrupted turn's commands end before this turn begins, so none of them
+       // outlives it into the new turn.
+       await this.waitForInterruptedTurnCleanup();
        if (pendingStart.cancelRequested) {
          throw new AgentTurnStartCanceledError();
        }
-+      this.unreadCommands.promptSubmitted(isUnreadCommandOutputPrompt(prompt));
++      this.unreadResults.promptSubmitted({
++        isNotice: isUnreadCommandOutputPrompt(prompt),
++        rolloutSize,
++      });
        const turnStartResponse = await client.request(
          "turn/start",
          turnStart.params,
-@@ -5410,6 +5417,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5399,6 +5416,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
        : null;
      if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
-+    this.unreadCommands.promptSteered();
++    this.unreadResults.promptSteered();
      try {
        const response = await admission.client.request(
          "turn/steer",
-@@ -6283,10 +6291,28 @@ export class CodexAppServerAgentSession implements AgentSession {
-         isRoot: true,
-         completed: false,
-       });
-+      this.unreadCommands.turnEnded({ completed: false });
-     }
+@@ -6266,11 +6284,59 @@ export class CodexAppServerAgentSession implements AgentSession {
+   private settleInterruptedTurn(): void {
+     this.clearPendingPermissions();
+     this.completePendingRootCompactions();
++    this.unreadResults.turnEnded({ completed: false });
      this.finishInterruptedTurn();
    }
  
+-  stopBackgroundWork(id: string): Promise<void> {
+-    return this.background.stopItem(id);
 +  checkUnreadOutput(): Promise<UnreadOutputNotice | null> | null {
 +    const { client, currentThreadId: threadId } = this;
 +    if (!client || !threadId) return null;
-+    return this.unreadCommands.check({
++    return this.unreadResults.check({
 +      readRolloutPath: async () => {
-+        const response = await client.request("thread/read", { threadId, includeTurns: false });
-+        return nonEmptyString(toObjectRecord(toObjectRecord(response)?.thread)?.path);
++        const params = { threadId, includeTurns: false };
++        return this.rememberRollout(await client.request("thread/read", params, 10_000));
 +      },
 +      isTurnStarting: () => this.pendingForegroundStart !== null,
 +      onSkipped: (reason) =>
 +        this.logger.warn(
 +          { err: reason, threadId },
-+          "Could not tell whether the agent read its background commands",
++          "Could not tell whether the agent got the results of its background work",
 +        ),
 +    });
 +  }
 +
-   stopBackgroundWork(id: string): Promise<void> {
-     return this.background.stopItem(id, () => this.unreceivedResults.commandStopped(id));
++  takeBackUnreadOutput(withdraw: (messageId: string) => boolean): void {
++    this.unreadResults.takeBack(withdraw);
++  }
++
++  /** Returns the path in the response, if it has one. */
++  private rememberRollout(response: unknown): string | undefined {
++    const thread = toObjectRecord(toObjectRecord(response)?.thread);
++    const threadId = nonEmptyString(thread?.id);
++    const rolloutPath = nonEmptyString(thread?.path);
++    if (threadId && rolloutPath) this.rollout = { threadId, path: rolloutPath };
++    return rolloutPath;
++  }
++
++  private async readRolloutSize(): Promise<number> {
++    if (!this.rollout || this.rollout.threadId !== this.currentThreadId) return 0;
++    try {
++      return (await fs.stat(this.rollout.path)).size;
++    } catch {
++      return 0;
++    }
++  }
++
++  async stopBackgroundWork(id: string): Promise<void> {
++    let stopped = false;
++    this.unreadResults.stopRequested(id);
++    try {
++      await this.background.stopItem(id, () => {
++        stopped = true;
++      });
++    } finally {
++      this.unreadResults.stopAnswered(id, stopped);
++    }
    }
-@@ -6500,6 +6526,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+ 
+   async canStopRuntime(): Promise<boolean> {
+@@ -6390,14 +6456,18 @@ export class CodexAppServerAgentSession implements AgentSession {
+     const logContext = { agentId: this.agentId, provider: CODEX_PROVIDER, threadId, turnId };
+     await Promise.all(
+       processIds.map(async (processId) => {
++        const commandId = backgroundCommandId(threadId, processId);
++        let terminated: unknown = null;
++        this.unreadResults.stopRequested(commandId);
+         try {
+           const response = await client.request(
+             "thread/backgroundTerminals/terminate",
+             { threadId, processId },
+             INTERRUPTED_TURN_TERMINATE_TIMEOUT_MS,
+           );
++          terminated = toObjectRecord(response)?.terminated ?? null;
+           this.logger.info(
+-            { ...logContext, processId, terminated: toObjectRecord(response)?.terminated ?? null },
++            { ...logContext, processId, terminated },
+             "provider.codex.interrupt.terminal_terminated",
+           );
+         } catch (error) {
+@@ -6405,6 +6475,8 @@ export class CodexAppServerAgentSession implements AgentSession {
+             { ...logContext, processId, err: error },
+             "provider.codex.interrupt.terminal_terminate_failed",
+           );
++        } finally {
++          this.unreadResults.stopAnswered(commandId, terminated === true);
+         }
+       }),
+     );
+@@ -6476,6 +6548,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+   private async disposeClient(): Promise<void> {
      this.background.stop();
      this.runningShellTurnIds.clear();
-     this.unreceivedResults.clear();
-+    this.unreadCommands.clear();
++    this.unreadResults.clear();
      const client = this.client;
      this.connectionState = "disconnected";
      this.currentTurnId = null;
-@@ -6933,6 +6960,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6735,6 +6808,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       this.cachedRuntimeInfo = null;
+     }
+     this.currentThreadId = threadId;
++    this.rememberRollout(rawResponse);
+     this.instructionSnapshot.recordNewThread(threadId);
+   }
+ 
+@@ -6908,6 +6982,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       this.handleHookCompletedNotification(parsed);
        return;
      }
-     this.observeUnreceivedResults(parsed);
-+    this.observeUnreadCommands(parsed);
++    this.observeUnreadResults(parsed);
      const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
      if (route.kind === "pending_sub_agent") {
        this.bufferPendingSubAgentNotification(route.threadId, parsed);
-@@ -6993,6 +7021,25 @@ export class CodexAppServerAgentSession implements AgentSession {
-     }
+@@ -6934,6 +7009,48 @@ export class CodexAppServerAgentSession implements AgentSession {
+     await this.dispatchParsedNotification(parsed);
    }
  
-+  private observeUnreadCommands(parsed: ParsedCodexNotification): void {
++  // Sees every thread's notifications in the order Codex sent them, before those of a
++  // sub-agent that is not known yet are held back.
++  private observeUnreadResults(parsed: ParsedCodexNotification): void {
 +    const threadId = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
-+    if (!threadId || threadId !== this.currentThreadId) return;
++    if (!threadId) return;
++    const itemType =
++      parsed.kind === "item_completed" && parsed.source === "item"
++        ? normalizeCodexThreadItemType(parsed.item.type)
++        : null;
++    if (threadId !== this.currentThreadId) {
++      if (parsed.kind === "turn_started") {
++        this.unreadResults.subAgentTurnStarted(threadId);
++      } else if (
++        parsed.kind === "item_completed" &&
++        itemType === "agentMessage" &&
++        parsed.item.phase !== "commentary"
++      ) {
++        this.unreadResults.subAgentSaid(threadId, nonEmptyString(parsed.item.text) ?? "");
++      }
++      return;
++    }
 +    if (parsed.kind === "turn_started") {
-+      this.unreadCommands.turnStarted(threadId);
++      this.unreadResults.turnStarted(threadId, parsed.turnId);
 +    } else if (parsed.kind === "turn_completed") {
++      // Codex completes a turn whose prompt a hook rejected; Paseo reports it as failed.
 +      const promptRejected = typeof this.turnPromptOutcome === "object";
-+      this.unreadCommands.turnEnded({
++      this.unreadResults.turnEnded({
 +        completed: parsed.status === "completed" && !promptRejected,
 +      });
-+    } else if (
-+      parsed.kind === "item_completed" &&
-+      parsed.source === "item" &&
-+      normalizeCodexThreadItemType(parsed.item.type) === "commandExecution"
-+    ) {
-+      this.unreadCommands.commandEnded(parsed.item);
++    } else if (parsed.kind !== "item_completed") {
++      return;
++    } else if (itemType === "commandExecution" && typeof parsed.item.processId === "string") {
++      this.unreadResults.commandEnded({
++        id: backgroundCommandId(threadId, parsed.item.processId),
++        turnId: parsed.turnId,
++        item: parsed.item,
++      });
++    } else if (itemType === "subAgentActivity" && parsed.item.kind === "completed") {
++      this.unreadResults.replyArrived(parsed.item);
 +    }
 +  }
 +
    private observeBackgroundWork(parsed: ParsedCodexNotification): void {
      const backgroundThread = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
      if (backgroundThread && parsed.kind === "turn_started")
-diff --git a/packages/server/src/server/agent/providers/codex-unread-commands.test.ts b/packages/server/src/server/agent/providers/codex-unread-commands.test.ts
+diff --git a/packages/server/src/server/agent/providers/codex-unread-results.test.ts b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
 new file mode 100644
-index 000000000..7779643a5
+index 000000000..8916be2df
 --- /dev/null
-+++ b/packages/server/src/server/agent/providers/codex-unread-commands.test.ts
-@@ -0,0 +1,348 @@
-+import { unlink, writeFile } from "node:fs/promises";
++++ b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
+@@ -0,0 +1,642 @@
++import { appendFile, unlink, writeFile } from "node:fs/promises";
 +import { join } from "node:path";
-+import { afterEach, beforeEach, describe, expect, test } from "vitest";
++import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 +
 +import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 +import { createTestLogger } from "../../../test-utils/test-logger.js";
 +import { formatAgentMessage } from "../agent-messages/index.js";
++import type { AgentStreamEvent } from "../agent-sdk-types.js";
 +import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 +import {
 +  createFakeCodexAppServer,
 +  type FakeCodexAppServer,
 +  waitForNextTurnCompletion,
 +} from "./codex/test-utils/fake-app-server.js";
-+import { type EndedCommand, findUnreadCommands } from "./codex/unread-commands.js";
++import {
++  type EndedCommand,
++  findUnreadCommands,
++  findUnreceivedReplies,
++} from "./codex/unread-results.js";
 +
 +const T0 = Date.parse("2026-01-01T10:00:00.000Z");
 +const STILL_RUNS = "Process running with session ID 4201";
@@ -1271,36 +1635,84 @@ index 000000000..7779643a5
 +  });
 +});
 +
++/** Codex adds a sub-agent's reply to the thread. */
++const recordReply = (at: number, author = "/root/child") =>
++  line(at, { type: "agent_message", author, recipient: "/root", content: [] });
++const answer = (at: number) => line(at, { type: "message", role: "assistant", content: [] });
++
++describe("findUnreceivedReplies", () => {
++  const reply = { agentPath: "/root/child", text: "Done.", endedAtMs: T0 + 60_000 };
++
++  test.each([
++    ["was never recorded", [answer(61)], false],
++    ["was recorded after the answer", [answer(61), recordReply(62)], false],
++    ["was recorded before the answer", [recordReply(61), answer(62)], true],
++    ["was recorded before a tool call", [recordReply(61), ...start()], true],
++    ["is not the recorded one of another agent", [recordReply(61, "/root/x"), answer(62)], false],
++    ["is not the recorded earlier one", [recordReply(30), answer(62)], false],
++    [
++      "was recorded after the answer, whose text the client was shown",
++      [recordReply(61), line(62, { type: "agent_message", message: "Bye." })],
++      false,
++    ],
++  ])("a reply that %s", (_, lines, received) => {
++    expect(findUnreceivedReplies(lines, [reply])).toEqual(received ? [] : [reply]);
++  });
++});
++
 +describe("a Codex session", () => {
 +  const ROOT = "thread-1";
++  const CHILD = "child-thread";
++  /** The end of an earlier turn. Reading it would fail. */
++  const EARLIER = 'not JSON: "function_call"\n';
 +  let home: string;
 +  let rolloutPath: string | null;
 +  let threadRead: () => unknown;
++  let runningCommands: Array<{ processId: string; command: string }>;
++  let answerStopRequest: () => { terminated: boolean };
 +  let appServer: FakeCodexAppServer;
 +  let session: CodexAppServerAgentSession;
++  let events: AgentStreamEvent[];
 +  let nextTurn: number;
 +
 +  beforeEach(async () => {
 +    home = await createTempDir("codex-unread-");
 +    rolloutPath = join(home, "rollout.jsonl");
-+    await writeFile(rolloutPath, `${start().join("\n")}\n`);
++    await writeFile(rolloutPath, EARLIER);
 +    threadRead = () => ({ thread: { id: ROOT, path: rolloutPath } });
++    runningCommands = [];
++    answerStopRequest = () => ({ terminated: true });
 +    nextTurn = 1;
-+    appServer = createFakeCodexAppServer({ "thread/read": () => threadRead() });
++    appServer = createFakeCodexAppServer({
++      "thread/start": () => ({ thread: { id: ROOT, path: rolloutPath } }),
++      "thread/read": () => threadRead(),
++      "thread/backgroundTerminals/list": () => ({ data: runningCommands, nextCursor: null }),
++      "thread/backgroundTerminals/terminate": () => {
++        const response = answerStopRequest();
++        if (response.terminated) runningCommands = [];
++        return response;
++      },
++    });
 +    session = new CodexAppServerAgentSession(
 +      { provider: "codex", cwd: "/workspace/project", model: "gpt-5.4" },
 +      null,
 +      createTestLogger(),
 +      async () => appServer.child,
 +    );
++    events = [];
++    session.subscribe((event) => events.push(event));
 +    await startTurn();
++    await record(start());
 +  });
 +
 +  afterEach(async () => {
++    vi.useRealTimers();
 +    await session.close();
 +    appServer.assertNoErrors();
 +    await removeTempDir(home);
 +  });
++
++  const record = (lines: string[]) => appendFile(rolloutPath!, `${lines.join("\n")}\n`);
 +
 +  async function startTurn(prompt = "hello"): Promise<void> {
 +    await session.startTurn(prompt);
@@ -1313,10 +1725,16 @@ index 000000000..7779643a5
 +    await ended;
 +  }
 +
-+  function endCommand({ threadId = ROOT, exitCode = 0 } = {}): void {
++  function endCommand({
++    threadId = ROOT,
++    startedIn = "turn-1",
++    exitCode = 0,
++    output = "one\ntwo\nthree\nfour\n",
++  } = {}): void {
++    runningCommands = [];
 +    const params = {
 +      threadId,
-+      turnId: "turn-1",
++      turnId: startedIn,
 +      item: {
 +        type: "commandExecution",
 +        id: "command",
@@ -1324,7 +1742,7 @@ index 000000000..7779643a5
 +        command: "/bin/bash -lc 'make check'",
 +        status: exitCode === 0 ? "completed" : "failed",
 +        exitCode,
-+        aggregatedOutput: "one\ntwo\nthree\nfour\n",
++        aggregatedOutput: output,
 +        startedAtMs: T0,
 +        completedAtMs: T0 + 60_000,
 +      },
@@ -1332,7 +1750,24 @@ index 000000000..7779643a5
 +    appServer.child.stdout.write(`${JSON.stringify({ method: "item/completed", params })}\n`);
 +  }
 +
++  const activity = { callId: "spawn", threadId: CHILD, agentPath: "/root/child" };
++  function startSubAgent(): void {
++    appServer.startsSubAgent(activity);
++    appServer.startsTurn({ threadId: CHILD, turnId: "child-turn" });
++  }
++  function endSubAgent(text: string): void {
++    appServer.says({ threadId: CHILD, itemId: "reply", text });
++    appServer.completesSubAgentActivity({ ...activity, callId: "end", kind: "completed" });
++    appServer.completeTurn({ threadId: CHILD });
++  }
++
++  const settle = async () => {
++    for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
++  };
 +  const check = async () => (await session.checkUnreadOutput()) ?? null;
++  const lateEvents = () => events.filter(({ type }) => type === "unread_output").length;
++  const takeBack = ({ withdrawn }: { withdrawn: boolean }) =>
++    session.takeBackUnreadOutput(() => withdrawn);
 +  const noticePrompt = () =>
 +    formatAgentMessage({
 +      id: "notice",
@@ -1343,6 +1778,7 @@ index 000000000..7779643a5
 +  test("tells about an unread command once, without its output", async () => {
 +    endCommand({ exitCode: 2 });
 +    await endTurn();
++    expect(lateEvents()).toBe(0);
 +    const notice = await check();
 +    expect(notice?.text).toContain("- session 4201, exit code 2: make check\n");
 +    expect(notice?.text).toContain("write_stdin");
@@ -1354,9 +1790,76 @@ index 000000000..7779643a5
 +    expect(await check()).toBeNull();
 +  });
 +
-+  test("does not look for a command that still runs or is a sub-agent's", async () => {
++  test.each([{ exitCode: 0 }, { exitCode: 2 }, { exitCode: 0, output: "" }])(
++    "tells about a command that ends after its turn: %o",
++    async (ending) => {
++      runningCommands = [{ processId: "4201", command: "make check" }];
++      await endTurn();
++      expect(await check()).toBeNull();
++      const lastCount = () =>
++        events.findLast((event) => event.type === "background_work")?.items?.length;
++      await vi.waitFor(() => expect(lastCount()).toBe(1));
++
++      events = [];
++      endCommand(ending);
++      await vi.waitFor(() => expect(lastCount()).toBe(0));
++      // Whoever counts the agent's commands must hear of the output first.
++      expect(events[0]?.type).toBe("unread_output");
++      expect((await check())?.text).toContain(`session 4201, exit code ${ending.exitCode}:`);
++      expect(lateEvents()).toBe(1);
++      expect(await session.canStopRuntime()).toBe(true);
++      expect(await check()).toBeNull();
++    },
++  );
++
++  test("passes on the reply of a sub-agent that ends after the turn", async () => {
++    startSubAgent();
++    await endTurn();
++    expect(await check()).toBeNull();
++    endSubAgent("All 12 files are fine.\nNothing to do.");
++    await settle();
++    expect(lateEvents()).toBe(1);
++    const notice = await check();
++    expect(notice?.text).toContain("/root/child");
++    expect(notice?.text).toContain("All 12 files are fine.\nNothing to do.");
++    expect(notice?.text).not.toContain("write_stdin");
++    expect(await session.canStopRuntime()).toBe(true);
++    expect(await check()).toBeNull();
++  });
++
++  test.each([
++    { when: "after the final answer", lines: [answer(61), recordReply(62)], isUnread: true },
++    { when: "before more work", lines: [recordReply(61), answer(62)], isUnread: false },
++  ])("a reply that Codex adds during the turn $when", async ({ lines, isUnread }) => {
++    startSubAgent();
++    appServer.says({ threadId: CHILD, itemId: "reply", text: "All fine." });
++    const params = {
++      threadId: ROOT,
++      turnId: "turn-1",
++      item: {
++        type: "subAgentActivity",
++        id: "end",
++        kind: "completed",
++        agentThreadId: CHILD,
++        agentPath: "/root/child",
++        completedAtMs: T0 + 60_000,
++      },
++    };
++    appServer.child.stdout.write(`${JSON.stringify({ method: "item/completed", params })}\n`);
++    await record(lines);
++    await endTurn();
++    const notice = await check();
++    if (isUnread) expect(notice?.text).toContain("All fine.");
++    else expect(notice).toBeNull();
++    expect(lateEvents()).toBe(0);
++  });
++
++  test("does not look for a sub-agent's command", async () => {
 +    endCommand({ threadId: "child-thread" });
 +    await endTurn();
++    expect(session.checkUnreadOutput()).toBeNull();
++    endCommand({ threadId: "child-thread" });
++    await settle();
 +    expect(session.checkUnreadOutput()).toBeNull();
 +  });
 +
@@ -1369,14 +1872,103 @@ index 000000000..7779643a5
 +    expect(await check()).toBeNull();
 +  });
 +
-+  test("a turn that only answers a notice does not lead to another one", async () => {
++  test.each(["interrupted", "failed"] as const)(
++    "what arrives after a %s turn waits for the next turn's end",
++    async (status) => {
++      await endTurn(status);
++      endCommand();
++      await settle();
++      expect(lateEvents()).toBe(0);
++      expect(await check()).toBeNull();
++      expect(await session.canStopRuntime()).toBe(true);
++      await startTurn();
++      await endTurn();
++      expect((await check())?.text).toContain("session 4201");
++    },
++  );
++
++  describe("a command that Paseo stops", () => {
++    async function stopCommand(): Promise<void> {
++      runningCommands = [{ processId: "4201", command: "make check" }];
++      await endTurn();
++      const listed = () => events.findLast((event) => event.type === "background_work")?.items?.[0];
++      await vi.waitFor(() => expect(listed()).toBeDefined());
++      await session.stopBackgroundWork(listed()!.id);
++    }
++
++    test.each([0, 1, -1])("is not announced when it then exits with %i", async (exitCode) => {
++      await stopCommand();
++      endCommand({ exitCode });
++      await settle();
++      expect(lateEvents()).toBe(0);
++      expect(await check()).toBeNull();
++    });
++
++    test("is not announced when its end is reported before the stop is confirmed", async () => {
++      answerStopRequest = () => {
++        endCommand();
++        return { terminated: true };
++      };
++      await stopCommand();
++      expect(lateEvents()).toBe(0);
++      expect(await check()).toBeNull();
++    });
++
++    test("is announced when it had ended by itself", async () => {
++      answerStopRequest = () => {
++        endCommand();
++        return { terminated: false };
++      };
++      await expect(stopCommand()).rejects.toThrow("was not terminated");
++      expect(lateEvents()).toBe(1);
++      expect((await check())?.text).toContain("session 4201");
++    });
++
++    test("with its turn is not announced after the next turn either", async () => {
++      appServer.startsTerminalCommand({
++        threadId: ROOT,
++        turnId: "turn-1",
++        itemId: "command",
++        processId: "4201",
++        command: "make check",
++      });
++      const interrupted = session.interrupt();
++      await appServer.waitForRequest("turn/interrupt");
++      await endTurn("interrupted");
++      await interrupted;
++      await appServer.waitForRequest("thread/backgroundTerminals/terminate");
++      endCommand({ exitCode: 0 });
++      await settle();
++      await startTurn();
++      await endTurn();
++      expect(await check()).toBeNull();
++    });
++  });
++
++  test("work started in a turn that only answers a notice does not lead to another one", async () => {
 +    await endTurn();
 +    await startTurn(noticePrompt());
-+    endCommand();
++    startSubAgent();
++    await record(start());
++    endCommand({ startedIn: "turn-2" });
 +    await endTurn();
++    expect(await check()).toBeNull();
++    endSubAgent("All fine.");
++    await settle();
++    expect(lateEvents()).toBe(0);
 +    expect(await check()).toBeNull();
 +
 +    await startTurn();
++    await endTurn();
++    const text = (await check())?.text;
++    expect(text).toContain("session 4201");
++    expect(text).toContain("All fine.");
++  });
++
++  test("tells about earlier work that ends in a turn that only answers a notice", async () => {
++    await endTurn();
++    await startTurn(noticePrompt());
++    endCommand({ startedIn: "turn-1" });
 +    await endTurn();
 +    expect((await check())?.text).toContain("session 4201");
 +  });
@@ -1391,6 +1983,36 @@ index 000000000..7779643a5
 +    expect((await check())?.text).toContain("session 4201");
 +  });
 +
++  describe("when another turn starts before the notice is sent", () => {
++    beforeEach(async () => {
++      await endTurn();
++      endCommand();
++      await settle();
++      expect(await check()).not.toBeNull();
++      await startTurn();
++    });
++
++    test("sends it after that turn if the result is still unread", async () => {
++      takeBack({ withdrawn: true });
++      await endTurn();
++      expect((await check())?.text).toContain("session 4201");
++    });
++
++    test("does not send it if that turn read the result", async () => {
++      takeBack({ withdrawn: true });
++      const args = '{"session_id":4201}';
++      await record(tool({ at: 70, name: "write_stdin", args, result: "exited with code 0" }));
++      await endTurn();
++      expect(await check()).toBeNull();
++    });
++
++    test("does not repeat it if it could not be taken back", async () => {
++      takeBack({ withdrawn: false });
++      await endTurn();
++      expect(await check()).toBeNull();
++    });
++  });
++
 +  test("closing during the check sends nothing", async () => {
 +    endCommand();
 +    await endTurn();
@@ -1399,10 +2021,34 @@ index 000000000..7779643a5
 +    expect(await pending).toBeNull();
 +  });
 +
++  test("sends nothing and may close when Codex does not say where the file is", async () => {
++    threadRead = () => new Promise(() => {});
++    endCommand();
++    await endTurn();
++    await settle();
++    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
++    const pending = check();
++    await appServer.waitForRequest("thread/read");
++    expect(await session.canStopRuntime()).toBe(false);
++    await vi.advanceTimersByTimeAsync(10_000);
++    expect(await pending).toBeNull();
++    expect(await session.canStopRuntime()).toBe(true);
++  });
++
 +  test("ignores a last line that Codex is still writing", async () => {
 +    const half = tool({ at: 61, args: '{"cmd":"ls"}', result: "README.md" })[1].slice(0, -10);
-+    await writeFile(rolloutPath!, `${start().join("\n")}\n${half}`);
++    await appendFile(rolloutPath!, half);
 +    endCommand();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
++  });
++
++  test("reads the whole file when it is shorter than it was when the turn began", async () => {
++    await record([JSON.stringify({ padding: "x".repeat(10_000) })]);
++    await endTurn();
++    await startTurn();
++    await writeFile(rolloutPath!, `${start().join("\n")}\n`);
++    endCommand({ startedIn: "turn-2" });
 +    await endTurn();
 +    expect((await check())?.text).toContain("session 4201");
 +  });
@@ -1418,10 +2064,10 @@ index 000000000..7779643a5
 +        rolloutPath = home;
 +      },
 +    ],
-+    ["the file has no known format", async () => writeFile(rolloutPath!, '\u0000junk _call"\n{}')],
++    ["the file has no known format", async () => record(['\u0000junk _call"', "{}"])],
 +    [
 +      "tool results have another shape",
-+      async () => writeFile(rolloutPath!, start().join("\n").replaceAll('"output"', '"body"')),
++      async () => record(start("1").map((text) => text.replaceAll('"output"', '"body"'))),
 +    ],
 +    [
 +      "Codex refuses to name the file",
@@ -1431,21 +2077,70 @@ index 000000000..7779643a5
 +        };
 +      },
 +    ],
-+  ])("sends nothing when %s", async (_, arrange) => {
++  ])("tells only what arrived after the turn when %s", async (_, arrange) => {
 +    await arrange();
++    startSubAgent();
 +    endCommand();
 +    await endTurn();
++    const pending = check();
++    endSubAgent("All fine.");
++    await settle();
++    const text = (await pending)?.text ?? (await check())?.text;
++    expect(text).toContain("All fine.");
++    expect(text).not.toContain("session 4201");
 +    expect(await check()).toBeNull();
 +  });
 +});
-diff --git a/packages/server/src/server/agent/providers/codex/unread-commands.ts b/packages/server/src/server/agent/providers/codex/unread-commands.ts
+diff --git a/packages/server/src/server/agent/providers/codex/background-inventory.ts b/packages/server/src/server/agent/providers/codex/background-inventory.ts
+index 91f6fcf11..08f049a37 100644
+--- a/packages/server/src/server/agent/providers/codex/background-inventory.ts
++++ b/packages/server/src/server/agent/providers/codex/background-inventory.ts
+@@ -21,6 +21,10 @@ interface ReadInventoriesInput {
+   foreground: ReadonlyMap<string, ForegroundCommands>;
+ }
+ 
++export function backgroundCommandId(threadId: string, processId: string): string {
++  return JSON.stringify([threadId, processId]);
++}
++
+ export class CodexBackgroundInventory {
+   private generation = 0;
+   private client: Client | null = null;
+@@ -36,7 +40,7 @@ export class CodexBackgroundInventory {
+   private current: InventoryEvent | null = null;
+   private readonly listeners = new Set<() => void>();
+ 
+-  async stopItem(id: string): Promise<void> {
++  async stopItem(id: string, onTerminated: () => void): Promise<void> {
+     const client = this.client;
+     const origin = this.origins.get(id);
+     const generation = this.generation;
+@@ -53,6 +57,7 @@ export class CodexBackgroundInventory {
+       );
+     if (generation !== this.generation) throw new Error("Background terminal connection changed");
+     if (!result.terminated) throw new Error("Background terminal was not terminated");
++    onTerminated();
+     await this.waitUntilAbsent(id, generation);
+   }
+ 
+@@ -218,7 +223,7 @@ async function readInventories({ client, threads, foreground }: ReadInventoriesI
+           ((row.itemId && turn.items.has(row.itemId)) || turn.processes.has(row.processId))
+         )
+           continue;
+-        const id = JSON.stringify([threadId, row.processId]);
++        const id = backgroundCommandId(threadId, row.processId);
+         origins.set(id, { threadId, processId: row.processId });
+         items.push({
+           id,
+diff --git a/packages/server/src/server/agent/providers/codex/unread-results.ts b/packages/server/src/server/agent/providers/codex/unread-results.ts
 new file mode 100644
-index 000000000..81736161f
+index 000000000..59fd312e1
 --- /dev/null
-+++ b/packages/server/src/server/agent/providers/codex/unread-commands.ts
-@@ -0,0 +1,343 @@
-+import { createHash } from "node:crypto";
++++ b/packages/server/src/server/agent/providers/codex/unread-results.ts
+@@ -0,0 +1,570 @@
++import { randomUUID } from "node:crypto";
 +import { createReadStream } from "node:fs";
++import { stat } from "node:fs/promises";
 +import { createInterface } from "node:readline";
 +import { z } from "zod";
 +import type { UnreadOutputNotice } from "../../agent-sdk-types.js";
@@ -1456,8 +2151,15 @@ index 000000000..81736161f
 +  processId: string;
 +  command: string;
 +  exitCode: number;
++  /** Only its last three lines that hold text are looked at. */
 +  output: string;
 +  startedAtMs: number;
++  endedAtMs: number;
++}
++
++export interface SubAgentReply {
++  agentPath: string;
++  text: string;
 +  endedAtMs: number;
 +}
 +
@@ -1487,6 +2189,12 @@ index 000000000..81736161f
 +const TOOL_OUTPUTS: ReadonlySet<unknown> = new Set([
 +  "function_call_output",
 +  "custom_tool_call_output",
++]);
++
++const MODEL_OUTPUTS: ReadonlySet<unknown> = new Set([
++  "reasoning",
++  "function_call",
++  "custom_tool_call",
 +]);
 +
 +/** Exits of a command that was stopped: by Codex, Ctrl-C, SIGKILL and SIGTERM. */
@@ -1589,8 +2297,7 @@ index 000000000..81736161f
 +  });
 +  if (readById) return true;
 +
-+  const lastLines = command.output.split("\n").map(collapseSpace).filter(Boolean).slice(-3);
-+  const ending = lastLines.join(" ");
++  const ending = lastLines(command.output).join(" ");
 +  if (
 +    ending &&
 +    results.some(
@@ -1607,6 +2314,10 @@ index 000000000..81736161f
 +  );
 +}
 +
++function lastLines(output: string): string[] {
++  return output.split("\n").map(collapseSpace).filter(Boolean).slice(-3);
++}
++
 +/** Names of the files a command writes its output to. Short names match too much else. */
 +function redirectTargets(command: string): string[] {
 +  const targets = [
@@ -1618,6 +2329,44 @@ index 000000000..81736161f
 +    .filter((fileName) => fileName.length > 4);
 +}
 +
++/**
++ * Picks the replies of sub-agents that the model has not seen. Codex records a reply when it
++ * adds it to the thread; the model has seen it if any of its own output comes later.
++ */
++export function findUnreceivedReplies(
++  rolloutLines: Iterable<string>,
++  replies: readonly SubAgentReply[],
++): SubAgentReply[] {
++  const recorded = new Set<SubAgentReply>();
++  const received = new Set<SubAgentReply>();
++  for (const line of rolloutLines) {
++    if (!isReplyLine(line)) continue;
++    const { timestamp, payload } = rolloutLineSchema.parse(JSON.parse(line));
++    if (payload.type === "agent_message") {
++      const atMs = Date.parse(timestamp);
++      for (const reply of replies) {
++        if (reply.agentPath === payload.author && atMs >= reply.endedAtMs - END_SLACK_MS)
++          recorded.add(reply);
++      }
++    } else if (
++      MODEL_OUTPUTS.has(payload.type) ||
++      (payload.type === "message" && payload.role === "assistant")
++    ) {
++      for (const reply of recorded) received.add(reply);
++    }
++  }
++  return replies.filter((reply) => !received.has(reply));
++}
++
++function isReplyLine(line: string): boolean {
++  return (
++    line.includes('"agent_message"') ||
++    line.includes('_call"') ||
++    line.includes('"reasoning"') ||
++    line.includes('"assistant"')
++  );
++}
++
 +function collapseSpace(text: string): string {
 +  return text.replace(/\s+/g, " ").trim();
 +}
@@ -1626,13 +2375,29 @@ index 000000000..81736161f
 +  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 +}
 +
-+async function readToolUseLines(rolloutPath: string): Promise<string[]> {
++/**
++ * The wanted lines from the byte offset `start` on. Reads the whole file when it is shorter
++ * than that.
++ */
++async function readRolloutLines(
++  rolloutPath: string,
++  start: number,
++  isWanted: (line: string) => boolean,
++): Promise<string[]> {
++  const { size } = await stat(rolloutPath);
++  const isPart = start > 0 && start <= size;
++  const input = createReadStream(rolloutPath, { start: isPart ? start - 1 : 0 });
 +  const kept: string[] = [];
 +  let last = "";
-+  const lines = createInterface({ input: createReadStream(rolloutPath), crlfDelay: Infinity });
-+  for await (const line of lines) {
++  // The first line is the rest of the one that was written when the offset was noted.
++  let skip = isPart;
++  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
++    if (skip) {
++      skip = false;
++      continue;
++    }
 +    last = line;
-+    if (isToolUseLine(line)) kept.push(line);
++    if (isWanted(line)) kept.push(line);
 +  }
 +  // Codex can be in the middle of writing the last line.
 +  if (kept.length > 0 && kept[kept.length - 1] === last && !isCompleteJson(last)) kept.pop();
@@ -1648,7 +2413,7 @@ index 000000000..81736161f
 +  }
 +}
 +
-+const itemSchema = z.object({
++const commandItemSchema = z.object({
 +  processId: z.string(),
 +  command: z.string(),
 +  exitCode: z.number(),
@@ -1656,165 +2421,342 @@ index 000000000..81736161f
 +  startedAtMs: z.number(),
 +  completedAtMs: z.number(),
 +});
++const replyItemSchema = z.object({
++  agentThreadId: z.string(),
++  agentPath: z.string(),
++  completedAtMs: z.number().nullish(),
++});
++
++/** A turn of the root thread. */
++interface Turn {
++  active: boolean;
++  completed: boolean;
++  /** Its prompt held nothing but messages from here. */
++  isNotice: boolean;
++  /** Bytes in the rollout file when it began. Zero when unknown. */
++  rolloutSize: number;
++}
++
++type Result = {
++  /** The turn that started the command, or in which the sub-agent began. */
++  startedIn: Turn | null;
++} & ({ command: EndedCommand } | { reply: SubAgentReply });
 +
 +/**
-+ * Keeps the root thread's commands that end while a turn runs, and at the end of a completed
-+ * turn finds those whose output the agent never read. Each command is looked at once.
++ * Keeps the results of the root thread's background work and finds those the agent never got:
++ * output of commands and replies of sub-agents. One that arrives after a completed turn is
++ * unread. One that arrives during a turn is looked up in the rollout file once that turn has
++ * completed. Each is looked at once.
 + */
-+export class CodexUnreadCommands {
++export class CodexUnreadResults {
 +  private threadId: string | null = null;
-+  private turnActive = false;
-+  private turnCount = 0;
-+  private promptIsNotice = false;
-+  private turnIsNotice = false;
-+  private endedInTurn: EndedCommand[] = [];
-+  /** Ended in a completed turn and not looked at yet. */
-+  private waiting: EndedCommand[] = [];
-+  private checkDue = false;
++  private turn: Turn | null = null;
++  private readonly turns = new Map<string, Turn>();
++  private nextPrompt: Pick<Turn, "isNotice" | "rolloutSize"> | null = null;
++  private readonly subAgents = new Map<string, { startedIn: Turn | null; reply: string }>();
++  private arrivedInTurn: Result[] = [];
++  /** Looked up at the end of the next turn that may lead to a message. */
++  private waiting: Result[] = [];
++  private lookupDue = false;
++  /** Arrived after a completed turn, for the next message. */
++  private late: Result[] = [];
++  /** The last turn, while the results of its lookup are awaited. */
++  private lookingUp: Turn | null = null;
++  /** What each message that no turn has followed yet is about. */
++  private readonly announced = new Map<string, Result[]>();
++  /** Commands Paseo is stopping or has stopped, with the result of one that ended meanwhile. */
++  private readonly stops = new Map<string, { confirmed: boolean; ended: Result | null }>();
++
++  /** `onLate` is called when `check` has something new to return although no turn ended. */
++  constructor(private readonly onLate: () => void) {}
 +
 +  clear(): void {
 +    this.threadId = null;
-+    this.turnActive = false;
-+    this.turnCount += 1;
-+    this.promptIsNotice = false;
-+    this.turnIsNotice = false;
-+    this.endedInTurn = [];
++    this.turn = null;
++    this.turns.clear();
++    this.nextPrompt = null;
++    this.subAgents.clear();
++    this.arrivedInTurn = [];
 +    this.waiting = [];
-+    this.checkDue = false;
++    this.lookupDue = false;
++    this.late = [];
++    this.lookingUp = null;
++    this.announced.clear();
++    this.stops.clear();
 +  }
 +
-+  /** `isNotice` is true when the prompt holds nothing but a notice from here. */
-+  promptSubmitted(isNotice: boolean): void {
-+    this.promptIsNotice = isNotice;
++  promptSubmitted(prompt: Pick<Turn, "isNotice" | "rolloutSize">): void {
++    this.nextPrompt = prompt;
 +  }
 +
 +  promptSteered(): void {
-+    this.promptIsNotice = false;
-+    this.turnIsNotice = false;
++    if (this.nextPrompt) this.nextPrompt.isNotice = false;
++    if (this.turn) this.turn.isNotice = false;
 +  }
 +
-+  turnStarted(threadId: string): void {
-+    if (this.threadId !== threadId) this.waiting = [];
++  turnStarted(threadId: string, turnId: string): void {
++    if (this.threadId === threadId) {
++      this.waiting.push(...this.late);
++    } else {
++      this.waiting = [];
++      this.announced.clear();
++    }
 +    this.threadId = threadId;
-+    this.turnActive = true;
-+    this.turnCount += 1;
-+    this.turnIsNotice = this.promptIsNotice;
-+    this.promptIsNotice = false;
-+    this.endedInTurn = [];
-+    this.checkDue = false;
++    this.turn = {
++      active: true,
++      completed: false,
++      ...(this.nextPrompt ?? { isNotice: false, rolloutSize: 0 }),
++    };
++    this.turns.set(turnId, this.turn);
++    this.nextPrompt = null;
++    this.arrivedInTurn = [];
++    this.late = [];
++    this.lookupDue = false;
 +  }
 +
-+  commandEnded(item: unknown): void {
-+    if (!this.turnActive) return;
-+    const { success, data } = itemSchema.safeParse(item);
++  /** What arrived in a turn that was stopped or failed is dropped. */
++  turnEnded({ completed }: { completed: boolean }): void {
++    if (!this.turn?.active) return;
++    this.turn.active = false;
++    this.turn.completed = completed;
++    if (completed) this.waiting.push(...this.arrivedInTurn);
++    this.lookupDue = completed;
++    this.arrivedInTurn = [];
++  }
++
++  subAgentTurnStarted(threadId: string): void {
++    this.subAgents.set(threadId, { startedIn: this.turn, reply: "" });
++  }
++
++  subAgentSaid(threadId: string, text: string): void {
++    const startedIn = this.subAgents.get(threadId)?.startedIn ?? this.turn;
++    this.subAgents.set(threadId, { startedIn, reply: text });
++  }
++
++  commandEnded({ id, turnId, item }: { id: string; turnId: string | null; item: unknown }): void {
++    const { success, data } = commandItemSchema.safeParse(item);
 +    if (!success) return;
-+    this.endedInTurn.push({
-+      processId: data.processId,
-+      command: data.command,
-+      exitCode: data.exitCode,
-+      output: data.aggregatedOutput ?? "",
-+      startedAtMs: data.startedAtMs,
-+      endedAtMs: data.completedAtMs,
++    const result: Result = {
++      startedIn: (turnId && this.turns.get(turnId)) || null,
++      command: {
++        processId: data.processId,
++        command: data.command,
++        exitCode: data.exitCode,
++        output: lastLines(data.aggregatedOutput ?? "").join("\n"),
++        startedAtMs: data.startedAtMs,
++        endedAtMs: data.completedAtMs,
++      },
++    };
++    const stop = this.stops.get(id);
++    if (!stop) this.arrived(result);
++    else if (stop.confirmed) this.stops.delete(id);
++    else stop.ended = result;
++  }
++
++  replyArrived(item: unknown): void {
++    const { success, data } = replyItemSchema.safeParse(item);
++    if (!success) return;
++    const subAgent = this.subAgents.get(data.agentThreadId);
++    this.arrived({
++      startedIn: subAgent?.startedIn ?? null,
++      reply: {
++        agentPath: data.agentPath,
++        text: subAgent?.reply ?? "",
++        endedAtMs: data.completedAtMs ?? Date.now(),
++      },
 +    });
 +  }
 +
-+  /**
-+   * What ended in a turn that was stopped or failed is dropped. A turn that only answers a
-+   * notice does not lead to another one; its commands wait for the next turn's end.
-+   */
-+  turnEnded({ completed }: { completed: boolean }): void {
-+    if (completed && this.turnActive) {
-+      this.waiting.push(...this.endedInTurn);
-+      this.checkDue = !this.turnIsNotice && this.waiting.length > 0;
++  /** Call it before Codex is asked, because the command's end can be reported first. */
++  stopRequested(id: string): void {
++    this.stops.set(id, { confirmed: false, ended: null });
++  }
++
++  /** Nobody waits for the output of a command that was stopped, whatever its exit code. */
++  stopAnswered(id: string, stopped: boolean): void {
++    const stop = this.stops.get(id);
++    if (!stop) return;
++    if (stopped && !stop.ended) {
++      stop.confirmed = true;
++      return;
 +    }
-+    this.turnActive = false;
-+    this.endedInTurn = [];
++    this.stops.delete(id);
++    if (!stopped && stop.ended) this.arrived(stop.ended);
++  }
++
++  /** Work started in a turn that only answers a message does not lead to another by itself. */
++  private arrived(result: Result): void {
++    if (this.turn?.active) {
++      this.arrivedInTurn.push(result);
++    } else if (!this.turn?.completed || result.startedIn?.isNotice) {
++      this.waiting.push(result);
++    } else if (!("command" in result) || !STOPPED_EXIT_CODES.has(result.command.exitCode)) {
++      this.late.push(result);
++      this.onLate();
++    }
++  }
++
++  /**
++   * Another turn has started. `withdraw` returns whether the message was still unsent; what it
++   * was about is then looked up at the end of that turn.
++   */
++  takeBack(withdraw: (messageId: string) => boolean): void {
++    for (const [messageId, results] of this.announced) {
++      if (withdraw(messageId)) this.waiting.push(...results);
++    }
++    this.announced.clear();
 +  }
 +
 +  /**
 +   * Null when there is nothing to look at. If another turn starts during the check, its result
-+   * is dropped and the commands wait for that turn's end.
++   * is dropped and everything waits for that turn's end.
 +   */
 +  check(input: {
 +    readRolloutPath: () => Promise<string | null | undefined>;
 +    isTurnStarting: () => boolean;
 +    onSkipped: (reason: unknown) => void;
 +  }): Promise<UnreadOutputNotice | null> | null {
-+    if (!this.checkDue) return null;
-+    this.checkDue = false;
-+    return this.findUnread(input);
++    const { turn } = this;
++    if (!turn || turn.active || this.lookingUp === turn) return null;
++    const due = this.lookupDue
++      ? this.waiting.filter(({ startedIn }) => !turn.isNotice || !startedIn?.isNotice)
++      : [];
++    this.lookupDue = false;
++    if (due.length === 0 && this.late.length === 0) return null;
++    this.lookingUp = turn;
++    return this.findUnread(turn, due, input);
 +  }
 +
-+  private async findUnread({
-+    readRolloutPath,
-+    isTurnStarting,
-+    onSkipped,
-+  }: Parameters<CodexUnreadCommands["check"]>[0]): Promise<UnreadOutputNotice | null> {
-+    const { threadId, turnCount } = this;
-+    let unread: EndedCommand[] = [];
++  private async findUnread(
++    turn: Turn,
++    due: readonly Result[],
++    { readRolloutPath, isTurnStarting, onSkipped }: Parameters<CodexUnreadResults["check"]>[0],
++  ): Promise<UnreadOutputNotice | null> {
++    let unread: Result[] = [];
 +    try {
-+      const rolloutPath = await readRolloutPath();
-+      if (!rolloutPath) throw new Error("Codex did not report where it records the thread");
-+      unread = findUnreadCommands(await readToolUseLines(rolloutPath), this.waiting);
++      if (due.length > 0) unread = await lookUp(await readRolloutPath(), due);
 +    } catch (error) {
-+      if (this.turnCount === turnCount) onSkipped(error);
++      if (this.turn === turn) onSkipped(error);
 +    }
-+    if (this.turnCount !== turnCount || isTurnStarting()) return null;
-+    this.waiting = [];
-+    return unread.length > 0 ? formatNotice(threadId, unread) : null;
++    if (this.turn !== turn) return null;
++    this.lookingUp = null;
++    if (isTurnStarting()) return null;
++    this.waiting = this.waiting.filter((result) => !due.includes(result));
++    unread.push(...this.late);
++    this.late = [];
++    if (unread.length === 0) return null;
++    const notice = formatNotice(unread);
++    this.announced.set(notice.messageId, unread);
++    return notice;
 +  }
++}
++
++async function lookUp(
++  rolloutPath: string | null | undefined,
++  results: readonly Result[],
++): Promise<Result[]> {
++  if (!rolloutPath) throw new Error("Codex did not report where it records the thread");
++  const { commands, replies } = byKind(results);
++  const start = Math.min(...results.map(({ startedIn }) => startedIn?.rolloutSize ?? 0));
++  const lines = await readRolloutLines(
++    rolloutPath,
++    start,
++    (line) => isToolUseLine(line) || (replies.length > 0 && isReplyLine(line)),
++  );
++  const unread = new Set<unknown>([
++    ...findUnreadCommands(lines, commands),
++    ...findUnreceivedReplies(lines, replies),
++  ]);
++  return results.filter((result) =>
++    unread.has("command" in result ? result.command : result.reply),
++  );
++}
++
++function byKind(results: readonly Result[]) {
++  return {
++    commands: results.flatMap((result) => ("command" in result ? [result.command] : [])),
++    replies: results.flatMap((result) => ("reply" in result ? [result.reply] : [])),
++  };
 +}
 +
 +const MAX_COMMAND_LENGTH = 120;
++/** The replies seen so far stay under 3,000 characters. */
++const MAX_REPLY_LENGTH = 10_000;
 +
-+function formatNotice(
-+  threadId: string | null,
-+  unread: readonly EndedCommand[],
-+): UnreadOutputNotice {
-+  const commands = unread.map(({ processId, command, exitCode }) => {
-+    const text = collapseSpace(normalizeCommandExecutionCommand(command) ?? command);
-+    const shown =
-+      text.length > MAX_COMMAND_LENGTH ? `${text.slice(0, MAX_COMMAND_LENGTH - 1)}…` : text;
-+    return `- session ${processId}, exit code ${exitCode}: ${shown}`;
-+  });
-+  const key = JSON.stringify([threadId, unread.map((c) => [c.processId, c.endedAtMs])]);
-+  return {
-+    messageId: `unread-output-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`,
-+    text: [
-+      "These background commands ended during your last turn and you have not read their output:",
-+      ...commands,
-+      "If you still need the output, read it with `write_stdin`: pass the session id and no input.",
-+    ].join("\n"),
-+  };
++function formatNotice(unread: readonly Result[]): UnreadOutputNotice {
++  const { commands, replies } = byKind(unread);
++  const parts = replies.map(({ agentPath, text }) =>
++    text.trim()
++      ? `Sub-agent ${agentPath} finished. Its reply:\n${shorten(text.trim(), MAX_REPLY_LENGTH)}`
++      : `Sub-agent ${agentPath} finished without a reply.`,
++  );
++  if (commands.length > 0) {
++    parts.unshift(
++      [
++        "These background commands ended and you have not read their output:",
++        ...commands.map(({ processId, command, exitCode }) => {
++          const text = collapseSpace(normalizeCommandExecutionCommand(command) ?? command);
++          return `- session ${processId}, exit code ${exitCode}: ${shorten(text, MAX_COMMAND_LENGTH)}`;
++        }),
++        "If you still need the output, read it with `write_stdin`: pass the session id and no input. If the session id is unknown, the output is gone.",
++      ].join("\n"),
++    );
++  }
++  return { messageId: `unread-output-${randomUUID()}`, text: parts.join("\n\n") };
++}
++
++function shorten(text: string, maxLength: number): string {
++  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
 +}
 diff --git a/packages/server/src/server/agent/unread-output.ts b/packages/server/src/server/agent/unread-output.ts
 new file mode 100644
-index 000000000..f628f695d
+index 000000000..64fe53dcd
 --- /dev/null
 +++ b/packages/server/src/server/agent/unread-output.ts
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,45 @@
 +import { fingerprintRequest } from "../message-receipts/index.js";
 +import type { AgentMessageDelivery } from "./agent-messages/index.js";
 +import type { UnreadOutputNotice } from "./agent-sdk-types.js";
 +import type { AgentStorage } from "./agent-storage.js";
 +
-+export type UnreadOutputHandler = (agentId: string, notice: UnreadOutputNotice) => Promise<void>;
++export interface UnreadOutputHandler {
++  /** Queues the notice for the agent; it is sent when no turn runs. */
++  announce(agentId: string, notice: UnreadOutputNotice): Promise<void>;
++  /** False when the notice is on its way to the agent or has reached it. */
++  withdraw(agentId: string, messageId: string): boolean;
++}
 +
-+/** Queues the notice for the agent; it is sent when no turn runs. */
 +export function createUnreadOutputHandler(deps: {
 +  agentStorage: Pick<AgentStorage, "get">;
-+  messages: () => Pick<AgentMessageDelivery, "enqueue">;
++  messages: () => Pick<AgentMessageDelivery, "enqueue" | "withdrawPending">;
 +}): UnreadOutputHandler {
-+  return async (agentId, { messageId, text }) => {
-+    if ((await deps.agentStorage.get(agentId))?.archivedAt) return;
-+    await deps.messages().enqueue({
-+      recipientId: agentId,
-+      messageId,
-+      fingerprint: fingerprintRequest({ kind: "unread-command-output", text }),
-+      source: { kind: "unread-command-output" },
-+      text,
-+      unarchive: false,
-+    });
++  /** Notices that `withdraw` cannot find in the queue yet. */
++  const beforeQueue = new Set<string>();
++  return {
++    async announce(agentId, { messageId, text }) {
++      beforeQueue.add(messageId);
++      let isWanted = false;
++      try {
++        isWanted = !(await deps.agentStorage.get(agentId))?.archivedAt;
++      } finally {
++        isWanted = beforeQueue.delete(messageId) && isWanted;
++      }
++      if (!isWanted) return;
++      await deps.messages().enqueue({
++        recipientId: agentId,
++        messageId,
++        fingerprint: fingerprintRequest({ kind: "unread-command-output", text }),
++        source: { kind: "unread-command-output" },
++        text,
++        unarchive: false,
++      });
++    },
++    withdraw(agentId, messageId) {
++      return (
++        beforeQueue.delete(messageId) ||
++        deps.messages().withdrawPending(agentId, (_source, id) => id === messageId) > 0
++      );
++    },
 +  };
 +}
 diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
