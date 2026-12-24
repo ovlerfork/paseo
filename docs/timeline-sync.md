@@ -35,7 +35,7 @@ History is stored in `paseo.db` ([data-model.md](data-model.md#daemon-database))
 - **Canonical identity:** Accepted human prompts carrying `clientMessageId` record that exact ID as the immutable wire `messageId`. The daemon stamps `author` from the session account, never the request.
 - **Liveness carry-over:** `nextTurnPending: true` keeps turn liveness active across queued follow-up drain until the claim releases.
 - **Trailing message markers:** Delivered text starts at character 0 (preserving slash commands), unescaped, with a trailing `<paseo-message ... length="N"/>` marker bounded from the end. Legacy leading `<paseo-system>` envelopes remain behind `COMPAT(leadingPaseoSystemEnvelope)`.
-- **Message vs tool call:** Peer messages (`agent_message`) and notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`, `heartbeat`, change-request updates) are tool calls, never `user_message.author`. Register new turn-triggering tool names in `isTimelineTurnTrigger`.
+- **Message vs tool call:** Peer messages (`agent_message`) and notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`, `heartbeat`, change-request updates, `unread_command_output`) are tool calls, never `user_message.author`. Register new turn-triggering tool names in `isTimelineTurnTrigger`.
 
 ## Selective delivery
 
