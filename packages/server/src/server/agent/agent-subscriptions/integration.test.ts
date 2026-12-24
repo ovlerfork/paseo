@@ -20,7 +20,9 @@ import type {
   AgentSession,
   AgentSessionConfig,
   AgentStreamEvent,
+  UnreadOutputNotice,
 } from "../agent-sdk-types.js";
+import { createUnreadOutputHandler } from "../unread-output.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
@@ -76,6 +78,11 @@ class ControllableSession implements AgentSession {
   readonly turns: TurnRecord[] = [];
   readonly steers: string[] = [];
   pendingWakeup = false;
+  /** What the next look for unread output resolves to. */
+  unreadOutput: Promise<UnreadOutputNotice | null> | null = null;
+  /** The notice to take back when a turn starts, then whether that worked. */
+  sentNotice: string | null = null;
+  tookBack: boolean | null = null;
   canSteer: boolean;
   readonly provider: string;
   readonly config: AgentSessionConfig;
@@ -98,6 +105,33 @@ class ControllableSession implements AgentSession {
 
   hasPendingWakeup(): boolean {
     return this.pendingWakeup;
+  }
+
+  checkUnreadOutput(): Promise<UnreadOutputNotice | null> | null {
+    const check = this.unreadOutput;
+    this.unreadOutput = null;
+    return check;
+  }
+
+  takeBackUnreadOutput(withdraw: (messageId: string) => boolean): void {
+    if (this.sentNotice) this.tookBack = withdraw(this.sentNotice);
+    this.sentNotice = null;
+  }
+
+  /** A result of the agent's own work arrives while no turn runs. */
+  announceLate(notice: UnreadOutputNotice): void {
+    this.unreadOutput = Promise.resolve(notice);
+    this.push({ type: "unread_output", provider: this.provider });
+  }
+
+  runsCommands(...ids: string[]): void {
+    const items = ids.map((id) => ({
+      id,
+      kind: "shell" as const,
+      canStop: true,
+      description: null,
+    }));
+    this.push({ type: "background_work", provider: this.provider, items });
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -346,6 +380,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       ...observation,
     });
     manager.setAwaitedAgents(subscriptions);
+    manager.setUnreadOutputHandler(
+      createUnreadOutputHandler({ agentStorage: storage, messages: () => delivery }),
+    );
     await delivery.start(
       options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
     );
@@ -979,6 +1016,277 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await daemon.close();
     }
   });
+
+  const unreadNotice = { messageId: "unread-1", text: "- session 4201, exit code 0: make check" };
+  const isUnreadNotice = (prompt: string) =>
+    parseAgentMessages(prompt)?.[0]?.source?.kind === "unread-command-output";
+
+  async function openWatchedWorker(onNotice: string | null, options = { manualTimers: false }) {
+    const home = await mkdtemp(join(tmpdir(), "subs-unread-output-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      ...options,
+      onTurnStart: (_agentId, turn) => (isUnreadNotice(turn.prompt) ? onNotice : null),
+    });
+    const parent = await daemon.createAgent("Parent");
+    const worker = await daemon.createAgent("Worker");
+    await daemon.subscribeAndPrompt(parent.id, worker.id, "Do the work", "queue");
+    if (options.manualTimers) await daemon.tickTimers();
+    await until(() => worker.session.turns.length === 1);
+    return { daemon, parent, worker };
+  }
+
+  test("unread output: the waiting parent gets the report and the reply to the message in one notice", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      const found = deferred<UnreadOutputNotice | null>();
+      worker.session.unreadOutput = found.promise;
+      worker.session.completeTurn("The full report.");
+      await until(() => daemon.manager.getAgent(worker.id)?.lifecycle === "idle");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(daemon.notificationsReceived(parent.session)).toBe(0);
+
+      found.resolve(unreadNotice);
+      await until(() => worker.session.turns.length === 2);
+      worker.session.completeTurn("The check passed.");
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      expect(worker.session.turns).toHaveLength(2);
+      expect(parent.session.turns[0]!.prompt).toContain("The full report.\n\nThe check passed.");
+      expect(await daemon.manager.getLastAssistantMessage(worker.id)).toBe(
+        "The full report.\n\nThe check passed.",
+      );
+
+      const { rows } = await daemon.manager.fetchTimeline(worker.id, { limit: 0 });
+      const text = unreadNotice.text;
+      expect(rows.map(({ item }) => item).filter((item) => "name" in item)).toMatchObject([
+        { name: "agent_message" },
+        { name: "unread_command_output", detail: { type: "plain_text", text } },
+      ]);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(daemon.notificationsReceived(parent.session)).toBe(1);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: the parent gets the report when the reply to the message is stopped", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      worker.session.unreadOutput = Promise.resolve(unreadNotice);
+      worker.session.completeTurn("The full report.");
+      await until(() => worker.session.turns.length === 2);
+      await daemon.manager.cancelAgentRun(worker.id);
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      expect(parent.session.turns[0]!.prompt).toContain("The full report.");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: the parent gets the report when nothing was left unread", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      worker.session.unreadOutput = Promise.resolve(null);
+      worker.session.completeTurn("The full report.");
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      expect(parent.session.turns[0]!.prompt).toContain("The full report.");
+      expect(worker.session.turns).toHaveLength(1);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: a parent waiting for commands gets one notice with every reply", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      const { session } = worker;
+      session.runsCommands("first", "second");
+      session.completeTurn("The full report.");
+      session.announceLate({ messageId: "late-1", text: "first ended" });
+      session.runsCommands("second");
+      await until(() => session.turns.length === 2);
+      session.completeTurn("The first passed.");
+      session.announceLate({ messageId: "late-2", text: "second ended" });
+      session.runsCommands();
+      await until(() => session.turns.length === 3);
+      expect(daemon.notificationsReceived(parent.session)).toBe(0);
+      session.completeTurn("The second passed.");
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      expect(parent.session.turns[0]!.prompt).toContain(
+        "The full report.\n\nThe first passed.\n\nThe second passed.",
+      );
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["prompt", "autonomous turn"])(
+    "unread output: the parent gets the report when a %s takes the message back",
+    async (kind) => {
+      const { daemon, parent, worker } = await openWatchedWorker(null);
+      try {
+        const { session } = worker;
+        session.unreadOutput = Promise.resolve(unreadNotice);
+        session.sentNotice = unreadNotice.messageId;
+        session.completeTurn("The full report.");
+        await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 1);
+        if (kind === "prompt") void daemon.manager.runAgent(worker.id, "And then the docs");
+        else session.startAutonomousTurn();
+        await until(() => session.tookBack !== null);
+        expect(session.tookBack).toBe(true);
+        expect(daemon.notificationsReceived(parent.session)).toBe(0);
+        await until(() => daemon.manager.getAgent(worker.id)?.lifecycle === "running");
+        session.completeTurn("Docs done.");
+        await until(() => daemon.notificationsReceived(parent.session) === 1);
+        expect(parent.session.turns[0]!.prompt).toContain("The full report.\n\nDocs done.");
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+
+  test("unread output: a parent that has the report does not get it again after a late reply", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      worker.session.completeTurn("The full report.");
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      parent.session.completeTurn("Noted.");
+      worker.session.announceLate({ messageId: "late-1", text: "Sub-agent finished" });
+      await until(() => worker.session.turns.length === 2);
+      worker.session.completeTurn("The sub-agent agrees.");
+      await until(() => daemon.notificationsReceived(parent.session) === 2);
+      expect(parent.session.turns[1]!.prompt).toContain("The sub-agent agrees.");
+      expect(parent.session.turns[1]!.prompt).not.toContain("The full report.");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: a parent told before a command was listed does not get the report again", async () => {
+    const { daemon, parent, worker } = await openWatchedWorker(null);
+    try {
+      const { session } = worker;
+      session.completeTurn("The full report.");
+      await until(() => daemon.notificationsReceived(parent.session) === 1);
+      parent.session.completeTurn("Noted.");
+      session.runsCommands("late");
+      const other = await daemon.createAgent("Other");
+      await daemon.subscriptions.subscribe({
+        subscriberAgentId: other.id,
+        targetAgentId: worker.id,
+        initialState: { kind: "active" },
+      });
+      session.announceLate({ messageId: "late-1", text: "late ended" });
+      session.runsCommands();
+      await until(() => session.turns.length === 2);
+      session.completeTurn("The check passed.");
+      await until(() => daemon.notificationsReceived(parent.session) === 2);
+      await until(() => daemon.notificationsReceived(other.session) === 1);
+      expect(parent.session.turns[1]!.prompt).toContain("The check passed.");
+      expect(parent.session.turns[1]!.prompt).not.toContain("The full report.");
+      expect(other.session.turns[0]!.prompt).toContain("The full report.\n\nThe check passed.");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: results that arrive before the message is sent share its turn", async () => {
+    const { daemon, worker } = await openWatchedWorker("Noted.", { manualTimers: true });
+    try {
+      worker.session.completeTurn("The full report.");
+      worker.session.announceLate({ messageId: "late-1", text: "first ended" });
+      await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 1);
+      worker.session.announceLate({ messageId: "late-2", text: "second ended" });
+      await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 2);
+      await daemon.tickTimers();
+      await until(() => worker.session.turns.length === 2);
+      expect(worker.session.turns[1]!.prompt).toContain("first ended");
+      expect(worker.session.turns[1]!.prompt).toContain("second ended");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["prompt", "autonomous turn"])(
+    "unread output: a %s that starts first takes the message back",
+    async (kind) => {
+      const { daemon, worker } = await openWatchedWorker("Noted.", { manualTimers: true });
+      try {
+        const { session } = worker;
+        session.completeTurn("The full report.");
+        session.announceLate({ messageId: "late-1", text: "first ended" });
+        session.sentNotice = "late-1";
+        await until(() => daemon.delivery.pendingMessageIds(worker.id).length === 1);
+        expect(daemon.delivery.hasPending(worker.id)).toBe(true);
+
+        if (kind === "prompt") void daemon.manager.runAgent(worker.id, "And then the docs");
+        else session.startAutonomousTurn();
+        await until(() => session.tookBack !== null);
+        expect(session.tookBack).toBe(true);
+        expect(daemon.delivery.hasPending(worker.id)).toBe(false);
+        session.completeTurn("Docs done.");
+        await until(() => daemon.manager.getAgent(worker.id)?.lifecycle === "idle");
+        await daemon.tickTimers();
+        expect(session.turns.some(({ prompt }) => isUnreadNotice(prompt))).toBe(false);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+
+  test("unread output: the message is not taken back by the turn it starts", async () => {
+    const { daemon, worker } = await openWatchedWorker(null);
+    try {
+      worker.session.completeTurn("The full report.");
+      worker.session.sentNotice = "late-1";
+      worker.session.announceLate({ messageId: "late-1", text: "first ended" });
+      await until(() => worker.session.tookBack !== null);
+      expect(worker.session.tookBack).toBe(false);
+      expect(isUnreadNotice(worker.session.turns[1]!.prompt)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("unread output: the user's queued message stays as written and is sent", async () => {
+    const { daemon, worker } = await openWatchedWorker("Noted.");
+    try {
+      await daemon.sendHumanPrompt(worker.id, "And then the docs");
+      worker.session.unreadOutput = Promise.resolve(unreadNotice);
+      worker.session.completeTurn("The full report.");
+      await until(() => worker.session.turns.length >= 2);
+      if (!isUnreadNotice(worker.session.turns[1]!.prompt))
+        worker.session.completeTurn("Docs done.");
+      await until(() => worker.session.turns.length === 3);
+      const prompts = worker.session.turns.slice(1).map(({ prompt }) => prompt);
+      expect(prompts.filter(isUnreadNotice)).toHaveLength(1);
+      expect(prompts).toContain("And then the docs");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["archiveAgent", "closeAgent"] as const)(
+    "unread output: %s during the check sends nothing",
+    async (end) => {
+      const { daemon, worker } = await openWatchedWorker("Noted.");
+      try {
+        const found = deferred<UnreadOutputNotice | null>();
+        worker.session.unreadOutput = found.promise;
+        worker.session.completeTurn("The full report.");
+        await until(() => daemon.manager.hasPendingWakeup(worker.id));
+        await daemon.manager[end](worker.id);
+        found.resolve(unreadNotice);
+        await until(() => !daemon.manager.hasPendingWakeup(worker.id));
+        expect(daemon.delivery.hasPending(worker.id)).toBe(false);
+        expect(worker.session.turns).toHaveLength(1);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
 
   test("an agent still waiting for its restart resume has local root work", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
