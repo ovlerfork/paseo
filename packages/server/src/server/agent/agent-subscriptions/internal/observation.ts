@@ -85,7 +85,8 @@ export function createSubscriptionObservation(input: {
         signal.addEventListener("abort", stop, { once: true });
         return {
           current: readCurrent(),
-          readTurnReply: (turnId) => agentManager.getLastAssistantMessage(agentId, turnId),
+          readTurnReply: (turnId, heardTurnId) =>
+            agentManager.getLastAssistantMessage(agentId, turnId, heardTurnId),
           release: async () => {
             signal.removeEventListener("abort", stop);
             unsubscribe();

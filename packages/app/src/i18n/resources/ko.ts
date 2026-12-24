@@ -272,6 +272,7 @@ export const ko: TranslationResources = {
       agentClosed: "{{title}} 종료됨",
       changeRequestUpdate: "PR 업데이트",
       changeRequestUpdate_mr: "MR 업데이트",
+      unreadCommandOutput: "읽지 않은 백그라운드 결과",
       switchesTo: "{{provider}}(으)로 전환",
       attachmentCount_one: "첨부 파일 {{count}}개",
       attachmentCount_other: "첨부 파일 {{count}}개",
