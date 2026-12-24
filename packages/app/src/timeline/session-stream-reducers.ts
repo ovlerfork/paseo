@@ -2110,7 +2110,11 @@ interface StreamStatePatch {
   taskSnapshot?: TodoEntry[];
 }
 
-const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
+const DELIVERED_TOOL_CALL_PREFIXES = [
+  "paseo-agent-message:",
+  "paseo-change-request:",
+  "paseo-unread-output:",
+] as const;
 
 function extractDeliveredQueueMessageIds(events: readonly AgentStreamReducerEvent[]): string[] {
   const ids: string[] = [];
