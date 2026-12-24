@@ -3,7 +3,9 @@ import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
-import { CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { CodexUnreadResults } from "./codex/unread-results.js";
+import { isUnreadCommandOutputPrompt } from "../agent-messages/index.js";
 import {
   type CodexPromptInput,
   type CodexSkillPromptBlock,
@@ -46,6 +48,7 @@ import {
   type AgentStreamEvent,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
+  type UnreadOutputNotice,
   type AgentUsage,
   type FetchCatalogOptions,
   type ImportableProviderSession,
@@ -4024,6 +4027,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   } | null = null;
   private client: CodexAppServerClient | null = null;
   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
+  private readonly unreadResults = new CodexUnreadResults(() =>
+    this.emitEvent({ type: "unread_output", provider: CODEX_PROVIDER }),
+  );
+  /** Where Codex said it records the thread. */
+  private rollout: { threadId: string; path: string } | null = null;
   private threadRollbackAvailable = true;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private startupEvents: AgentStreamEvent[] | null = null;
@@ -4430,6 +4438,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreadResults.clear();
     this.terminalProcessIdsByTurnId.clear();
     this.currentThreadId = this.savedCurrentThreadId();
   }
@@ -4438,6 +4447,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreadResults.clear();
     const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
     this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
     if (hasActiveRootTurn) {
@@ -4892,6 +4902,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
         this.applyImportedThreadSettings(response);
+        this.rememberRollout(response);
       }
     } catch (error) {
       const threadId = this.currentThreadId;
@@ -4908,6 +4919,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
         this.applyImportedThreadSettings(response);
+        this.rememberRollout(response);
         this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
       } else {
         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
@@ -5266,12 +5278,17 @@ export class CodexAppServerAgentSession implements AgentSession {
         hasDeveloperInstructions: turnStart.hasDeveloperInstructions,
         hasCodexConfig: turnStart.hasCodexConfig,
       });
+      const rolloutSize = await this.readRolloutSize();
       // The interrupted turn's commands end before this turn begins, so none of them
       // outlives it into the new turn.
       await this.waitForInterruptedTurnCleanup();
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
+      this.unreadResults.promptSubmitted({
+        isNotice: isUnreadCommandOutputPrompt(prompt),
+        rolloutSize,
+      });
       const turnStartResponse = await client.request(
         "turn/start",
         turnStart.params,
@@ -5399,6 +5416,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
       : null;
     if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
+    this.unreadResults.promptSteered();
     try {
       const response = await admission.client.request(
         "turn/steer",
@@ -6266,11 +6284,59 @@ export class CodexAppServerAgentSession implements AgentSession {
   private settleInterruptedTurn(): void {
     this.clearPendingPermissions();
     this.completePendingRootCompactions();
+    this.unreadResults.turnEnded({ completed: false });
     this.finishInterruptedTurn();
   }
 
-  stopBackgroundWork(id: string): Promise<void> {
-    return this.background.stopItem(id);
+  checkUnreadOutput(): Promise<UnreadOutputNotice | null> | null {
+    const { client, currentThreadId: threadId } = this;
+    if (!client || !threadId) return null;
+    return this.unreadResults.check({
+      readRolloutPath: async () => {
+        const params = { threadId, includeTurns: false };
+        return this.rememberRollout(await client.request("thread/read", params, 10_000));
+      },
+      isTurnStarting: () => this.pendingForegroundStart !== null,
+      onSkipped: (reason) =>
+        this.logger.warn(
+          { err: reason, threadId },
+          "Could not tell whether the agent got the results of its background work",
+        ),
+    });
+  }
+
+  takeBackUnreadOutput(withdraw: (messageId: string) => boolean): void {
+    this.unreadResults.takeBack(withdraw);
+  }
+
+  /** Returns the path in the response, if it has one. */
+  private rememberRollout(response: unknown): string | undefined {
+    const thread = toObjectRecord(toObjectRecord(response)?.thread);
+    const threadId = nonEmptyString(thread?.id);
+    const rolloutPath = nonEmptyString(thread?.path);
+    if (threadId && rolloutPath) this.rollout = { threadId, path: rolloutPath };
+    return rolloutPath;
+  }
+
+  private async readRolloutSize(): Promise<number> {
+    if (!this.rollout || this.rollout.threadId !== this.currentThreadId) return 0;
+    try {
+      return (await fs.stat(this.rollout.path)).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  async stopBackgroundWork(id: string): Promise<void> {
+    let stopped = false;
+    this.unreadResults.stopRequested(id);
+    try {
+      await this.background.stopItem(id, () => {
+        stopped = true;
+      });
+    } finally {
+      this.unreadResults.stopAnswered(id, stopped);
+    }
   }
 
   async canStopRuntime(): Promise<boolean> {
@@ -6390,14 +6456,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     const logContext = { agentId: this.agentId, provider: CODEX_PROVIDER, threadId, turnId };
     await Promise.all(
       processIds.map(async (processId) => {
+        const commandId = backgroundCommandId(threadId, processId);
+        let terminated: unknown = null;
+        this.unreadResults.stopRequested(commandId);
         try {
           const response = await client.request(
             "thread/backgroundTerminals/terminate",
             { threadId, processId },
             INTERRUPTED_TURN_TERMINATE_TIMEOUT_MS,
           );
+          terminated = toObjectRecord(response)?.terminated ?? null;
           this.logger.info(
-            { ...logContext, processId, terminated: toObjectRecord(response)?.terminated ?? null },
+            { ...logContext, processId, terminated },
             "provider.codex.interrupt.terminal_terminated",
           );
         } catch (error) {
@@ -6405,6 +6475,8 @@ export class CodexAppServerAgentSession implements AgentSession {
             { ...logContext, processId, err: error },
             "provider.codex.interrupt.terminal_terminate_failed",
           );
+        } finally {
+          this.unreadResults.stopAnswered(commandId, terminated === true);
         }
       }),
     );
@@ -6476,6 +6548,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async disposeClient(): Promise<void> {
     this.background.stop();
     this.runningShellTurnIds.clear();
+    this.unreadResults.clear();
     const client = this.client;
     this.connectionState = "disconnected";
     this.currentTurnId = null;
@@ -6735,6 +6808,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.cachedRuntimeInfo = null;
     }
     this.currentThreadId = threadId;
+    this.rememberRollout(rawResponse);
     this.instructionSnapshot.recordNewThread(threadId);
   }
 
@@ -6908,6 +6982,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.handleHookCompletedNotification(parsed);
       return;
     }
+    this.observeUnreadResults(parsed);
     const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
     if (route.kind === "pending_sub_agent") {
       this.bufferPendingSubAgentNotification(route.threadId, parsed);
@@ -6932,6 +7007,48 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.observeBackgroundWork(parsed);
     await this.dispatchParsedNotification(parsed);
+  }
+
+  // Sees every thread's notifications in the order Codex sent them, before those of a
+  // sub-agent that is not known yet are held back.
+  private observeUnreadResults(parsed: ParsedCodexNotification): void {
+    const threadId = getCodexNotificationThreadId(parsed) ?? this.currentThreadId;
+    if (!threadId) return;
+    const itemType =
+      parsed.kind === "item_completed" && parsed.source === "item"
+        ? normalizeCodexThreadItemType(parsed.item.type)
+        : null;
+    if (threadId !== this.currentThreadId) {
+      if (parsed.kind === "turn_started") {
+        this.unreadResults.subAgentTurnStarted(threadId);
+      } else if (
+        parsed.kind === "item_completed" &&
+        itemType === "agentMessage" &&
+        parsed.item.phase !== "commentary"
+      ) {
+        this.unreadResults.subAgentSaid(threadId, nonEmptyString(parsed.item.text) ?? "");
+      }
+      return;
+    }
+    if (parsed.kind === "turn_started") {
+      this.unreadResults.turnStarted(threadId, parsed.turnId);
+    } else if (parsed.kind === "turn_completed") {
+      // Codex completes a turn whose prompt a hook rejected; Paseo reports it as failed.
+      const promptRejected = typeof this.turnPromptOutcome === "object";
+      this.unreadResults.turnEnded({
+        completed: parsed.status === "completed" && !promptRejected,
+      });
+    } else if (parsed.kind !== "item_completed") {
+      return;
+    } else if (itemType === "commandExecution" && typeof parsed.item.processId === "string") {
+      this.unreadResults.commandEnded({
+        id: backgroundCommandId(threadId, parsed.item.processId),
+        turnId: parsed.turnId,
+        item: parsed.item,
+      });
+    } else if (itemType === "subAgentActivity" && parsed.item.kind === "completed") {
+      this.unreadResults.replyArrived(parsed.item);
+    }
   }
 
   private observeBackgroundWork(parsed: ParsedCodexNotification): void {
