@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:41:39 +0000
+Subject: [PATCH] fix(docker): add a C toolchain to the Ubuntu sandbox image
+
+Agents in the Ubuntu sandbox build and run C and C++ code, including
+code that links SQLite and zlib. Packages installed by hand are lost when
+the container is recreated, so install them in the image:
+libncurses6, binutils, gcc, g++, libsqlite3-dev, zlib1g-dev and
+libc6-dev, without recommended packages.
+
+The build compiles and runs a C and a C++ program to check the
+toolchain. Images based on another distribution are not changed.
+
+diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
+index e8d6c39b3..1f31265ca 100644
+--- a/docker/base/Dockerfile
++++ b/docker/base/Dockerfile
+@@ -83,6 +83,37 @@ ENV HOME=/home/paseo \
+     PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}
+ ENV PATH="${PNPM_HOME}/bin:${PNPM_HOME}:${PATH}"
+ 
++# The Ubuntu sandbox image also carries a C and C++ toolchain.
++RUN set -eux; \
++    . /etc/os-release; \
++    if [ "${ID}" = ubuntu ]; then \
++      apt-get update; \
++      apt-get install -y --no-install-recommends \
++        binutils \
++        g++ \
++        gcc \
++        libc6-dev \
++        libncurses6 \
++        libsqlite3-dev \
++        zlib1g-dev; \
++      check_dir="$(mktemp -d)"; \
++      printf '%s\n' \
++        '#include <sqlite3.h>' \
++        '#include <stdio.h>' \
++        '#include <zlib.h>' \
++        'int main(void) { printf("C program runs: sqlite %s, zlib %s\n", sqlite3_libversion(), zlibVersion()); return 0; }' \
++        > "${check_dir}/check.c"; \
++      printf '%s\n' \
++        '#include <iostream>' \
++        'int main() { std::cout << "C++ program runs\n"; }' \
++        > "${check_dir}/check.cpp"; \
++      gcc "${check_dir}/check.c" -o "${check_dir}/check-c" -lsqlite3 -lz; \
++      g++ "${check_dir}/check.cpp" -o "${check_dir}/check-cpp"; \
++      "${check_dir}/check-c"; \
++      "${check_dir}/check-cpp"; \
++      rm -rf "${check_dir}" /var/lib/apt/lists/*; \
++    fi
++
+ RUN set -eux; \
+     case "${PASEO_RUNTIME_USER}" in paseo|root) ;; *) echo "Unsupported PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}" >&2; exit 1 ;; esac; \
+     apt-get update; \
