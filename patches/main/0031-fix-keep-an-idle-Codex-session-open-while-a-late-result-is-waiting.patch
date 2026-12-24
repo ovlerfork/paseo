@@ -13,10 +13,10 @@ Such a result now keeps the session open until a later turn completes, or, for
 a reply that arrives during a turn, until that turn sends a later model request.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index b5cff188d..48d2f756b 100644
+index b5cff188d..51283f7b1 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
-@@ -86,6 +86,17 @@ Provider checks follow the signals their runtimes expose:
+@@ -86,6 +86,19 @@ Provider checks follow the signals their runtimes expose:
    demonstrate support by emitting one. Unknown versions stay resident until then.
  - Codex queries background terminals for loaded threads, including native children, and protects
    pending provider requests. App servers without the terminal-list RPC stay resident.
@@ -30,7 +30,9 @@ index b5cff188d..48d2f756b 100644
 +  sent a later model request. A sub-agent's own next completed turn counts for its thread.
 +  Interrupted and failed turns do not count, and commands that Paseo or the user stopped are not
 +  protected. There is no time limit. Output that ends during a turn is not protected, even if the
-+  agent never reads it.
++  agent never reads it. While a Codex agent is held this way, every agent above it, of any provider,
++  stays open too. With a model provider that reports no usage, a reply delivered during a turn stays
++  held after that turn, until a later one completes.
  - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
    inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
    another session's execution veto only when releasing the lease would stop the server; the shared
