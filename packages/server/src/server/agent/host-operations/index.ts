@@ -114,8 +114,12 @@ export interface AgentObservation {
    * not started counts as running. Every frame given to the handler is newer.
    */
   current: ObservedAgent | null;
-  /** The agent's last message in that turn, or its latest message when no turn is given. */
-  readTurnReply(turnId?: string): Promise<string | null>;
+  /**
+   * The agent's last message in that turn, or its latest message when no turn is given. It can
+   * start with the replies of earlier turns whose report was held, but only of those after
+   * `heardTurnId`.
+   */
+  readTurnReply(turnId?: string, heardTurnId?: string | null): Promise<string | null>;
   release(): Promise<void>;
 }
 export interface HostObservation {
