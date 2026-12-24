@@ -273,6 +273,7 @@ export const es: TranslationResources = {
       agentClosed: "{{title}} se cerró",
       changeRequestUpdate: "Actualización de PR",
       changeRequestUpdate_mr: "Actualización de MR",
+      unreadCommandOutput: "Resultados en segundo plano sin leer",
       switchesTo: "Cambia a {{provider}}",
       attachmentCount_one: "{{count}} adjunto",
       attachmentCount_other: "{{count}} adjuntos",
