@@ -353,6 +353,10 @@ export const PASEO_TOOL_CATALOG = {
     label: "Change request update",
     completedLabel: "Change request update",
   },
+  unread_command_output: {
+    label: "Unread background results",
+    completedLabel: "Unread background results",
+  },
 
   // Schedules and heartbeats
   create_schedule: {

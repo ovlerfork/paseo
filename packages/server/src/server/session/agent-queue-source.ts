@@ -35,6 +35,8 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
         kind: "change_request_update",
         url: source.url,
       };
+    case "unread-command-output":
+      return { kind: "unread_command_output" };
   }
 }
 

@@ -155,6 +155,7 @@ import {
   projectAgentMessages,
   type AgentPromptSource,
 } from "./agent-messages/index.js";
+import type { UnreadOutputHandler } from "./unread-output.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
@@ -1394,6 +1395,8 @@ export class AgentManager {
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
   private awaitedAgents?: AwaitedAgents;
+  private readonly unreadOutputChecks = new Map<string, Promise<void>>();
+  private unreadOutput?: UnreadOutputHandler;
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
@@ -2496,7 +2499,52 @@ export class AgentManager {
 
   /** The live session started work that will start another turn by itself. */
   hasPendingWakeup(agentId: string): boolean {
-    return this.agents.get(agentId)?.session.hasPendingWakeup?.() ?? false;
+    return (
+      this.unreadOutputChecks.has(agentId) ||
+      (this.agents.get(agentId)?.session.hasPendingWakeup?.() ?? false)
+    );
+  }
+
+  setUnreadOutputHandler(handler: UnreadOutputHandler): void {
+    this.unreadOutput = handler;
+  }
+
+  private takeBackUnreadOutputOnTurnStart(agent: ActiveManagedAgent, event: AgentStreamEvent) {
+    if (event.type === "turn_started") this.takeBackUnreadOutput(agent);
+  }
+
+  /** A turn that starts before an agent's message is sent may read what the message is about. */
+  private takeBackUnreadOutput({ id, session }: ActiveManagedAgent): void {
+    session.takeBackUnreadOutput?.(
+      (messageId) => this.unreadOutput?.withdraw(id, messageId) ?? false,
+    );
+  }
+
+  /**
+   * The agent counts as waiting for its next turn until its message is queued. `holdsReport`
+   * is true when nobody has heard yet that the last turn ended.
+   */
+  private checkUnreadOutput(agent: ActiveManagedAgent, holdsReport: boolean): void {
+    const { id: agentId, session } = agent;
+    const check = agent.internal ? null : session.checkUnreadOutput?.();
+    if (!check) return;
+    const task = check
+      .then(async (notice) => {
+        if (!notice || this.agents.get(agentId)?.session !== session) return undefined;
+        if (holdsReport && agent.lastSettledTurnId)
+          this.runs.holdReport(agentId, agent.lastSettledTurnId);
+        return this.unreadOutput?.announce(agentId, notice);
+      })
+      .catch((err) => {
+        this.logger.warn({ err, agentId }, "Could not tell an agent about unread output");
+      })
+      .finally(() => {
+        if (this.unreadOutputChecks.get(agentId) !== task) return;
+        this.unreadOutputChecks.delete(agentId);
+        this.dispatch({ type: "waiting_on", agentId });
+      });
+    this.unreadOutputChecks.set(agentId, task);
+    this.trackBackgroundTask(task);
   }
 
   private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
@@ -5672,6 +5720,7 @@ export class AgentManager {
         return;
       }
       const { turnId, effectivePrompt } = startedTurn;
+      this.takeBackUnreadOutput(agent);
 
       agent.pendingTurnClaim = null;
       const turnStartedAt = new Date();
@@ -5910,6 +5959,9 @@ export class AgentManager {
   }
 
   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
+    if (agent.lastSettledTurnId) {
+      this.runs.noteFollowUpTurn(agent.id, turnId, agent.lastSettledTurnId);
+    }
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
   }
@@ -6949,12 +7001,31 @@ export class AgentManager {
     }
   }
 
-  async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
+  /** `heardTurnId` is the last turn the caller has heard about. */
+  async getLastAssistantMessage(
+    agentId: string,
+    turnId?: string,
+    heardTurnId?: string | null,
+  ): Promise<string | null> {
     const scope: TimelineScope = { agentId };
     if (!(await this.timeline.describe(scope))) {
       return null;
     }
-    return await this.timeline.lastAssistantMessage(scope, turnId);
+    const agent = this.agents.get(agentId);
+    const followUp = this.runs.getFollowUpTurn(
+      agentId,
+      turnId ?? agent?.activeForegroundTurnId ?? agent?.lastSettledTurnId,
+    );
+    if (!followUp) return await this.timeline.lastAssistantMessage(scope, turnId);
+    // Whoever waits for the agent hears from it once all these turns are over. A command can be
+    // listed only after the turn's end was reported, so some may have heard of the first ones.
+    const heard = followUp.previousTurnIds.findIndex((id) => id === heardTurnId);
+    const replies: string[] = [];
+    for (const id of [...followUp.previousTurnIds.slice(heard + 1), followUp.turnId]) {
+      const reply = await this.timeline.lastAssistantMessage(scope, id);
+      if (reply !== null) replies.push(reply);
+    }
+    return replies.length > 0 ? replies.join("\n\n") : null;
   }
 
   private getLastAssistantMessageFromTimeline(
@@ -7898,6 +7969,12 @@ export class AgentManager {
       this.publishBackgroundWork(agent.id, items);
       return;
     }
+    if (event.type === "unread_output") {
+      // A command still counts here: the event that takes it off the list comes later.
+      this.checkUnreadOutput(agent, this.getAgentWaitingOn(agent.id) > 0);
+      return;
+    }
+    this.takeBackUnreadOutputOnTurnStart(agent, event);
     // Resolve notice membership before selecting the foreground run's waiters.
     if (event.type === "timeline" && event.item.type === "notification") {
       event = attachManagedTurnIdentity(agent, event, false).event;
@@ -8129,6 +8206,14 @@ export class AgentManager {
     });
 
     let wakeQueuedFollowUp = false;
+    if (
+      event.type === "turn_completed" &&
+      !options?.fromHistory &&
+      terminalDisposition !== "stale"
+    ) {
+      // Before anyone hears that the agent is idle.
+      this.checkUnreadOutput(agent, true);
+    }
     if (isTurnTerminalEvent(event)) {
       wakeQueuedFollowUp = this.finalizeStreamTurn({
         agent,

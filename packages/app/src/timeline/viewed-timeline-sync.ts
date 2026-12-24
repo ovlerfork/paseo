@@ -737,7 +737,8 @@ function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]): 
   if (event.item.type === "tool_call") {
     return (
       event.item.callId.startsWith("paseo-agent-message:") ||
-      event.item.callId.startsWith("paseo-change-request:")
+      event.item.callId.startsWith("paseo-change-request:") ||
+      event.item.callId.startsWith("paseo-unread-output:")
     );
   }
   return false;
