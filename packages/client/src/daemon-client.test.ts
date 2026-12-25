@@ -10239,13 +10239,18 @@ test("hands over the agent summaries of its own request until the response", asy
   });
   clients.push(client);
   const connected = client.connect();
-  mock.triggerOpen({ features: { agentSummaries: true } });
+  mock.triggerOpen({ features: { agentSummaries: true, agentSummariesFilter: true } });
   await connected;
 
   const listed: string[][] = [];
-  const result = client.listAgentSummaries((agents) => listed.push(agents.map(({ id }) => id)));
-  const { type, requestId } = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
-  expect(type).toBe("agent.summaries.list.request");
+  const filter = { cwds: ["/work"], excludeBackground: true };
+  const result = client.listAgentSummaries(
+    (agents) => listed.push(agents.map(({ id }) => id)),
+    filter,
+  );
+  const request = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
+  const { requestId } = request;
+  expect(request).toEqual({ type: "agent.summaries.list.request", requestId, filter });
   const agent = (id: string) => ({
     id,
     provider: "codex",

@@ -192,9 +192,10 @@ MCP `list_agents` with archived agents included, still read every record.
 
 A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
 record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
-`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
-for one of its fields changes, change the indexed expression in `agent-summary-table.ts` too, and add
-a migration that drops the index and creates one with a new name.
+`AgentSummary`, and the daemon passes that text on without parsing it, unless the request has a
+`filter`. When `AgentSummary` or a rule for one of its fields changes, change the indexed expression
+in `agent-summary-table.ts` too, and add a migration that drops the index and creates one with a new
+name. `pendingPermissions` is not in the index: only live agents have any.
 
 The index cannot tell whether a record still fits the schema, and every other reader leaves out one
 that does not. The daemon therefore checks all archived records once after it starts, a few at a

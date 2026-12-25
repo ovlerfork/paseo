@@ -2,8 +2,10 @@ import type { Command } from "commander";
 import { basename } from "node:path";
 import {
   type AgentDirectoryClient,
+  type AgentSummariesClient,
   compareAgentsByUpdate,
   fetchAllAgents,
+  fetchFilteredAgents,
 } from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { shortenHomePath } from "../../utils/paths.js";
@@ -51,7 +53,7 @@ export async function runLsCommand(
 export async function listWorktrees(
   options: WorktreeLsOptions,
   connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<
-    AgentDirectoryClient & {
+    WorktreeAgentsClient & {
       getPaseoWorktreeList(options: { cwd: string }): Promise<{
         error?: { message: string } | null;
         worktrees: { worktreePath: string; branchName?: string | null }[];
@@ -63,11 +65,8 @@ export async function listWorktrees(
   const client = await connect({ target: options.daemonTarget });
 
   try {
-    const worktreeAgentMap = await worktreeAgents(client);
     // Get worktree list from daemon
     const response = await client.getPaseoWorktreeList({ cwd });
-
-    await client.close();
 
     if (response.error) {
       const error: CommandError = {
@@ -76,6 +75,12 @@ export async function listWorktrees(
       };
       throw error;
     }
+
+    const worktreeAgentMap = await worktreeAgents(
+      client,
+      response.worktrees.map((wt) => wt.worktreePath),
+    );
+    await client.close();
 
     const items: WorktreeListItem[] = response.worktrees.map((wt) => ({
       name: extractWorktreeName(wt.worktreePath),
@@ -106,8 +111,13 @@ export async function listWorktrees(
   }
 }
 
-async function worktreeAgents(client: AgentDirectoryClient) {
-  const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
+type WorktreeAgentsClient = AgentDirectoryClient & AgentSummariesClient;
+
+async function worktreeAgents(client: WorktreeAgentsClient, cwds: string[]) {
+  if (cwds.length === 0) return new Map<string, string>();
+  const agents =
+    (await fetchFilteredAgents(client, { cwds, excludeBackground: true })) ??
+    (await fetchAllAgents(client, { filter: { includeArchived: true } }));
 
   agents.sort(compareAgentsByUpdate);
   const worktreeAgentMap = new Map<string, string>();

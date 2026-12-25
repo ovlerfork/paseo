@@ -7,7 +7,12 @@ import {
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
 import { JsonText } from "../json-text.js";
-import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
+import type {
+  AgentSnapshotPayload,
+  AgentSummariesFilter,
+  AgentSummary,
+  ProjectPlacementPayload,
+} from "../messages.js";
 import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
 import {
@@ -774,9 +779,12 @@ export class AgentDirectory {
    * Every agent of `workspaceIds`, archived and background ones included. Almost in the order a
    * client shows them, latest created first, which makes sorting them quick.
    * Archived agents come from an index as JSON, without reading their records.
+   * `filter` picks among those agents. To exclude background ones, the caller also leaves the
+   * background workspaces out of `workspaceIds`.
    */
   async *summaries(
     workspaceIds: ReadonlySet<string>,
+    filter?: AgentSummariesFilter,
   ): AsyncGenerator<AgentSummary[] | JsonText<AgentSummary[]>> {
     const live = this.deps.manager.listAgents();
     const providers = new Set(this.deps.registeredProviders());
@@ -794,7 +802,20 @@ export class AgentDirectory {
       (agent) => !agent.internal && isFiled(agent),
       project,
     );
-    yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
+    const cwds = filter?.cwds && new Set(filter.cwds);
+    const matches = (agent: { cwd: string; background?: boolean }) =>
+      (!cwds || cwds.has(agent.cwd)) && !(filter?.excludeBackground && agent.background);
+    const liveMatches = liveListed.map((agent) => agent.snapshot()).filter(matches);
+    if (filter?.pendingPermissions) {
+      // Only a live agent waits for an answer; a stored one is projected without any request.
+      yield liveMatches
+        .filter((agent) => agent.pendingPermissions.length > 0)
+        .map((agent) =>
+          Object.assign(toAgentSummary(agent), { pendingPermissions: agent.pendingPermissions }),
+        );
+      return;
+    }
+    yield liveMatches.map(toAgentSummary);
 
     let after: AgentSummaryPosition | null = null;
     do {
@@ -803,8 +824,12 @@ export class AgentDirectory {
         limit: SCAN_BATCH_SIZE,
       });
       const archived = batch.archived.filter(isListed).map((agent) => agent.summary);
-      yield new JsonText(`[${archived.join(",")}]`);
-      yield batch.active.filter(isListed).map((record) => toAgentSummary(project(record)));
+      yield filter
+        ? archived.map((summary) => JSON.parse(summary) as AgentSummary).filter(matches)
+        : new JsonText(`[${archived.join(",")}]`);
+      yield batch.active
+        .filter((record) => isListed(record) && matches(record))
+        .map((record) => toAgentSummary(project(record)));
       after = batch.next;
       await yieldToEventLoop();
     } while (after);
