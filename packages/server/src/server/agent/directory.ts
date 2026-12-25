@@ -6,6 +6,7 @@ import {
   textFieldsMatchClass,
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
+import { JsonText } from "../json-text.js";
 import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
 import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
@@ -20,7 +21,6 @@ import { projectStoredStatus } from "./agent-projections.js";
 import {
   AGENT_STATUS_SORT_ORDER,
   compareAgentListItems,
-  projectArchivedSummary,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
   toAgentSummary,
@@ -32,7 +32,11 @@ import type {
   AgentStorage,
   StoredAgentRecord,
 } from "./agent-storage.js";
-import type { AgentSummaryBatch, ArchivedAgentSummaryRow } from "./agent-summary-table.js";
+import type {
+  AgentSummaryBatch,
+  AgentSummaryPosition,
+  ArchivedAgentSummaryRow,
+} from "./agent-summary-table.js";
 
 /**
  * Which background agents a discovery read admits. An agent is effectively background when
@@ -767,10 +771,13 @@ export class AgentDirectory {
   }
 
   /**
-   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
-   * Archived agents come from columns, without reading their records.
+   * Every agent of `workspaceIds`, archived and background ones included. Almost in the order a
+   * client shows them, latest created first, which makes sorting them quick.
+   * Archived agents come from an index as JSON, without reading their records.
    */
-  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
+  async *summaries(
+    workspaceIds: ReadonlySet<string>,
+  ): AsyncGenerator<AgentSummary[] | JsonText<AgentSummary[]>> {
     const live = this.deps.manager.listAgents();
     const providers = new Set(this.deps.registeredProviders());
     const listing = {
@@ -789,18 +796,18 @@ export class AgentDirectory {
     );
     yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
 
-    for (let after: string | null = ""; after !== null; ) {
+    let after: AgentSummaryPosition | null = null;
+    do {
       const batch: AgentSummaryBatch = await this.deps.storage.listSummaryBatch({
         after,
         limit: SCAN_BATCH_SIZE,
       });
-      yield [
-        ...batch.archived.filter(isListed).map(projectArchivedSummary),
-        ...batch.active.filter(isListed).map((record) => toAgentSummary(project(record))),
-      ];
+      const archived = batch.archived.filter(isListed).map((agent) => agent.summary);
+      yield new JsonText(`[${archived.join(",")}]`);
+      yield batch.active.filter(isListed).map((record) => toAgentSummary(project(record)));
       after = batch.next;
       await yieldToEventLoop();
-    }
+    } while (after);
   }
 
   private async loadStored(
