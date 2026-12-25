@@ -32,6 +32,19 @@ Undelivered per-recipient messages persist in `paseo.db` as JSON strings so NUL 
 
 Durable subscriber-to-target edges in `paseo.db` are unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy `finish-subscriptions.json` migrates once and renames to `.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
 
+### Agent summaries index
+
+A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
+record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
+`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
+for one of its fields changes, change the indexed expression in `agent-summary-table.ts` too, and add
+a migration that drops the index and creates one with a new name.
+
+The index cannot tell whether a record still fits the schema, and every other reader leaves out one
+that does not. The daemon therefore checks all archived records once after it starts, a few at a
+time, and keeps the ids of those that do not fit out of the listing. A listing asked for before the
+check is done waits for it.
+
 ## Daemon config and compound commits
 
 - **`config.json` strict parsing:** `PersistedConfigSchema` parses strictly, so older daemons drop unknown fields on write. Gate new config UI on `server_info.features.*`.
