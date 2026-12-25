@@ -4,11 +4,13 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { buildStoredAgentPayload, toAgentSummary } from "./agent-projections.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
+import type { AgentSummariesFilter } from "../messages.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
@@ -207,6 +209,83 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
   expect(find("variant-0")?.title).toBe("Live title");
   expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
   expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
+});
+
+test("filtered summaries hold the agents the whole directory has", async () => {
+  const request = (id: string): AgentPermissionRequest => ({
+    id,
+    provider: "codex",
+    name: "Write",
+    kind: "tool",
+  });
+  const topic = join(home, "topic");
+  const agent = (id: string, fields: Partial<StoredAgentRecord> = {}): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: topic,
+    workspaceId: "open",
+    createdAt: NOW,
+    updatedAt: NOW,
+    labels: {},
+    lastStatus: "idle",
+    ...fields,
+  });
+  const live = [
+    agent("several"),
+    agent("live-archived", { archivedAt: NOW }),
+    agent("live-background", { background: true }),
+    agent("live-internal", { internal: true }),
+    agent("not-waiting"),
+  ];
+  const stored = [
+    agent("stored"),
+    agent("stored-archived", { archivedAt: NOW }),
+    agent("stored-background", { archivedAt: NOW, background: true }),
+    agent("nested", { archivedAt: NOW, cwd: join(topic, "nested") }),
+    agent("in-hidden-workspace", { archivedAt: NOW, workspaceId: "hidden" }),
+  ];
+  for (const record of [...live, ...stored]) await storage.upsert(record);
+  const pending: Record<string, AgentPermissionRequest[]> = {
+    several: [request("z"), request("a")],
+    "live-archived": [request("b")],
+    "live-background": [request("c")],
+    "live-internal": [request("d")],
+  };
+  const project = (record: StoredAgentRecord) =>
+    buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {});
+  const history = new AgentDirectory({
+    storage,
+    manager: { listAgents: () => live as unknown as ManagedAgent[] },
+    workspaces: { get: async (id) => workspace(id, id === "hidden") },
+    projectLive: async ({ id }) => ({
+      ...project((await storage.get(id))!),
+      pendingPermissions: pending[id] ?? [],
+    }),
+    projectStored: project,
+    isProviderVisible: () => true,
+    isStoredProviderAvailable: () => true,
+  });
+  const listed = async (workspaceIds: string[], filter: AgentSummariesFilter) => {
+    const agents = [];
+    for await (const batch of history.summaries(new Set(workspaceIds), filter)) {
+      agents.push(...batch);
+    }
+    return agents;
+  };
+
+  const waiting = await listed(["open", "hidden"], { pendingPermissions: true });
+  expect(waiting.map(({ id, pendingPermissions }) => [id, pendingPermissions])).toEqual([
+    ["several", [request("z"), request("a")]],
+    ["live-archived", [request("b")]],
+    ["live-background", [request("c")]],
+  ]);
+
+  const there = await listed(["open"], { cwds: [topic], excludeBackground: true });
+  const ids = there.map(({ id }) => id).toSorted();
+  expect(ids).toEqual(["live-archived", "not-waiting", "several", "stored", "stored-archived"]);
+  const snapshots = await history.list({ includeArchived: true });
+  const expected = snapshots.filter(({ cwd }) => cwd === topic).map(({ id }) => id);
+  expect(ids).toEqual(expected.toSorted());
 });
 
 async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promise<void>) {

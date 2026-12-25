@@ -8547,7 +8547,9 @@ export class Session {
   }
 
   /** Workspaces whose project exists, and projectless ones for a client that knows them. */
-  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
+  private async listWorkspaceIdsWithProject(options: {
+    excludeBackground?: boolean;
+  }): Promise<Set<string>> {
     const [workspaces, projects] = await Promise.all([
       this.workspaceRegistry.listAll(),
       this.projectRegistry.list(),
@@ -8555,7 +8557,8 @@ export class Session {
     const projectIds = new Set(projects.map((project) => project.projectId));
     const includeProjectless = this.supports(CLIENT_CAPS.projectlessWorkspaces);
     const workspaceIds = new Set<string>();
-    for (const { workspaceId, projectId } of workspaces) {
+    for (const { workspaceId, projectId, background } of workspaces) {
+      if (background && options.excludeBackground) continue;
       const isListed = projectId === null ? includeProjectless : projectIds.has(projectId);
       if (isListed) workspaceIds.add(workspaceId);
     }
@@ -8565,9 +8568,12 @@ export class Session {
   private async handleListAgentSummaries(
     request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
   ): Promise<void> {
-    const { requestId } = request;
+    const { requestId, filter } = request;
     try {
-      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
+      const workspaceIds = await this.listWorkspaceIdsWithProject({
+        excludeBackground: filter?.excludeBackground,
+      });
+      const batches = this.agentDirectory.summaries(workspaceIds, filter);
       for await (const agents of batches) {
         this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
       }

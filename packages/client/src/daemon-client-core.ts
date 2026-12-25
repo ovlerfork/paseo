@@ -39,6 +39,7 @@ import {
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
 import type {
+  AgentSummariesFilter,
   AgentSummary,
   CreationSnapshot,
   QueuedAgentMessagePayload,
@@ -7693,9 +7694,13 @@ export class DaemonClientCore {
 
   /**
    * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
-   * included, in no particular order. The daemon must advertise `features.agentSummaries`.
+   * included, in no particular order. The daemon must advertise `features.agentSummaries`, and for
+   * `filter` also `features.agentSummariesFilter`.
    */
-  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void> {
+  async listAgentSummaries(
+    onAgents: (agents: AgentSummary[]) => void,
+    filter?: AgentSummariesFilter,
+  ): Promise<void> {
     const requestId = this.createRequestId();
     const unsubscribe = this.subscribeRawMessages((message) => {
       if (
@@ -7708,7 +7713,11 @@ export class DaemonClientCore {
     try {
       await this.sendRequest({
         requestId,
-        message: { type: "agent.summaries.list.request", requestId },
+        message: {
+          type: "agent.summaries.list.request",
+          requestId,
+          ...(filter ? { filter } : {}),
+        },
         select: (message) =>
           message.type === "agent.summaries.list.response" &&
           message.payload.requestId === requestId

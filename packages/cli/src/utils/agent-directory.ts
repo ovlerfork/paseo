@@ -1,4 +1,8 @@
-import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentSummariesFilter,
+  AgentSummary,
+} from "@getpaseo/protocol/messages";
 import type { CommandError } from "../output/index.js";
 import { matchAgents, type connectToDaemon } from "./client.js";
 
@@ -18,11 +22,18 @@ export interface AgentLookupClient extends AgentDirectoryClient {
   } | null>;
 }
 
-/** What finding an agent by name needs, on top of looking one up. */
-export interface AgentNameLookupClient extends AgentLookupClient {
-  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
-  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
+export interface AgentSummariesClient {
+  listAgentSummaries(
+    onAgents: (agents: AgentSummary[]) => void,
+    filter?: AgentSummariesFilter,
+  ): Promise<void>;
+  getLastServerInfoMessage(): {
+    features?: { agentSummaries?: boolean; agentSummariesFilter?: boolean } | null;
+  } | null;
 }
+
+/** What finding an agent by name needs, on top of looking one up. */
+export interface AgentNameLookupClient extends AgentLookupClient, AgentSummariesClient {}
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -53,6 +64,11 @@ export function parseAgentSelection(
   return { kind: "all" };
 }
 
+/** Latest created first, the order `fetchAllAgents` reads them in. */
+function compareAgentsByCreation(a: AgentSummary, b: AgentSummary): number {
+  return Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
+}
+
 /** Read the complete directory without agents moving between pages as they update. */
 export async function fetchAllAgents(
   client: AgentDirectoryClient,
@@ -73,6 +89,24 @@ export async function fetchAllAgents(
   return agents;
 }
 
+/** The agents `filter` picks in the order of `fetchAllAgents`, or null when the daemon cannot. */
+export async function fetchFilteredAgents(
+  client: AgentSummariesClient,
+  filter: AgentSummariesFilter,
+): Promise<AgentSummary[] | null> {
+  if (!client.getLastServerInfoMessage()?.features?.agentSummariesFilter) return null;
+  return (await fetchAgentSummaries(client, filter)).sort(compareAgentsByCreation);
+}
+
+async function fetchAgentSummaries(
+  client: AgentSummariesClient,
+  filter?: AgentSummariesFilter,
+): Promise<AgentSummary[]> {
+  const agents: AgentSummary[] = [];
+  await client.listAgentSummaries((batch) => agents.push(...batch), filter);
+  return agents;
+}
+
 /**
  * Every agent, archived and background ones included, in no particular order. Pages of whole
  * snapshots take minutes over a long history, so a daemon that has summaries is asked for those.
@@ -81,9 +115,7 @@ async function fetchAgentsToMatch(client: AgentNameLookupClient): Promise<AgentS
   if (!client.getLastServerInfoMessage()?.features?.agentSummaries) {
     return fetchAllAgents(client, { filter: { includeArchived: true, includeBackground: true } });
   }
-  const agents: AgentSummary[] = [];
-  await client.listAgentSummaries((batch) => agents.push(...batch));
-  return agents;
+  return fetchAgentSummaries(client);
 }
 
 function formatAmbiguousAgentIds(agents: readonly AgentSummary[]): string {
@@ -133,7 +165,7 @@ export async function resolveAgentEntry(
 
   // The ambiguity message names the first matches, latest created first.
   const matches = matchAgents(trimmed, await fetchAgentsToMatch(client)).sort(
-    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
+    compareAgentsByCreation,
   );
   if (matches.length > 1) {
     throw new Error(

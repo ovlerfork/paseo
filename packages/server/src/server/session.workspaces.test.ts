@@ -3459,6 +3459,7 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without 
     { workspaceId: "ws-active", projectId: "proj-kept", archivedAt: null },
     { workspaceId: "ws-archived", projectId: "proj-kept", archivedAt: at },
     { workspaceId: "ws-orphan", projectId: "proj-gone", archivedAt: null },
+    { workspaceId: "ws-background", projectId: "proj-kept", archivedAt: null, background: true },
   ].map((workspace) =>
     createPersistedWorkspaceRecord({
       ...workspace,
@@ -3497,14 +3498,29 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without 
     payload: { requestId: "summaries" },
   });
 
-  const paged = await session.listFetchAgentsEntries({
+  emitted.length = 0;
+  await session.handleMessage({
     type: "fetch_agents_request",
     requestId: "paged",
     filter: { includeArchived: true, includeBackground: true },
   });
+  const paged = emitted.flatMap((message) =>
+    message.type === "fetch_agents_response" ? message.payload.entries : [],
+  );
   const ids = listed.map((agent) => agent.id).toSorted();
-  expect(ids).toEqual(["in-ws-active", "in-ws-archived"]);
-  expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
+  expect(ids).toEqual(["in-ws-active", "in-ws-archived", "in-ws-background"]);
+  expect(agentIdsFromEntries(paged).toSorted()).toEqual(ids);
+
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "agent.summaries.list.request",
+    requestId: "filtered",
+    filter: { cwds: [cwd], excludeBackground: true },
+  });
+  const filtered = emitted.flatMap((message) =>
+    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
+  );
+  expect(filtered.map((agent) => agent.id).toSorted()).toEqual(["in-ws-active", "in-ws-archived"]);
 });
 
 test("fetch_agent_history_request pages archived historical rows separately", async () => {
