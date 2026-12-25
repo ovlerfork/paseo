@@ -37,10 +37,10 @@ index 95db36cb50..1192ead87f 100644
  
 diff --git a/packages/app/src/projects/same-host-projects.test.ts b/packages/app/src/projects/same-host-projects.test.ts
 new file mode 100644
-index 0000000000..40bf09d179
+index 0000000000..20d351e11d
 --- /dev/null
 +++ b/packages/app/src/projects/same-host-projects.test.ts
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,233 @@
 +import { describe, expect, test } from "vitest";
 +import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 +import { expandSameHostTargets, mergeSameHostProjects } from "./same-host-projects";
@@ -234,6 +234,25 @@ index 0000000000..40bf09d179
 +    } as never);
 +    expect(result.projects).toHaveLength(1);
 +    expect(result.projects[0]?.totalWorkspaceCount).toBe(2);
++  });
++
++  test("buildProjects picks the same primary as the sidebar when only it has live workspaces", () => {
++    const result = buildProjects({
++      hosts: [
++        {
++          serverId: "host-a",
++          serverName: "A",
++          isOnline: true,
++          projects: session.projects,
++          workspaces: [session.workspaces[1]],
++        },
++      ],
++    } as never);
++    expect(result.projects[0]?.hosts[0]).toMatchObject({
++      projectId: "p-b",
++      extraProjectIds: ["p-a"],
++      repoRoot: "/b",
++    });
 +  });
 +
 +  test("the host entry carries the merged ids and keeps the primary's checkout as repo root", () => {
@@ -554,7 +573,7 @@ index d3af9c9701..bd17345725 100644
      )
    ) {
 diff --git a/packages/app/src/screens/project-settings-screen.tsx b/packages/app/src/screens/project-settings-screen.tsx
-index 550d9dc611..59f4f9522b 100644
+index 837de48492..e4943da49d 100644
 --- a/packages/app/src/screens/project-settings-screen.tsx
 +++ b/packages/app/src/screens/project-settings-screen.tsx
 @@ -153,6 +153,7 @@ export default function ProjectSettingsScreen({
@@ -566,7 +585,7 @@ index 550d9dc611..59f4f9522b 100644
            ]
          : [],
 diff --git a/packages/app/src/utils/projects.ts b/packages/app/src/utils/projects.ts
-index b3912efcad..6e33ab2da4 100644
+index 7f83b3e48b..a600024a14 100644
 --- a/packages/app/src/utils/projects.ts
 +++ b/packages/app/src/utils/projects.ts
 @@ -3,6 +3,7 @@ import {
@@ -575,10 +594,10 @@ index b3912efcad..6e33ab2da4 100644
  } from "@/stores/session-store";
 +import { allProjectIdsOfPlacement } from "@/projects/same-host-projects";
  import type { HostProjectListItem } from "@/projects/host-project-model";
- import { buildWorkspaceStructure } from "@/projects/workspace-structure";
- import { selectPrHintFromStatus } from "@/git/pr-hint";
-@@ -25,6 +26,8 @@ export interface WorkspaceSummary {
- export interface ProjectHostEntry {
+ import {
+   buildWorkspaceStructure,
+@@ -29,6 +30,8 @@ export interface ProjectHostEntry {
+   worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
    serverId: string;
    projectId: string;
 +  /** Other projects on this host merged into this one (same repository, another checkout). */
@@ -586,15 +605,25 @@ index b3912efcad..6e33ab2da4 100644
    projectName: string;
    projectCustomName: string | null;
    serverName: string;
-@@ -100,6 +103,7 @@ export function getProjectHostEntry(
- interface HostGroup {
+@@ -104,6 +107,7 @@ interface HostGroup {
+   worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
    serverId: string;
    projectId: string;
 +  extraProjectIds?: string[];
    projectName: string;
    projectCustomName: string | null;
    serverName: string;
-@@ -145,10 +149,13 @@ function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
+@@ -133,17 +137,21 @@ function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
+     sessions: hosts.map((host) => ({
+       serverId: host.serverId,
+       projects: host.projects,
+-      // Workspace membership is attached below in descriptor order.
+-      workspaces: [],
++      // Workspace membership is attached below in descriptor order. Here the workspaces only
++      // choose the primary among merged projects, so it matches the sidebar's choice.
++      workspaces: host.workspaces,
+     })),
+   }).projects;
  }
  
  function resolveHostRepoRoot(input: {
@@ -609,7 +638,7 @@ index b3912efcad..6e33ab2da4 100644
  }
  
  /**
-@@ -183,11 +190,16 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
+@@ -178,11 +186,16 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
  function toHostEntry(group: HostGroup): ProjectHostEntry {
    const repoRoot = resolveHostRepoRoot(group);
    const canonical =
@@ -626,22 +655,22 @@ index b3912efcad..6e33ab2da4 100644
      projectName: group.projectName,
      projectCustomName: group.projectCustomName,
      serverName: group.serverName,
-@@ -257,6 +269,7 @@ function addHostProjects(
-       group.hostsByServerId.set(host.serverId, {
+@@ -255,6 +268,7 @@ function addHostProjects(
+       hostGroup = {
          serverId: host.serverId,
          projectId,
 +        extraProjectIds: placement.extraProjectIds,
-         projectName: customName?.displayName ?? hostProject.projectName,
-         projectCustomName: customName?.customName ?? null,
+         projectName: displayName,
+         projectCustomName: customName ?? null,
          serverName: host.serverName,
-@@ -279,7 +292,9 @@ function attachHostWorkspaces(
-     hostProjects.flatMap((project) =>
-       project.hosts
-         .filter((placement) => placement.serverId === host.serverId && placement.projectId)
--        .map((placement) => [placement.projectId!, project.viewKey] as const),
-+        .flatMap((placement) =>
-+          allProjectIdsOfPlacement(placement).map((id) => [id, project.viewKey] as const),
-+        ),
-     ),
-   );
+@@ -267,7 +281,9 @@ function addHostProjects(
+       };
+       group.hostsByServerId.set(host.serverId, hostGroup);
+     }
+-    if (projectId) groupByProjectId.set(projectId, hostGroup);
++    if (projectId) {
++      for (const id of allProjectIdsOfPlacement(placement)) groupByProjectId.set(id, hostGroup);
++    }
+   }
  
+   for (const workspace of host.workspaces) {
