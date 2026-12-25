@@ -1743,10 +1743,11 @@ export class VoiceAssistantWebSocketServer {
         onProtocolError: () => {
           ws.close(1002, "Invalid frame transport");
         },
-        send: (frame, waitForDrain) => {
+        send: (frame, waitForDrain, frameBytes) => {
           const params = {
             socket: ws,
             frame,
+            frameBytes,
             onHighWater: () => this.closeAtOutboundHighWater(ws),
           };
           if (waitForDrain)
