@@ -1168,6 +1168,29 @@ export const AgentListItemPayloadSchema = z.object({
 
 export type AgentListItemPayload = z.infer<typeof AgentListItemPayloadSchema>;
 
+/** What a listing of every agent shows of each. A snapshot carries these fields and more. */
+export const AgentSummarySchema = z.object({
+  id: z.string(),
+  provider: AgentProviderSchema,
+  cwd: z.string(),
+  workspaceId: z.string().optional(),
+  title: z.string().nullable(),
+  model: z.string().nullable(),
+  runtimeInfo: z.object({ model: z.string().nullable().optional() }).optional(),
+  effectiveThinkingOptionId: z.string().nullable().optional(),
+  status: AgentStatusSchema,
+  backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  waitingOn: z.number().int().nonnegative().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lastUserMessageAt: z.string().nullable(),
+  archivedAt: z.string().nullable().optional(),
+  background: z.boolean().optional(),
+  labels: z.record(z.string(), z.string()),
+});
+
+export type AgentSummary = z.infer<typeof AgentSummarySchema>;
+
 export type AgentStreamEventPayload = z.infer<typeof AgentStreamEventPayloadSchema>;
 
 export const RecentProviderSessionDescriptorPayloadSchema = z.object({
@@ -2288,6 +2311,12 @@ export const ProviderInstallationUpdateSubscribeRequestMessageSchema = z.object(
 
 export const ProviderUsageListRequestMessageSchema = z.object({
   type: z.literal("provider.usage.list.request"),
+  requestId: z.string(),
+});
+
+/** Lists every agent, archived and background ones included. Needs `features.agentSummaries`. */
+export const AgentSummariesListRequestMessageSchema = z.object({
+  type: z.literal("agent.summaries.list.request"),
   requestId: z.string(),
 });
 
@@ -4211,6 +4240,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
+  AgentSummariesListRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
@@ -4697,6 +4727,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: z.boolean().optional(),
         projectGroups: z.boolean().optional(),
+        // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+        agentSummaries: z.boolean().optional(),
         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
         worktreeRestore: z.boolean().optional(),
         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
@@ -8036,6 +8068,16 @@ export const UsageReportChangedStatusPayloadSchema = z.object({
   report: UsageReportEntrySchema,
 });
 export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
+/** Some of the agents, in no particular order. The response follows the last update. */
+export const AgentSummariesListUpdateMessageSchema = z.object({
+  type: z.literal("agent.summaries.list.update"),
+  payload: z.object({ requestId: z.string(), agents: z.array(AgentSummarySchema) }),
+});
+export const AgentSummariesListResponseMessageSchema = z.object({
+  type: z.literal("agent.summaries.list.response"),
+  payload: z.object({ requestId: z.string() }),
+});
+
 export const UsageListReportsUpdateMessageSchema = z.object({
   type: z.literal("usage.list_reports.update"),
   payload: z.object({ requestId: z.string(), report: UsageReportEntrySchema }),
@@ -8883,6 +8925,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateProgressMessageSchema,
   ProviderInstallationUpdateClearedMessageSchema,
   ProviderUsageListResponseMessageSchema,
+  AgentSummariesListUpdateMessageSchema,
+  AgentSummariesListResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,

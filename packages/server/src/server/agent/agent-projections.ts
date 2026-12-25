@@ -2,6 +2,7 @@ import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
   AgentSnapshotPayload,
+  AgentSummary,
   RecentProviderSessionDescriptorPayload,
 } from "../messages.js";
 import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
@@ -387,6 +388,60 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     labels: agent.labels,
     ...(agent.providerUnavailable ? { providerUnavailable: true } : {}),
   };
+}
+
+export function toAgentSummary(agent: AgentSnapshotPayload): AgentSummary {
+  return {
+    id: agent.id,
+    provider: agent.provider,
+    cwd: agent.cwd,
+    workspaceId: agent.workspaceId,
+    title: agent.title,
+    model: agent.model,
+    runtimeInfo: agent.runtimeInfo?.model ? { model: agent.runtimeInfo.model } : undefined,
+    effectiveThinkingOptionId: agent.effectiveThinkingOptionId,
+    status: agent.status,
+    backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    archivedAt: agent.archivedAt,
+    background: agent.background,
+    labels: agent.labels,
+  };
+}
+
+/** What `toAgentSummary` gives for the projected record, without building the whole snapshot. */
+export function projectArchivedSummary(record: StoredAgentRecord): AgentSummary {
+  const { runtimeInfo, lastUserMessageAt } = record;
+  return {
+    id: record.id,
+    provider: record.provider,
+    cwd: record.cwd,
+    workspaceId: record.workspaceId,
+    title: record.title ?? null,
+    model: record.config?.model ?? null,
+    runtimeInfo: runtimeInfo?.model ? { model: runtimeInfo.model } : undefined,
+    effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
+      runtimeInfo,
+      configuredThinkingOptionId: record.config?.thinkingOptionId,
+    }),
+    status: record.lastStatus,
+    createdAt: toIsoTimestamp(record.createdAt),
+    updatedAt: toIsoTimestamp(resolveStoredAgentUpdatedAt(record)),
+    lastUserMessageAt: lastUserMessageAt ? toIsoTimestamp(lastUserMessageAt) : null,
+    archivedAt: record.archivedAt,
+    background: record.background ? true : undefined,
+    labels: normalizeLabels(record.labels),
+  };
+}
+
+const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+/** Records hold this form already, so a long listing skips parsing three dates for each agent. */
+function toIsoTimestamp(value: string): string {
+  return ISO_TIMESTAMP.test(value) ? value : new Date(value).toISOString();
 }
 
 export interface AgentActivityComparable {

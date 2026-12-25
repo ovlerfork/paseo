@@ -3443,6 +3443,70 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
   ]);
 });
 
+test("agent.summaries.list lists the agents fetch_agents pages through, without missing projects", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const cwd = path.resolve("/tmp/summaries");
+  const at = "2026-03-01T12:00:00.000Z";
+  const project = createPersistedProjectRecord({
+    projectId: "proj-kept",
+    rootPath: cwd,
+    kind: "non_git",
+    displayName: "kept",
+    createdAt: at,
+    updatedAt: at,
+  });
+  const workspaces = [
+    { workspaceId: "ws-active", projectId: "proj-kept", archivedAt: null },
+    { workspaceId: "ws-archived", projectId: "proj-kept", archivedAt: at },
+    { workspaceId: "ws-orphan", projectId: "proj-gone", archivedAt: null },
+  ].map((workspace) =>
+    createPersistedWorkspaceRecord({
+      ...workspace,
+      cwd,
+      kind: "directory",
+      displayName: workspace.workspaceId,
+      createdAt: at,
+      updatedAt: at,
+    }),
+  );
+  const records = [...workspaces, { workspaceId: "ws-unknown" }].map(({ workspaceId }, index) =>
+    Object.assign(
+      makeStoredAgent({ id: `in-${workspaceId}`, cwd, workspaceId, status: "idle", updatedAt: at }),
+      { archivedAt: index % 2 === 0 ? at : null },
+    ),
+  );
+  const session = createSessionForWorkspaceTests({
+    agentStorage: { listAll: async () => records, listActive: async () => records },
+  });
+  session.providerSnapshotManager.listRegisteredProviderIds = () => ["codex"];
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listAll = async () => workspaces;
+  session.workspaceRegistry.get = async (id: string) =>
+    workspaces.find((candidate) => candidate.workspaceId === id) ?? null;
+
+  await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
+  const listed = emitted.flatMap((message) =>
+    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
+  );
+  expect(emitted.at(-1)).toEqual({
+    type: "agent.summaries.list.response",
+    payload: { requestId: "summaries" },
+  });
+
+  const paged = await session.listFetchAgentsEntries({
+    type: "fetch_agents_request",
+    requestId: "paged",
+    filter: { includeArchived: true, includeBackground: true },
+  });
+  const ids = listed.map((agent) => agent.id).toSorted();
+  expect(ids).toEqual(["in-ws-active", "in-ws-archived"]);
+  expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
+});
+
 test("fetch_agent_history_request pages archived historical rows separately", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests();
