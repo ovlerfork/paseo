@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:46:10 +0000
+Subject: [PATCH] perf: find an agent by name without reading every page
+
+`archive`, `agent reload` and `agent detach` accept part of a title. When
+the daemon's own lookup did not match it, the CLI fetched every agent in
+pages of 200 to match it itself, and the daemon read every stored record
+again for each page. With 17,000 records that took well over a minute,
+during which the daemon hardly answered anyone else.
+
+The CLI now asks a daemon with `features.agentSummaries` for the
+summaries of every agent instead, which hold each field these commands
+read. Matching is the same, and the matches are put in the order the
+pages had, so the message about an ambiguous name shows the same ids. A
+daemon without the feature is read by pages as before.
+
+diff --git a/packages/cli/src/commands/agent/archive.test.ts b/packages/cli/src/commands/agent/archive.test.ts
+index 7e4e78b2b..475cdc13c 100644
+--- a/packages/cli/src/commands/agent/archive.test.ts
++++ b/packages/cli/src/commands/agent/archive.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
+ import { archiveAgent, type AgentArchiveClient } from "./archive.js";
+ import { reloadAgent, type AgentReloadClient } from "./reload.js";
+ import { detachAgent, type AgentDetachClient } from "./detach.js";
+@@ -12,6 +12,7 @@ function makeAgent(
+     id,
+     title: null,
+     status: "closed",
++    createdAt: "2026-11-01T00:00:00.000Z",
+     archivedAt: null,
+     ...overrides,
+   } as AgentSnapshotPayload;
+@@ -23,6 +24,7 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
+   readonly detached: string[] = [];
+   readonly fetchAgentCalls: string[] = [];
+   fetchAgentsCallCount = 0;
++  summaries?: AgentSnapshotPayload[];
+   fetchAgentError: Error | null = null;
+   ambiguousPrefix?: string;
+   closed = false;
+@@ -37,6 +39,15 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
+     return { entries: this.listed.map((agent) => ({ agent })), pageInfo: { nextCursor: null } };
+   }
+ 
++  getLastServerInfoMessage() {
++    return { features: { agentSummaries: this.summaries !== undefined } };
++  }
++
++  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void) {
++    // One agent a batch, as the daemon sends them in several.
++    for (const agent of this.summaries ?? []) onAgents([agent]);
++  }
++
+   async fetchAgent({ agentId }: { agentId: string }) {
+     this.fetchAgentCalls.push(agentId);
+     if (this.fetchAgentError) throw this.fetchAgentError;
+@@ -191,3 +202,56 @@ describe("unlisted agent resolution", () => {
+     expect(client.archived).toEqual([target.id]);
+   });
+ });
++
++function withSummaries(summaries: AgentSnapshotPayload[]) {
++  const client = new FakeAgentClient([]);
++  client.summaries = summaries;
++  return client;
++}
++
++describe("by name, on a daemon with agent summaries", () => {
++  it("names ambiguous matches latest created first, then by id, as pages do", async () => {
++    const made = (id: string, day: number) =>
++      makeAgent(id, { title: `Deploy ${id}`, createdAt: `2026-11-0${day}T00:00:00.000Z` });
++    const listed = [
++      made("eeee0000", 3),
++      made("aaaa0000", 2),
++      made("bbbb0000", 2),
++      made("cccc0000", 2),
++      made("dddd0000", 2),
++      made("ffff0000", 1),
++    ];
++    const error = {
++      message:
++        'Failed to archive agent: Agent identifier "deploy" is ambiguous (eeee0000, aaaa0000, bbbb0000, cccc0000, dddd0000, …)',
++    };
++    const paged = new FakeAgentClient(listed);
++    await expect(archiveAgent("deploy", {}, async () => paged)).rejects.toMatchObject(error);
++    const client = withSummaries(listed.toReversed());
++    await expect(archiveAgent("deploy", {}, async () => client)).rejects.toMatchObject(error);
++    expect(client.fetchAgentsCallCount).toBe(0);
++  });
++
++  it.each([
++    ["a non-ASCII title in other case", "écran été"],
++    ["an id prefix in capitals", "ABCD12"],
++  ])("finds an agent by %s", async (_, query) => {
++    const client = withSummaries([
++      makeAgent("eeee5678", { title: "other" }),
++      makeAgent("abcd1234", { title: "Réparer l’ÉCRAN ÉTÉ" }),
++    ]);
++    // The daemon's own lookup answers neither, so the match is the CLI's.
++    client.fetchAgent = async () => null;
++    await archiveAgent(query, {}, async () => client);
++    expect(client.archived).toEqual(["abcd1234"]);
++    expect(client.fetchAgentsCallCount).toBe(0);
++  });
++
++  it("refuses to archive a running agent found by name", async () => {
++    const client = withSummaries([makeAgent("eeee5678", { title: "busy", status: "running" })]);
++    await expect(archiveAgent("bus", {}, async () => client)).rejects.toMatchObject({
++      code: "AGENT_RUNNING",
++    });
++    expect(client.archived).toEqual([]);
++  });
++});
+diff --git a/packages/cli/src/commands/agent/archive.ts b/packages/cli/src/commands/agent/archive.ts
+index c8e60f503..22a88fe2a 100644
+--- a/packages/cli/src/commands/agent/archive.ts
++++ b/packages/cli/src/commands/agent/archive.ts
+@@ -1,6 +1,6 @@
+ import { Command } from "commander";
+ import { connectToDaemon } from "../../utils/client.js";
+-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
++import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
+ import type {
+   CommandOptions,
+   SingleResult,
+@@ -39,7 +39,7 @@ export interface AgentArchiveOptions extends CommandOptions {
+ 
+ export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
+ 
+-export interface AgentArchiveClient extends AgentLookupClient {
++export interface AgentArchiveClient extends AgentNameLookupClient {
+   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+   close(): Promise<void>;
+ }
+diff --git a/packages/cli/src/commands/agent/detach.ts b/packages/cli/src/commands/agent/detach.ts
+index 8bf41efd0..5396aab48 100644
+--- a/packages/cli/src/commands/agent/detach.ts
++++ b/packages/cli/src/commands/agent/detach.ts
+@@ -1,6 +1,6 @@
+ import type { Command } from "commander";
+ import { connectToDaemon } from "../../utils/client.js";
+-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
++import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
+ import type {
+   CommandError,
+   CommandOptions,
+@@ -21,7 +21,7 @@ const detachSchema: OutputSchema<AgentDetachResult> = {
+   ],
+ };
+ 
+-export interface AgentDetachClient extends AgentLookupClient {
++export interface AgentDetachClient extends AgentNameLookupClient {
+   detachAgent(agentId: string): Promise<unknown>;
+   close(): Promise<void>;
+ }
+diff --git a/packages/cli/src/commands/agent/reload.ts b/packages/cli/src/commands/agent/reload.ts
+index 73b5947a6..ea5c6c0e4 100644
+--- a/packages/cli/src/commands/agent/reload.ts
++++ b/packages/cli/src/commands/agent/reload.ts
+@@ -1,6 +1,6 @@
+ import { Command } from "commander";
+ import { connectToDaemon } from "../../utils/client.js";
+-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
++import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
+ import type {
+   CommandOptions,
+   SingleResult,
+@@ -35,7 +35,7 @@ export interface AgentReloadOptions extends CommandOptions {
+ 
+ export type AgentReloadCommandResult = SingleResult<AgentReloadResult>;
+ 
+-export interface AgentReloadClient extends AgentLookupClient {
++export interface AgentReloadClient extends AgentNameLookupClient {
+   refreshAgent(agentId: string): Promise<{ agentId: string; timelineSize?: number }>;
+   close(): Promise<void>;
+ }
+diff --git a/packages/cli/src/utils/agent-directory.ts b/packages/cli/src/utils/agent-directory.ts
+index 75c6ca3f0..8a0578b92 100644
+--- a/packages/cli/src/utils/agent-directory.ts
++++ b/packages/cli/src/utils/agent-directory.ts
+@@ -1,4 +1,4 @@
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
+ import type { CommandError } from "../output/index.js";
+ import { matchAgents, type connectToDaemon } from "./client.js";
+ 
+@@ -18,6 +18,12 @@ export interface AgentLookupClient extends AgentDirectoryClient {
+   } | null>;
+ }
+ 
++/** What finding an agent by name needs, on top of looking one up. */
++export interface AgentNameLookupClient extends AgentLookupClient {
++  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
++  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
++}
++
+ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+ 
+ type AgentSelection = { kind: "id"; id: string } | { kind: "cwd"; cwd: string } | { kind: "all" };
+@@ -71,7 +77,20 @@ export async function fetchAllAgents(
+   return agents;
+ }
+ 
+-function formatAmbiguousAgentIds(agents: readonly AgentSnapshotPayload[]): string {
++/**
++ * Every agent, archived and background ones included, in no particular order. Pages of whole
++ * snapshots take minutes over a long history, so a daemon that has summaries is asked for those.
++ */
++async function fetchAgentsToMatch(client: AgentNameLookupClient): Promise<AgentSummary[]> {
++  if (!client.getLastServerInfoMessage()?.features?.agentSummaries) {
++    return fetchAllAgents(client, { filter: { includeArchived: true, includeBackground: true } });
++  }
++  const agents: AgentSummary[] = [];
++  await client.listAgentSummaries((batch) => agents.push(...batch));
++  return agents;
++}
++
++function formatAmbiguousAgentIds(agents: readonly AgentSummary[]): string {
+   const preview = agents
+     .slice(0, 5)
+     .map((entry) => entry.id.slice(0, 8))
+@@ -85,9 +104,9 @@ function formatAmbiguousAgentIds(agents: readonly AgentSnapshotPayload[]): strin
+  * case-insensitive prefixes and partial titles that `fetch_agent` does not match.
+  */
+ export async function resolveAgentEntry(
+-  client: AgentLookupClient,
++  client: AgentNameLookupClient,
+   agentIdArg: string,
+-): Promise<AgentSnapshotPayload | null> {
++): Promise<AgentSummary | null> {
+   const trimmed = agentIdArg.trim();
+   if (!trimmed) {
+     return null;
+@@ -116,10 +135,10 @@ export async function resolveAgentEntry(
+     return fetchResult.agent;
+   }
+ 
+-  const agents = await fetchAllAgents(client, {
+-    filter: { includeArchived: true, includeBackground: true },
+-  });
+-  const matches = matchAgents(trimmed, agents);
++  // The ambiguity message names the first matches, latest created first.
++  const matches = matchAgents(trimmed, await fetchAgentsToMatch(client)).sort(
++    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
++  );
+   if (matches.length > 1) {
+     throw new Error(
+       `Agent identifier "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(matches)})`,
