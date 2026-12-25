@@ -220,6 +220,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
     event.preventDefault();
     event.stopPropagation();
   });
+  const handleAuxClick = useStableEvent((event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button === 1) anchorProps.onClick?.(event);
+  });
   if (resolvedHref === undefined) {
     return <span style={anchorStyle}>{children}</span>;
   }
@@ -228,9 +231,7 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
       {...copyAnchorProps}
       href={resolvedHref}
       style={anchorStyle}
-      onAuxClick={(event) => {
-        if (event.button === 1) anchorProps.onClick?.(event);
-      }}
+      onAuxClick={handleAuxClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}
