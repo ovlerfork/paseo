@@ -1,5 +1,9 @@
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentSummariesFilter,
+  AgentSummary,
+} from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import { render } from "../../output/render.js";
 import { permitResponseSchema, toPermissionResponseItem } from "./allow.js";
@@ -62,10 +66,27 @@ describe("permit allow and deny output", () => {
 });
 
 describe("permit ls agent directory read", () => {
-  function fakeClient(pages: AgentSnapshotPayload[][], supportsBackground: boolean) {
+  function fakeClient(
+    pages: AgentSnapshotPayload[][],
+    supportsBackground: boolean,
+    features: { agentSummaries?: boolean; agentSummariesFilter?: boolean } = {},
+  ) {
     const calls: unknown[] = [];
+    const filters: unknown[] = [];
     return {
       calls,
+      filters,
+      getLastServerInfoMessage: () => ({ features }),
+      async listAgentSummaries(
+        onAgents: (agents: AgentSummary[]) => void,
+        filter?: AgentSummariesFilter,
+      ) {
+        filters.push(filter);
+        // In no particular order, and in several batches.
+        for (const entry of pages.flat().toReversed()) {
+          if (entry.pendingPermissions?.length) onAgents([entry]);
+        }
+      },
       supportsBackgroundWorkspaces: () => supportsBackground,
       async fetchAgents(options?: unknown) {
         calls.push(options);
@@ -92,6 +113,37 @@ describe("permit ls agent directory read", () => {
       expect.objectContaining({ filter: { includeArchived: true, includeBackground: true } }),
       expect.objectContaining({ page: expect.objectContaining({ cursor: "cursor-1" }) }),
     ]);
+  });
+
+  it("shows the same from a daemon that picks the waiting agents as from all pages", async () => {
+    const waiting = (id: string, createdAt: string, ...requests: string[]) =>
+      ({
+        id,
+        createdAt,
+        pendingPermissions: requests.map(permissionRequest),
+      }) as AgentSnapshotPayload;
+    // As the pages come: latest created first, then by id.
+    const pages = [
+      [
+        waiting("c", "2026-03-03T00:00:00.000Z", "z", "a"),
+        waiting("b", "2026-03-02T00:00:00.000Z"),
+      ],
+      [
+        waiting("a", "2026-03-01T00:00:00.000Z", "m"),
+        waiting("d", "2026-03-01T00:00:00.000Z", "k", "l"),
+      ],
+    ];
+    const picking = fakeClient(pages, true, { agentSummaries: true, agentSummariesFilter: true });
+    // Without the filter it would answer with every agent and no permissions.
+    const listingAll = fakeClient(pages, true, { agentSummaries: true });
+
+    const result = listPendingPermissions(await fetchPermitAgents(picking));
+
+    expect(result.data.map((item) => item.id)).toEqual(["z", "a", "m", "k", "l"]);
+    expect(picking.filters).toEqual([{ pendingPermissions: true }]);
+    expect(picking.calls).toEqual([]);
+    expect(listPendingPermissions(await fetchPermitAgents(listingAll))).toEqual(result);
+    expect(listingAll.filters).toEqual([]);
   });
 
   it("leaves background out on hosts without background workspaces", async () => {

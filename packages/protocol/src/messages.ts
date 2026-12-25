@@ -1254,6 +1254,8 @@ export const AgentSummarySchema = z.object({
   archivedAt: z.string().nullable().optional(),
   background: z.boolean().optional(),
   labels: z.record(z.string(), z.string()),
+  /** Only in an answer to a request filtered by `pendingPermissions`. */
+  pendingPermissions: z.array(AgentPermissionRequestPayloadSchema).optional(),
 });
 
 export type AgentSummary = z.infer<typeof AgentSummarySchema>;
@@ -2390,10 +2392,23 @@ export const ProviderUsageListRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+/** An agent is listed when it meets every condition given. */
+export const AgentSummariesFilterSchema = z.object({
+  /** Only agents with a permission request that waits for an answer. */
+  pendingPermissions: z.boolean().optional(),
+  /** Only agents whose `cwd` is spelled exactly like one of these. */
+  cwds: z.array(z.string()).optional(),
+  /** Leaves out background agents and the agents of background workspaces. */
+  excludeBackground: z.boolean().optional(),
+});
+export type AgentSummariesFilter = z.infer<typeof AgentSummariesFilterSchema>;
+
 /** Lists every agent, archived and background ones included. Needs `features.agentSummaries`. */
 export const AgentSummariesListRequestMessageSchema = z.object({
   type: z.literal("agent.summaries.list.request"),
   requestId: z.string(),
+  /** Needs `features.agentSummariesFilter`: a daemon without it ignores this and sends them all. */
+  filter: AgentSummariesFilterSchema.optional(),
 });
 
 export const UsageListReportsRequestMessageSchema = z.object({
@@ -4928,6 +4943,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectGroups: z.boolean().optional(),
         // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
         agentSummaries: z.boolean().optional(),
+        // COMPAT(agentSummariesFilter): added in v0.22.5, remove gate after 2027-06-25.
+        agentSummariesFilter: z.boolean().optional(),
         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
         worktreeRestore: z.boolean().optional(),
         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.

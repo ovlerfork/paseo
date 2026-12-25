@@ -9041,9 +9041,11 @@ export class Session {
   }
 
   /** Workspaces whose project exists, and projectless ones for a client that knows them. */
-  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
+  private async listWorkspaceIdsWithProject(options: {
+    excludeBackground?: boolean;
+  }): Promise<Set<string>> {
     const [projectIdByWorkspace, projects] = await Promise.all([
-      this.workspaceRegistry.listProjectIds(),
+      this.workspaceRegistry.listProjectIds(options),
       this.projectRegistry.list(),
     ]);
     const projectIds = new Set(projects.map((project) => project.projectId));
@@ -9059,9 +9061,12 @@ export class Session {
   private async handleListAgentSummaries(
     request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
   ): Promise<void> {
-    const { requestId } = request;
+    const { requestId, filter } = request;
     try {
-      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
+      const workspaceIds = await this.listWorkspaceIdsWithProject({
+        excludeBackground: filter?.excludeBackground,
+      });
+      const batches = this.agentDirectory.summaries(workspaceIds, filter);
       for await (const batch of batches) {
         // The type of a message has no place for text; it is read as the array it stands for.
         const agents = batch as AgentSummary[];
