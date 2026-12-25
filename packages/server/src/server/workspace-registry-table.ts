@@ -319,10 +319,11 @@ export class WorkspaceRegistryTable {
       .map((row) => row.workspace_id);
   }
 
-  readProjectIds(): Map<string, string | null> {
+  readProjectIds(options?: { excludeBackground?: boolean }): Map<string, string | null> {
     const rows = this.database.read((sql) =>
       sql.all<{ workspace_id: string; project_id: string | null }>(
-        "SELECT workspace_id, project_id FROM workspaces",
+        "SELECT workspace_id, project_id FROM workspaces" +
+          (options?.excludeBackground ? " WHERE background = 0" : ""),
       ),
     );
     return new Map(rows.map((row) => [row.workspace_id, row.project_id]));

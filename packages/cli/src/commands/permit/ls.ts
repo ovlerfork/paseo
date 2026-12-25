@@ -1,8 +1,13 @@
 import type { Command } from "commander";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSummary } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
-import { fetchAllAgents, type AgentDirectoryClient } from "../../utils/agent-directory.js";
+import {
+  fetchAllAgents,
+  fetchFilteredAgents,
+  type AgentDirectoryClient,
+  type AgentSummariesClient,
+} from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 
 /** Permission list item for display */
@@ -25,11 +30,10 @@ export const permitLsSchema: OutputSchema<PermissionListItem> = {
   ],
 };
 
-/** Transform agent snapshot + permission to list item */
-function toListItem(
-  agent: AgentSnapshotPayload,
-  permission: AgentPermissionRequest,
-): PermissionListItem {
+type PermitAgent = Pick<AgentSummary, "id" | "pendingPermissions">;
+
+/** Transform agent + permission to list item */
+function toListItem(agent: PermitAgent, permission: AgentPermissionRequest): PermissionListItem {
   return {
     id: permission.id,
     agentId: agent.id,
@@ -42,7 +46,7 @@ function toListItem(
 export type PermitLsResult = ListResult<PermissionListItem>;
 
 /** Collect the pending permissions of every agent */
-export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLsResult {
+export function listPendingPermissions(agents: PermitAgent[]): PermitLsResult {
   const items: PermissionListItem[] = [];
   for (const agent of agents) {
     for (const permission of agent.pendingPermissions ?? []) {
@@ -57,15 +61,18 @@ export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLs
   };
 }
 
-export interface PermitAgentsClient extends AgentDirectoryClient {
+export interface PermitAgentsClient extends AgentDirectoryClient, AgentSummariesClient {
   supportsBackgroundWorkspaces(): boolean;
 }
 
 /**
- * Read every agent that can hold a pending permission: all pages, and background agents too,
- * since unattended workers are the ones most likely to be waiting on a prompt.
+ * Read every agent that can hold a pending permission, background agents too, since unattended
+ * workers are the ones most likely to be waiting on a prompt. A daemon that cannot pick those with
+ * one is read whole, page by page.
  */
-export function fetchPermitAgents(client: PermitAgentsClient): Promise<AgentSnapshotPayload[]> {
+export async function fetchPermitAgents(client: PermitAgentsClient): Promise<PermitAgent[]> {
+  const waiting = await fetchFilteredAgents(client, { pendingPermissions: true });
+  if (waiting) return waiting;
   return fetchAllAgents(client, {
     filter: {
       includeArchived: true,

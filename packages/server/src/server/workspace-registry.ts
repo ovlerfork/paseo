@@ -279,7 +279,7 @@ export interface WorkspaceRegistry {
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   countAll(): Promise<number>;
   /** The project of each workspace by workspace ID, without reading the records. */
-  listProjectIds(): Promise<Map<string, string | null>>;
+  listProjectIds(options?: { excludeBackground?: boolean }): Promise<Map<string, string | null>>;
   /** Archived records, latest archive first, then by workspace ID. */
   listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
   /** Column-only metadata for `workspaceIds`, without reading `record_json`. */
