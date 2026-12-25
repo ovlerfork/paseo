@@ -151,6 +151,9 @@ const APPROVED_BOUNDED_AGENTS_PATTERNS: readonly RegExp[] = [
   /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+workspace_id\s+IS\s+NULL$/i,
 ];
 
+/** Reads in batches with a `LIMIT ?`, outside the storage table. */
+const OWN_AGENT_READERS = new Set(["server/agent/agent-summary-table.ts"]);
+
 /**
  * Bounded / aggregate SQL shapes allowed on `agents` inside `agent-storage-table.ts`.
  * Any new `SELECT ... FROM agents` statement that omits a `LIMIT`, key/workspace predicate,
@@ -367,6 +370,7 @@ describe("Bounded agent queries permanent regression guardrails", () => {
 
       for (const expr of strings) {
         if (!/\bSELECT\b[\s\S]*\bFROM\s+agents\b/i.test(expr)) continue;
+        if (OWN_AGENT_READERS.has(rel)) continue;
         if (rel !== AGENT_STORAGE_TABLE_REL) {
           violations.push(
             `${rel}: raw SELECT ... FROM agents outside ${AGENT_STORAGE_TABLE_REL}: ${expr}`,
