@@ -24,6 +24,7 @@ import {
   parseStoredAgentRecord,
   type StoredAgentRecord,
 } from "./agent-storage.js";
+import { toAgentSummary } from "./agent-projections.js";
 import { AgentStorageTable } from "./agent-storage-table.js";
 import { createManagedAgent } from "./test-utils/managed-agent.js";
 
@@ -732,6 +733,52 @@ test("a scan places a live agent by its live timestamp, once, on its side of the
   expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
 });
 
+test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
+  const { records, live } = await seedHistory();
+  const thinking = (configured: string | null, runtime?: string | null) => ({
+    config: { model: "configured-model", thinkingOptionId: configured },
+    runtimeInfo: {
+      provider: "codex",
+      sessionId: null,
+      ...(runtime === undefined ? {} : { model: "running-model", thinkingOptionId: runtime }),
+    },
+  });
+  // Index 3 on are archived in steps of three, and none of these is left out for another reason.
+  const variants = [
+    thinking("high"),
+    thinking("high", "low"),
+    // The running agent says it does not think, whatever was configured.
+    thinking("high", null),
+    { runtimeInfo: undefined, lastUserMessageAt: "2026-02-28T08:00:00Z" },
+    { labels: { team: 'quoted "b"', "multi\nline": "ä" }, background: true },
+  ];
+  for (const [index, variant] of variants.entries()) {
+    await storage.upsert({ ...records[3 + index * 3]!, id: `variant-${index}`, ...variant });
+  }
+  // A live agent speaks for itself, also when its stored record says something else.
+  const running = live[1]!;
+  await storage.upsert({ ...running, title: "Stored title", archivedAt: NOW });
+  const history = await historyDirectory({ live });
+
+  const listed = [];
+  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
+
+  const candidates = await history.listCandidates({
+    includeArchived: true,
+    includeBackground: true,
+  });
+  const expected = candidates
+    .filter((row) => row.workspaceId)
+    .map((row) => toAgentSummary(row.snapshot()));
+  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
+  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
+  expect(listed.length).toBeGreaterThan(1000);
+  const find = (id: string) => listed.find((agent) => agent.id === id);
+  expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
+  expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
+  expect(find(running.id)?.title).toBe(running.title);
+});
+
 test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
   const database = openDaemonDatabase({
     path: ":memory:",
@@ -763,6 +810,7 @@ test("a scan decodes a record only when it is loaded, and never a subagent it le
     storage: {
       get: async (id) => table.get(id),
       listOrdered: async (query) => table.readOrdered(query),
+      listSummaryBatch: (query) => storage.listSummaryBatch(query),
       listActive: () => storage.listActive(),
       listByWorkspaces: (ids) => storage.listByWorkspaces(ids),
       lastUserMessageAtByWorkspace: (ids) => storage.lastUserMessageAtByWorkspace(ids),

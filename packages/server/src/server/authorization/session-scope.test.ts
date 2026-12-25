@@ -221,6 +221,35 @@ function makeTestResolver(
   });
 }
 
+test("a scoped session is told only of its own agents in a listing", async () => {
+  const resolver = makeTestResolver(
+    new SessionAuthorization(["workspace.read"], { workspaceIds: ["ws-mine"] }),
+  );
+  await resolver.refresh();
+  const agent = (id: string, workspaceId: string) => ({
+    id,
+    provider: "codex",
+    cwd: "/srv/shared",
+    workspaceId,
+    title: null,
+    model: null,
+    status: "closed" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    lastUserMessageAt: null,
+    labels: {},
+  });
+  const mine = agent("a", "ws-mine");
+  const update = {
+    type: "agent.summaries.list.update" as const,
+    payload: { requestId: "r", agents: [mine, agent("b", "ws-other")] },
+  };
+  expect(filterOutboundScope(update, resolver)).toEqual({
+    ...update,
+    payload: { requestId: "r", agents: [mine] },
+  });
+});
+
 describe("an unavailable ownership lookup", () => {
   const root = path.resolve("/srv/owned");
   const inside = path.join(root, "src");
