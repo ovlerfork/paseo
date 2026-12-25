@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
+import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -39,7 +39,7 @@ export interface AgentArchiveOptions extends CommandOptions {
 
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
 
-export interface AgentArchiveClient extends AgentLookupClient {
+export interface AgentArchiveClient extends AgentNameLookupClient {
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   close(): Promise<void>;
 }
