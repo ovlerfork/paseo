@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
 import { archiveAgent, type AgentArchiveClient } from "./archive.js";
 import { reloadAgent, type AgentReloadClient } from "./reload.js";
 import { detachAgent, type AgentDetachClient } from "./detach.js";
@@ -12,6 +12,7 @@ function makeAgent(
     id,
     title: null,
     status: "closed",
+    createdAt: "2026-11-01T00:00:00.000Z",
     archivedAt: null,
     ...overrides,
   } as AgentSnapshotPayload;
@@ -23,6 +24,7 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
   readonly detached: string[] = [];
   readonly fetchAgentCalls: string[] = [];
   fetchAgentsCallCount = 0;
+  summaries?: AgentSnapshotPayload[];
   fetchAgentError: Error | null = null;
   ambiguousPrefix?: string;
   closed = false;
@@ -35,6 +37,15 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
   async fetchAgents() {
     this.fetchAgentsCallCount += 1;
     return { entries: this.listed.map((agent) => ({ agent })), pageInfo: { nextCursor: null } };
+  }
+
+  getLastServerInfoMessage() {
+    return { features: { agentSummaries: this.summaries !== undefined } };
+  }
+
+  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void) {
+    // One agent a batch, as the daemon sends them in several.
+    for (const agent of this.summaries ?? []) onAgents([agent]);
   }
 
   async fetchAgent({ agentId }: { agentId: string }) {
@@ -189,5 +200,58 @@ describe("unlisted agent resolution", () => {
 
     expect(result.data.agentId).toBe(target.id);
     expect(client.archived).toEqual([target.id]);
+  });
+});
+
+function withSummaries(summaries: AgentSnapshotPayload[]) {
+  const client = new FakeAgentClient([]);
+  client.summaries = summaries;
+  return client;
+}
+
+describe("by name, on a daemon with agent summaries", () => {
+  it("names ambiguous matches latest created first, then by id, as pages do", async () => {
+    const made = (id: string, day: number) =>
+      makeAgent(id, { title: `Deploy ${id}`, createdAt: `2026-11-0${day}T00:00:00.000Z` });
+    const listed = [
+      made("eeee0000", 3),
+      made("aaaa0000", 2),
+      made("bbbb0000", 2),
+      made("cccc0000", 2),
+      made("dddd0000", 2),
+      made("ffff0000", 1),
+    ];
+    const error = {
+      message:
+        'Failed to archive agent: Agent identifier "deploy" is ambiguous (eeee0000, aaaa0000, bbbb0000, cccc0000, dddd0000, …)',
+    };
+    const paged = new FakeAgentClient(listed);
+    await expect(archiveAgent("deploy", {}, async () => paged)).rejects.toMatchObject(error);
+    const client = withSummaries(listed.toReversed());
+    await expect(archiveAgent("deploy", {}, async () => client)).rejects.toMatchObject(error);
+    expect(client.fetchAgentsCallCount).toBe(0);
+  });
+
+  it.each([
+    ["a non-ASCII title in other case", "écran été"],
+    ["an id prefix in capitals", "ABCD12"],
+  ])("finds an agent by %s", async (_, query) => {
+    const client = withSummaries([
+      makeAgent("eeee5678", { title: "other" }),
+      makeAgent("abcd1234", { title: "Réparer l’ÉCRAN ÉTÉ" }),
+    ]);
+    // The daemon's own lookup answers neither, so the match is the CLI's.
+    client.fetchAgent = async () => null;
+    await archiveAgent(query, {}, async () => client);
+    expect(client.archived).toEqual(["abcd1234"]);
+    expect(client.fetchAgentsCallCount).toBe(0);
+  });
+
+  it("refuses to archive a running agent found by name", async () => {
+    const client = withSummaries([makeAgent("eeee5678", { title: "busy", status: "running" })]);
+    await expect(archiveAgent("bus", {}, async () => client)).rejects.toMatchObject({
+      code: "AGENT_RUNNING",
+    });
+    expect(client.archived).toEqual([]);
   });
 });
