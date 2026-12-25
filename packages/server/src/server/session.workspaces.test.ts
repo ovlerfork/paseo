@@ -3502,7 +3502,7 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
 /** A session over real agent storage, for history: the database answers its reads. */
 function databaseAgentSession(
   registeredProviders: string[],
-  options: Pick<WorkspaceSessionOptions, "onStoredProjection"> = {},
+  options: Pick<WorkspaceSessionOptions, "onMessage" | "onStoredProjection" | "scope"> = {},
 ) {
   const agentStorage = new AgentStorage(
     path.join(tmpdir(), `agent-history-${randomUUID()}`),
@@ -3612,6 +3612,91 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without 
   const ids = listed.map((agent) => agent.id).toSorted();
   expect(ids).toEqual(["a", "b", "in-ws-active"]);
   expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
+});
+
+test.each([
+  { who: "an unrestricted session", scope: undefined, expected: ["mine", "theirs"] },
+  { who: "a session limited to a project", scope: { projectIds: ["mine"] }, expected: ["mine"] },
+])("agent.summaries.list by directory gives $who what fetch_agents lists there", async (row) => {
+  const cwd = path.resolve("/tmp/shared");
+  const at = "2026-03-01T12:00:00.000Z";
+  const projects = ["mine", "theirs"].map((projectId) =>
+    createPersistedProjectRecord({
+      projectId,
+      // Not the shared directory, which would grant all of it to a session limited to `mine`.
+      rootPath: path.resolve("/tmp/projects", projectId),
+      kind: "non_git",
+      displayName: projectId,
+      createdAt: at,
+      updatedAt: at,
+    }),
+  );
+  const workspace = (workspaceId: string, projectId: string, background = false) => ({
+    ...createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId,
+      cwd,
+      kind: "directory",
+      displayName: workspaceId,
+      createdAt: at,
+      updatedAt: at,
+    }),
+    background,
+  });
+  const workspaces = [
+    workspace("ws-mine", "mine"),
+    workspace("ws-theirs", "theirs"),
+    workspace("ws-background", "mine", true),
+  ];
+  const emitted: SessionOutboundMessage[] = [];
+  const { session, store } = databaseAgentSession(["codex"], {
+    scope: row.scope,
+    onMessage: (message) => emitted.push(message),
+  });
+  session.projectRegistry.list = async () => projects;
+  session.projectRegistry.get = async (id: string) =>
+    projects.find((project) => project.projectId === id) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => workspaces;
+  session.workspaceRegistry.get = async (id: string) =>
+    workspaces.find((candidate) => candidate.workspaceId === id) ?? null;
+  const agent = (id: string, workspaceId: string, directory = cwd) => ({
+    ...makeStoredAgent({ id, workspaceId, cwd: directory, updatedAt: at }),
+    archivedAt: at,
+  });
+  await store(
+    agent("mine", "ws-mine"),
+    agent("theirs", "ws-theirs"),
+    agent("in-background", "ws-background"),
+    agent("nested", "ws-mine", path.join(cwd, "nested")),
+  );
+
+  await session.handleMessage({
+    type: "agent.summaries.list.request",
+    requestId: "summaries",
+    filter: { cwds: [cwd], excludeBackground: true },
+  });
+  await session.handleMessage({
+    type: "fetch_agents_request",
+    requestId: "paged",
+    filter: { includeArchived: true },
+    sort: [{ key: "created_at", direction: "desc" }],
+  });
+
+  const listed = emitted.flatMap((message) =>
+    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
+  );
+  const paged = emitted.flatMap((message) =>
+    message.type === "fetch_agents_response"
+      ? message.payload.entries.map((entry) => entry.agent)
+      : [],
+  );
+  expect(listed.map(({ id }) => id).toSorted()).toEqual(row.expected);
+  expect(
+    paged
+      .filter((entry) => entry.cwd === cwd)
+      .map(({ id }) => id)
+      .toSorted(),
+  ).toEqual(row.expected);
 });
 
 test("a small history page leaves distant archives unprojected", async () => {
