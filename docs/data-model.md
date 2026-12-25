@@ -190,6 +190,17 @@ Agent history reads agents in order from columns alone and reads a record only w
 page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
 MCP `list_agents` with archived agents included, still read every record.
 
+A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
+record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
+`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
+for one of its fields changes, change the indexed expression in `agent-summary-table.ts` too, and add
+a migration that drops the index and creates one with a new name.
+
+The index cannot tell whether a record still fits the schema, and every other reader leaves out one
+that does not. The daemon therefore checks all archived records once after it starts, a few at a
+time, and keeps the ids of those that do not fit out of the listing. A listing asked for before the
+check is done waits for it.
+
 ### Import from JSON
 
 The first start with this table imports `$PASEO_HOME/agents/**/*.json` in batches, then renames the

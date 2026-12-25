@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { AgentSummarySchema, type AgentSummary } from "@getpaseo/protocol/messages";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
@@ -24,6 +25,7 @@ import {
   parseStoredAgentRecord,
   type StoredAgentRecord,
 } from "./agent-storage.js";
+import { stringifyWithJsonText } from "../json-text.js";
 import { toAgentSummary } from "./agent-projections.js";
 import { AgentStorageTable } from "./agent-storage-table.js";
 import { createManagedAgent } from "./test-utils/managed-agent.js";
@@ -733,6 +735,13 @@ test("a scan places a live agent by its live timestamp, once, on its side of the
   expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
 });
 
+/** The stored text writes out what a projected agent leaves away. */
+const withDefaults = (agent: AgentSummary): AgentSummary => ({
+  ...agent,
+  runtimeInfo: agent.runtimeInfo ?? { model: null },
+  background: agent.background ?? false,
+});
+
 test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
   const { records, live } = await seedHistory();
   const thinking = (configured: string | null, runtime?: string | null) => ({
@@ -750,6 +759,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
     // The running agent says it does not think, whatever was configured.
     thinking("high", null),
     { runtimeInfo: undefined, lastUserMessageAt: "2026-02-28T08:00:00Z" },
+    { createdAt: "2026-02-28T10:00:00+02:00", lastActivityAt: "2026-04-01T00:00:00.000Z" },
+    { ...thinking(" \thigh\n", undefined), title: null, updatedAt: "2026-04-02T00:00:00.000Z" },
+    thinking("  "),
     { labels: { team: 'quoted "b"', "multi\nline": "ä" }, background: true },
   ];
   for (const [index, variant] of variants.entries()) {
@@ -761,7 +773,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
   const history = await historyDirectory({ live });
 
   const listed = [];
-  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
+  for await (const batch of history.summaries(new Set(["open", "hidden"]))) {
+    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
+  }
 
   const candidates = await history.listCandidates({
     includeArchived: true,
@@ -769,9 +783,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
   });
   const expected = candidates
     .filter((row) => row.workspaceId)
-    .map((row) => toAgentSummary(row.snapshot()));
+    .map((row) => withDefaults(toAgentSummary(row.snapshot())));
   const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
-  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
+  expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
   expect(listed.length).toBeGreaterThan(1000);
   const find = (id: string) => listed.find((agent) => agent.id === id);
   expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");

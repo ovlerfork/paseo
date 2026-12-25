@@ -5,6 +5,8 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { intersectSessionScopes, normalizeScopePath, SessionAuthorization } from "./index.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import { JsonText } from "../json-text.js";
+import type { AgentSummary } from "../messages.js";
 import { runAccessAdmission } from "../plugins/access-policy.js";
 import {
   checkInboundScope,
@@ -245,6 +247,13 @@ test("a scoped session is told only of its own agents in a listing", async () =>
     payload: { requestId: "r", agents: [mine, agent("b", "ws-other")] },
   };
   expect(filterOutboundScope(update, resolver)).toEqual({
+    ...update,
+    payload: { requestId: "r", agents: [mine] },
+  });
+
+  const text = new JsonText<AgentSummary[]>(JSON.stringify(update.payload.agents));
+  const asText = { requestId: "r", agents: text as unknown as AgentSummary[] };
+  expect(filterOutboundScope({ ...update, payload: asText }, resolver)).toEqual({
     ...update,
     payload: { requestId: "r", agents: [mine] },
   });
