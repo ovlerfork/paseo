@@ -1,0 +1,907 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:21:21 +0000
+Subject: [PATCH] feat: list every agent in one request
+
+`paseo ls -a` read the history in pages of 200 agents, and the daemon
+built the entry of every stored agent again for each page.
+
+Ask for all agents at once with the new `agent.summaries.list.request`.
+The daemon answers with the fields a listing shows, in batches, and lets
+other work run between them. This release keeps all records in memory,
+so the listing comes from there and needs no index.
+
+The daemon advertises the request as `features.agentSummaries`. The CLI
+reads pages as before when that is missing, and when `-a` is combined
+with `--label` or `--thinking`. The output does not change.
+
+diff --git a/packages/cli/src/commands/agent/display-model.ts b/packages/cli/src/commands/agent/display-model.ts
+index 6612263ec..23bfe81a4 100644
+--- a/packages/cli/src/commands/agent/display-model.ts
++++ b/packages/cli/src/commands/agent/display-model.ts
+@@ -1,9 +1,9 @@
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSummary } from "@getpaseo/protocol/messages";
+ 
+ export function resolveDisplayModel({
+   runtimeInfo,
+   model,
+-}: Pick<AgentSnapshotPayload, "runtimeInfo" | "model">): string | null {
++}: Pick<AgentSummary, "runtimeInfo" | "model">): string | null {
+   const runtimeModel = runtimeInfo?.model?.trim();
+   if (runtimeModel) return runtimeModel;
+ 
+diff --git a/packages/cli/src/commands/agent/ls.test.ts b/packages/cli/src/commands/agent/ls.test.ts
+index 14a66da41..3c9c06943 100644
+--- a/packages/cli/src/commands/agent/ls.test.ts
++++ b/packages/cli/src/commands/agent/ls.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
+ import { render } from "../../output/render.js";
+ import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
+ 
+@@ -64,7 +64,15 @@ function createPagingClient() {
+       pageInfo: { nextCursor: hasMore ? page[page.length - 1]![key] : null },
+     };
+   };
+-  return { fetchAgents, close: async () => {} };
++  return {
++    fetchAgents,
++    listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => {
++      onAgents(daemonAgents.slice(0, 2));
++      onAgents(daemonAgents.slice(2));
++    },
++    getLastServerInfoMessage: (): { features?: { agentSummaries?: boolean } } | null => null,
++    close: async () => {},
++  };
+ }
+ 
+ describe("buildAgentLsFetchOptions", () => {
+@@ -218,4 +226,59 @@ describe("runLsCommand", () => {
+     const ordinary = await listAgents({ daemonTarget, global: true }, connect);
+     expect(render(ordinary, { noColor: true })).not.toMatch(/BACKGROUND|ARCHIVED/);
+   });
++
++  it("lists the same from summaries as from pages, and pages for a daemon without them", async () => {
++    const used: string[] = [];
++    const connect = (agentSummaries: boolean) => async () => {
++      const client = createPagingClient();
++      return {
++        ...client,
++        fetchAgents: async (options?: Parameters<typeof client.fetchAgents>[0]) => {
++          used.push("pages");
++          return client.fetchAgents(options);
++        },
++        listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => {
++          used.push("summaries");
++          await client.listAgentSummaries(onAgents);
++        },
++        getLastServerInfoMessage: () => ({ features: { agentSummaries } }),
++      };
++    };
++    const listed = async (agentSummaries: boolean, options = {}) => {
++      used.length = 0;
++      const result = await listAgents(
++        { daemonTarget, all: true, ...options },
++        connect(agentSummaries),
++      );
++      return { from: [...new Set(used)], rows: JSON.parse(render(result, { format: "json" })) };
++    };
++
++    const old = await listed(false);
++    expect(old.from).toEqual(["pages"]);
++    const { from, rows } = await listed(true);
++    expect(from).toEqual(["summaries"]);
++    // The fake moves agent 1 while it serves pages.
++    old.rows[2].updatedAt = rows[2].updatedAt;
++    expect(rows).toEqual(old.rows);
++
++    expect((await listed(true, { label: ["bot=worker"] })).from).toEqual(["pages"]);
++    expect((await listed(true, { thinking: "high" })).from).toEqual(["pages"]);
++  });
++
++  it("orders agents of one moment by id, whatever order they arrive in", async () => {
++    const client = createPagingClient();
++    const agents: AgentSummary[] = [];
++    await client.listAgentSummaries((batch) => agents.push(...batch));
++    for (const agent of agents) agent.createdAt = "2026-10-01T00:00:00.000Z";
++    const names = async (ordered: AgentSummary[]) => {
++      const result = await listAgents({ daemonTarget, all: true }, async () => ({
++        ...client,
++        listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => onAgents(ordered),
++        getLastServerInfoMessage: () => ({ features: { agentSummaries: true } }),
++      }));
++      return result.data.map((item) => item.name);
++    };
++    expect(await names(agents)).toEqual(["agent 1", "agent 2", "agent 3"]);
++    expect(await names(agents.toReversed())).toEqual(["agent 1", "agent 2", "agent 3"]);
++  });
+ });
+diff --git a/packages/cli/src/commands/agent/ls.ts b/packages/cli/src/commands/agent/ls.ts
+index 62b35cd9a..ac86f6ee3 100644
+--- a/packages/cli/src/commands/agent/ls.ts
++++ b/packages/cli/src/commands/agent/ls.ts
+@@ -1,5 +1,5 @@
+ import type { Command } from "commander";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
+ import { connectToDaemon } from "../../utils/client.js";
+ import { fetchAllAgents } from "../../utils/agent-directory.js";
+ import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
+@@ -28,7 +28,7 @@ export function addLsOptions(cmd: Command): Command {
+ 
+ /** Agent list item for structured output and table display. */
+ export interface AgentListItem extends Pick<
+-  AgentSnapshotPayload,
++  AgentSummary,
+   "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork" | "waitingOn"
+ > {
+   id: string;
+@@ -89,8 +89,8 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
+   ],
+ };
+ 
+-/** Transform agent snapshot to AgentListItem */
+-function toListItem(agent: AgentSnapshotPayload): AgentListItem {
++/** Transform an agent of the daemon's listing to AgentListItem */
++function toListItem(agent: AgentSummary): AgentListItem {
+   const model = resolveDisplayModel(agent);
+   return {
+     id: agent.id,
+@@ -184,9 +184,49 @@ interface AgentLsClient {
+     entries: { agent: AgentSnapshotPayload }[];
+     pageInfo: { nextCursor: string | null };
+   }>;
++  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
++  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
+   close(): Promise<void>;
+ }
+ 
++/** Pages of whole snapshots are slow over a long history, so `-a` asks for summaries. */
++async function fetchListedAgents(
++  client: AgentLsClient,
++  options: AgentLsOptions,
++  fetchOptions: FetchAgentsOptions,
++  onAgents: (agents: AgentSummary[]) => void,
++): Promise<void> {
++  const listsEveryAgent = options.all && !fetchOptions.filter?.labels && !options.thinking;
++  if (listsEveryAgent && client.getLastServerInfoMessage()?.features?.agentSummaries) {
++    await client.listAgentSummaries(onAgents);
++  } else {
++    onAgents(await fetchAllAgents(client, fetchOptions));
++  }
++}
++
++interface ListingRow {
++  item: AgentListItem;
++  statusOrder: number;
++  createdAt: number;
++}
++
++const STATUS_ORDER: Record<string, number> = { running: 0, idle: 1 };
++
++function toListingRow(agent: AgentSummary): ListingRow {
++  return {
++    item: toListItem(agent),
++    statusOrder: STATUS_ORDER[agent.status] ?? 999,
++    createdAt: Date.parse(agent.createdAt),
++  };
++}
++
++/** Running agents first, then idle, then others; within each group, most recent first. */
++function compareListingRows(a: ListingRow, b: ListingRow): number {
++  return (
++    a.statusOrder - b.statusOrder || b.createdAt - a.createdAt || a.item.id.localeCompare(b.item.id)
++  );
++}
++
+ /**
+  * Agent ls command semantics:
+  * - `paseo agent ls`    → active non-archived agents
+@@ -220,54 +260,23 @@ export async function listAgents(
+       throw error;
+     }
+ 
+-    let agents = await fetchAllAgents(client, fetchOptions);
+-
+-    // By default, exclude archived agents. `-a` includes them.
+-    if (!options.all) {
+-      agents = agents.filter((a) => !a.archivedAt);
+-    }
+-
+-    // If explicit status filter is provided, apply it.
+-    if (options.status) {
+-      agents = agents.filter((a) => a.status === options.status);
+-    }
+-
+-    // Optional cwd filter.
+-    if (options.cwd) {
+-      agents = agents.filter((a) => isSameOrDescendantPath(options.cwd!, a.cwd));
+-    }
++    const labelFilters = Object.entries(fetchOptions.filter?.labels ?? {});
++    const isListed = (agent: AgentSummary) =>
++      // By default, exclude archived agents. `-a` includes them.
++      (options.all || !agent.archivedAt) &&
++      (!options.status || agent.status === options.status) &&
++      (!options.cwd || isSameOrDescendantPath(options.cwd, agent.cwd)) &&
++      labelFilters.every(([key, value]) => agent.labels[key] === value);
+ 
+-    // Apply label filtering only when explicitly requested.
+-    const labelFilters = fetchOptions.filter?.labels;
+-    if (labelFilters) {
+-      agents = agents.filter((a) => {
+-        const agentLabels = a.labels;
+-        for (const [key, value] of Object.entries(labelFilters)) {
+-          if (agentLabels[key] !== value) {
+-            return false;
+-          }
+-        }
+-        return true;
+-      });
+-    }
++    // Built while the rest is still on its way, so a long listing is almost ready with its last part.
++    const rows: ListingRow[] = [];
++    await fetchListedAgents(client, options, fetchOptions, (agents) => {
++      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent));
++    });
+ 
+     await client.close();
+ 
+-    // Sort agents: running first, then idle, then others; within each group, most recent first
+-    const statusOrder = { running: 0, idle: 1 } as Record<string, number>;
+-    agents.sort((a, b) => {
+-      // Primary sort: by status
+-      const aOrder = statusOrder[a.status] ?? 999;
+-      const bOrder = statusOrder[b.status] ?? 999;
+-      if (aOrder !== bOrder) return aOrder - bOrder;
+-
+-      // Secondary sort: by creation time (most recent first)
+-      const aTime = new Date(a.createdAt).getTime();
+-      const bTime = new Date(b.createdAt).getTime();
+-      return bTime - aTime;
+-    });
+-
+-    const items = agents.map(toListItem);
++    const items = rows.sort(compareListingRows).map((row) => row.item);
+ 
+     return {
+       type: "list",
+diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
+index e8349609e..b4482f259 100644
+--- a/packages/client/src/daemon-client-core.ts
++++ b/packages/client/src/daemon-client-core.ts
+@@ -38,7 +38,11 @@ import {
+   type TimelineSubscription,
+ } from "./connection/index.js";
+ import { CreationClient } from "./creation/index.js";
+-import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
++import type {
++  AgentSummary,
++  CreationSnapshot,
++  QueuedAgentMessagePayload,
++} from "@getpaseo/protocol/messages";
+ import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+ import {
+   type CollectionState,
+@@ -7687,6 +7691,35 @@ export class DaemonClientCore {
+     }
+   }
+ 
++  /**
++   * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
++   * included, in no particular order. The daemon must advertise `features.agentSummaries`.
++   */
++  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void> {
++    const requestId = this.createRequestId();
++    const unsubscribe = this.subscribeRawMessages((message) => {
++      if (
++        message.type === "agent.summaries.list.update" &&
++        message.payload.requestId === requestId
++      ) {
++        onAgents(message.payload.agents);
++      }
++    });
++    try {
++      await this.sendRequest({
++        requestId,
++        message: { type: "agent.summaries.list.request", requestId },
++        select: (message) =>
++          message.type === "agent.summaries.list.response" &&
++          message.payload.requestId === requestId
++            ? message.payload
++            : null,
++      });
++    } finally {
++      unsubscribe();
++    }
++  }
++
+   async listCommands(options: ListCommandsOptions): Promise<ListCommandsPayload>;
+   async listCommands(agentId: string, requestId?: string): Promise<ListCommandsPayload>;
+   async listCommands(
+diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
+index 48cb21e3e..e8c0c8399 100644
+--- a/packages/client/src/daemon-client.test.ts
++++ b/packages/client/src/daemon-client.test.ts
+@@ -9991,6 +9991,54 @@ test.each([
+   expect(supportsUsageReports(features)).toBe(expected);
+ });
+ 
++test("hands over the agent summaries of its own request until the response", async () => {
++  const mock = createMockTransport();
++  const client = new DaemonClient({
++    url: "ws://test",
++    clientId: "clsk_unit_test",
++    logger: createMockLogger(),
++    reconnect: { enabled: false },
++    transportFactory: () => mock.transport,
++  });
++  clients.push(client);
++  const connected = client.connect();
++  mock.triggerOpen({ features: { agentSummaries: true } });
++  await connected;
++
++  const listed: string[][] = [];
++  const result = client.listAgentSummaries((agents) => listed.push(agents.map(({ id }) => id)));
++  const { type, requestId } = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
++  expect(type).toBe("agent.summaries.list.request");
++  const agent = (id: string) => ({
++    id,
++    provider: "codex",
++    cwd: "/work",
++    title: null,
++    model: null,
++    status: "closed",
++    createdAt: "2026-09-30T00:00:00.000Z",
++    updatedAt: "2026-09-30T00:00:00.000Z",
++    lastUserMessageAt: null,
++    labels: {},
++  });
++  const update = (id: string, forRequest = requestId) =>
++    mock.triggerMessage(
++      wrapSessionMessage({
++        type: "agent.summaries.list.update",
++        payload: { requestId: forRequest, agents: [agent(id)] },
++      }),
++    );
++  update("a");
++  update("foreign", "another-request");
++  update("b");
++  mock.triggerMessage(
++    wrapSessionMessage({ type: "agent.summaries.list.response", payload: { requestId } }),
++  );
++  await result;
++  update("late");
++  expect(listed).toEqual([["a"], ["b"]]);
++});
++
+ test("uses modern usage RPC when both capabilities are advertised", async () => {
+   const mock = createMockTransport();
+   const client = new DaemonClient({
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 94e11a125..66a31f4e9 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -1168,6 +1168,29 @@ export const AgentListItemPayloadSchema = z.object({
+ 
+ export type AgentListItemPayload = z.infer<typeof AgentListItemPayloadSchema>;
+ 
++/** What a listing of every agent shows of each. A snapshot carries these fields and more. */
++export const AgentSummarySchema = z.object({
++  id: z.string(),
++  provider: AgentProviderSchema,
++  cwd: z.string(),
++  workspaceId: z.string().optional(),
++  title: z.string().nullable(),
++  model: z.string().nullable(),
++  runtimeInfo: z.object({ model: z.string().nullable().optional() }).optional(),
++  effectiveThinkingOptionId: z.string().nullable().optional(),
++  status: AgentStatusSchema,
++  backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
++  waitingOn: z.number().int().nonnegative().optional(),
++  createdAt: z.string(),
++  updatedAt: z.string(),
++  lastUserMessageAt: z.string().nullable(),
++  archivedAt: z.string().nullable().optional(),
++  background: z.boolean().optional(),
++  labels: z.record(z.string(), z.string()),
++});
++
++export type AgentSummary = z.infer<typeof AgentSummarySchema>;
++
+ export type AgentStreamEventPayload = z.infer<typeof AgentStreamEventPayloadSchema>;
+ 
+ export const RecentProviderSessionDescriptorPayloadSchema = z.object({
+@@ -2291,6 +2314,12 @@ export const ProviderUsageListRequestMessageSchema = z.object({
+   requestId: z.string(),
+ });
+ 
++/** Lists every agent, archived and background ones included. Needs `features.agentSummaries`. */
++export const AgentSummariesListRequestMessageSchema = z.object({
++  type: z.literal("agent.summaries.list.request"),
++  requestId: z.string(),
++});
++
+ export const UsageListReportsRequestMessageSchema = z.object({
+   type: z.literal("usage.list_reports.request"),
+   agentId: z.string().optional(),
+@@ -4211,6 +4240,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+   ProviderInstallationUpdateSubscribeRequestMessageSchema,
+   ProviderUsageListRequestMessageSchema,
+   UsageListReportsRequestMessageSchema,
++  AgentSummariesListRequestMessageSchema,
+   ResumeAgentRequestMessageSchema,
+   ImportAgentRequestMessageSchema,
+   RefreshAgentRequestMessageSchema,
+@@ -4697,6 +4727,8 @@ export const ServerInfoStatusPayloadSchema = z
+         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
+         projectAdd: z.boolean().optional(),
+         projectGroups: z.boolean().optional(),
++        // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
++        agentSummaries: z.boolean().optional(),
+         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
+         worktreeRestore: z.boolean().optional(),
+         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
+@@ -8036,6 +8068,16 @@ export const UsageReportChangedStatusPayloadSchema = z.object({
+   report: UsageReportEntrySchema,
+ });
+ export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
++/** Some of the agents, in no particular order. The response follows the last update. */
++export const AgentSummariesListUpdateMessageSchema = z.object({
++  type: z.literal("agent.summaries.list.update"),
++  payload: z.object({ requestId: z.string(), agents: z.array(AgentSummarySchema) }),
++});
++export const AgentSummariesListResponseMessageSchema = z.object({
++  type: z.literal("agent.summaries.list.response"),
++  payload: z.object({ requestId: z.string() }),
++});
++
+ export const UsageListReportsUpdateMessageSchema = z.object({
+   type: z.literal("usage.list_reports.update"),
+   payload: z.object({ requestId: z.string(), report: UsageReportEntrySchema }),
+@@ -8883,6 +8925,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+   ProviderInstallationUpdateProgressMessageSchema,
+   ProviderInstallationUpdateClearedMessageSchema,
+   ProviderUsageListResponseMessageSchema,
++  AgentSummariesListUpdateMessageSchema,
++  AgentSummariesListResponseMessageSchema,
+   UsageListReportsUpdateMessageSchema,
+   UsageListReportsResponseMessageSchema,
+   ListCommandsResponseSchema,
+diff --git a/packages/server/src/server/agent/agent-projections.ts b/packages/server/src/server/agent/agent-projections.ts
+index 14c6f2f75..cf734e08d 100644
+--- a/packages/server/src/server/agent/agent-projections.ts
++++ b/packages/server/src/server/agent/agent-projections.ts
+@@ -2,6 +2,7 @@ import { isSameOrDescendantPath } from "../path-utils.js";
+ import type {
+   AgentListItemPayload,
+   AgentSnapshotPayload,
++  AgentSummary,
+   RecentProviderSessionDescriptorPayload,
+ } from "../messages.js";
+ import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
+@@ -389,6 +390,60 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
+   };
+ }
+ 
++export function toAgentSummary(agent: AgentSnapshotPayload): AgentSummary {
++  return {
++    id: agent.id,
++    provider: agent.provider,
++    cwd: agent.cwd,
++    workspaceId: agent.workspaceId,
++    title: agent.title,
++    model: agent.model,
++    runtimeInfo: agent.runtimeInfo?.model ? { model: agent.runtimeInfo.model } : undefined,
++    effectiveThinkingOptionId: agent.effectiveThinkingOptionId,
++    status: agent.status,
++    backgroundWork: agent.backgroundWork,
++    waitingOn: agent.waitingOn,
++    createdAt: agent.createdAt,
++    updatedAt: agent.updatedAt,
++    lastUserMessageAt: agent.lastUserMessageAt,
++    archivedAt: agent.archivedAt,
++    background: agent.background,
++    labels: agent.labels,
++  };
++}
++
++/** What `toAgentSummary` gives for the projected record, without building the whole snapshot. */
++export function projectArchivedSummary(record: StoredAgentRecord): AgentSummary {
++  const { runtimeInfo, lastUserMessageAt } = record;
++  return {
++    id: record.id,
++    provider: record.provider,
++    cwd: record.cwd,
++    workspaceId: record.workspaceId,
++    title: record.title ?? null,
++    model: record.config?.model ?? null,
++    runtimeInfo: runtimeInfo?.model ? { model: runtimeInfo.model } : undefined,
++    effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
++      runtimeInfo,
++      configuredThinkingOptionId: record.config?.thinkingOptionId,
++    }),
++    status: record.lastStatus,
++    createdAt: toIsoTimestamp(record.createdAt),
++    updatedAt: toIsoTimestamp(resolveStoredAgentUpdatedAt(record)),
++    lastUserMessageAt: lastUserMessageAt ? toIsoTimestamp(lastUserMessageAt) : null,
++    archivedAt: record.archivedAt,
++    background: record.background ? true : undefined,
++    labels: normalizeLabels(record.labels),
++  };
++}
++
++const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
++
++/** Records hold this form already, so a long listing skips parsing three dates for each agent. */
++function toIsoTimestamp(value: string): string {
++  return ISO_TIMESTAMP.test(value) ? value : new Date(value).toISOString();
++}
++
+ export interface AgentActivityComparable {
+   id: string;
+   status: AgentSnapshotPayload["status"];
+diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
+index 890806ebb..0291428e1 100644
+--- a/packages/server/src/server/agent/directory.test.ts
++++ b/packages/server/src/server/agent/directory.test.ts
+@@ -5,8 +5,9 @@ import { join } from "node:path";
+ import { afterEach, beforeEach, expect, test } from "vitest";
+ 
+ import { createTestLogger } from "../../test-utils/test-logger.js";
+-import { buildStoredAgentPayload } from "./agent-projections.js";
+-import { AgentStorage } from "./agent-storage.js";
++import { buildStoredAgentPayload, toAgentSummary } from "./agent-projections.js";
++import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
++import type { ManagedAgent } from "./agent-manager.js";
+ import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
+ import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+ 
+@@ -139,6 +140,75 @@ test("scoped status queries retain cross-workspace parent context", async () =>
+   ).not.toContain("parent");
+ });
+ 
++test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
++  const thinking = (configured: string | null, runtime?: string | null) => ({
++    config: { model: "configured-model", thinkingOptionId: configured },
++    runtimeInfo: {
++      provider: "codex",
++      sessionId: null,
++      ...(runtime === undefined ? {} : { model: "running-model", thinkingOptionId: runtime }),
++    },
++  });
++  const variants: Partial<StoredAgentRecord>[] = [
++    thinking("high"),
++    thinking("high", "low"),
++    // The running agent says it does not think, whatever was configured.
++    thinking("high", null),
++    { lastUserMessageAt: "2026-02-28T08:00:00Z", lastActivityAt: "2026-03-02T08:00:00.000Z" },
++    { labels: { team: 'quoted "b"' }, background: true, title: "Task" },
++    { archivedAt: null, workspaceId: "hidden" },
++    { provider: "uninstalled" },
++    { provider: "hidden-provider" },
++    { internal: true },
++    { workspaceId: undefined },
++    // Enough for a second batch.
++    ...Array.from({ length: 600 }, () => ({})),
++  ];
++  for (const [index, variant] of variants.entries()) {
++    await storage.upsert({
++      id: `variant-${index}`,
++      provider: "codex",
++      cwd: home,
++      workspaceId: "open",
++      createdAt: NOW,
++      updatedAt: NOW,
++      archivedAt: NOW,
++      labels: {},
++      lastStatus: "closed",
++      ...variant,
++    });
++  }
++  // A live agent speaks for itself, also when its stored record says something else.
++  const running = { id: "variant-0", cwd: home, workspaceId: "open", labels: {} } as ManagedAgent;
++  const project = (record: StoredAgentRecord) =>
++    buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {});
++  const history = new AgentDirectory({
++    storage,
++    manager: { listAgents: () => [running] },
++    workspaces: { get: async (id) => workspace(id, id === "hidden") },
++    projectLive: async (agent) => ({
++      ...project((await storage.get(agent.id))!),
++      title: "Live title",
++    }),
++    projectStored: project,
++    isProviderVisible: (provider) => provider !== "hidden-provider",
++    isStoredProviderAvailable: (record) => record.provider !== "uninstalled",
++  });
++
++  const listed = [];
++  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
++
++  const snapshots = await history.list({ includeArchived: true, includeBackground: true });
++  const expected = snapshots.filter((agent) => agent.workspaceId).map(toAgentSummary);
++  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
++  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
++  expect(listed.length).toBeGreaterThan(600);
++  const find = (id: string) => listed.find((agent) => agent.id === id);
++  expect(find("variant-0")?.title).toBe("Live title");
++  expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
++  expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
++});
++
+ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promise<void>) {
+   const queryHome = await mkdtemp(join(tmpdir(), "agent-directory-query-"));
+   try {
+diff --git a/packages/server/src/server/agent/directory.ts b/packages/server/src/server/agent/directory.ts
+index 575e8fb4c..40bd1f864 100644
+--- a/packages/server/src/server/agent/directory.ts
++++ b/packages/server/src/server/agent/directory.ts
+@@ -1,3 +1,4 @@
++import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+ import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
+ import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
+ import {
+@@ -5,7 +6,7 @@ import {
+   textFieldsMatchClass,
+   type MatchClass,
+ } from "@getpaseo/protocol/search/text-match";
+-import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
++import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
+ import { CursorError } from "../pagination/cursor.js";
+ import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
+ import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
+@@ -14,8 +15,10 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+ import {
+   AGENT_STATUS_SORT_ORDER,
+   compareAgentListItems,
++  projectArchivedSummary,
+   resolveAgentListActivityTime,
+   resolveEffectiveThinkingOptionId,
++  toAgentSummary,
+ } from "./agent-projections.js";
+ import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+ 
+@@ -329,6 +332,9 @@ function thinkingOptionMatches(
+   return resolved === expected;
+ }
+ 
++/** Stored records listed before the event loop gets a turn. */
++const SUMMARY_BATCH_SIZE = 500;
++
+ /** Public agent discovery owns background visibility for live and durable records. */
+ export class AgentDirectory {
+   private readonly pager = createFetchAgentsPager();
+@@ -338,7 +344,7 @@ export class AgentDirectory {
+       manager: Pick<AgentManager, "listAgents">;
+       storage: Pick<
+         AgentStorage,
+-        "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
++        "get" | "listAll" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+       >;
+       workspaces: Pick<WorkspaceRegistry, "get">;
+       listWorkspaceProjectKeys?(
+@@ -467,6 +473,40 @@ export class AgentDirectory {
+       .filter((agent) => this.deps.isProviderVisible(agent.provider));
+   }
+ 
++  /**
++   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
++   * An archived agent is listed without projecting its whole record.
++   */
++  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
++    const live = this.deps.manager.listAgents();
++    const liveIds = new Set(live.map((agent) => agent.id));
++    const isFiled = (agent: DiscoverableAgent) =>
++      !agent.internal && workspaceIds.has(agent.workspaceId ?? "");
++    const isVisible = (agent: { provider: string }) => this.deps.isProviderVisible(agent.provider);
++    const payloads = await Promise.all(
++      live.filter(isFiled).map((agent) => this.deps.projectLive(agent)),
++    );
++    yield payloads.filter(isVisible).map(toAgentSummary);
++
++    const isListed = (record: StoredAgentRecord) =>
++      isFiled(record) &&
++      !liveIds.has(record.id) &&
++      isVisible(record) &&
++      this.deps.isStoredProviderAvailable(record);
++    const records = await this.deps.storage.listAll();
++    for (let start = 0; start < records.length; start += SUMMARY_BATCH_SIZE) {
++      yield records
++        .slice(start, start + SUMMARY_BATCH_SIZE)
++        .filter(isListed)
++        .map((record) =>
++          record.archivedAt
++            ? projectArchivedSummary(record)
++            : toAgentSummary(this.deps.projectStored(record)),
++        );
++      await yieldToEventLoop();
++    }
++  }
++
+   async queryAgents(
+     input: QueryAgentsInput = {},
+     loadCandidates: (
+diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
+index ed59843a7..4c3f095e2 100644
+--- a/packages/server/src/server/authorization/operation-permissions.ts
++++ b/packages/server/src/server/authorization/operation-permissions.ts
+@@ -50,6 +50,7 @@ const INBOUND_PERMISSION = {
+   "agent.skills.reconcile.request": "daemon.manage",
+   "agent.skills.save_selection.request": "daemon.manage",
+   "agent.skills.uninstall.request": "daemon.manage",
++  "agent.summaries.list.request": ["workspace.read", "hub.execute"],
+   "agent.timeline.search.request": "workspace.read",
+   "agent.timeline.list_prompts.request": "workspace.read",
+   "agent.timeline.append.request": "workspace.write",
+@@ -332,6 +333,8 @@ const OUTBOUND_PERMISSION = {
+   "agent.skills.reconcile.response": "daemon.manage",
+   "agent.skills.save_selection.response": "daemon.manage",
+   "agent.skills.uninstall.response": "daemon.manage",
++  "agent.summaries.list.update": ["workspace.read", "hub.execute"],
++  "agent.summaries.list.response": ["workspace.read", "hub.execute"],
+   "agent.timeline.search.response": "workspace.read",
+   "agent.timeline.list_prompts.response": "workspace.read",
+   "agent.timeline.append.response": "workspace.write",
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index d20dbcbbe..1bd755500 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -3987,6 +3987,8 @@ export class Session {
+         return this.handleFetchAgents(msg);
+       case "fetch_agent_history_request":
+         return this.handleFetchAgentHistory(msg);
++      case "agent.summaries.list.request":
++        return this.handleListAgentSummaries(msg);
+       case "fetch_recent_provider_sessions_request":
+         return this.handleFetchRecentProviderSessions(msg);
+       case "fetch_agent_request":
+@@ -8544,6 +8546,46 @@ export class Session {
+     }
+   }
+ 
++  /** Workspaces whose project exists, and projectless ones for a client that knows them. */
++  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
++    const [workspaces, projects] = await Promise.all([
++      this.workspaceRegistry.listAll(),
++      this.projectRegistry.list(),
++    ]);
++    const projectIds = new Set(projects.map((project) => project.projectId));
++    const includeProjectless = this.supports(CLIENT_CAPS.projectlessWorkspaces);
++    const workspaceIds = new Set<string>();
++    for (const { workspaceId, projectId } of workspaces) {
++      const isListed = projectId === null ? includeProjectless : projectIds.has(projectId);
++      if (isListed) workspaceIds.add(workspaceId);
++    }
++    return workspaceIds;
++  }
++
++  private async handleListAgentSummaries(
++    request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
++  ): Promise<void> {
++    const { requestId } = request;
++    try {
++      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
++      for await (const agents of batches) {
++        this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
++      }
++      this.emit({ type: "agent.summaries.list.response", payload: { requestId } });
++    } catch (error) {
++      this.sessionLogger.error({ err: error }, "Failed to handle agent.summaries.list.request");
++      this.emit({
++        type: "rpc_error",
++        payload: {
++          requestId,
++          requestType: request.type,
++          error: error instanceof Error ? error.message : "Failed to list agents",
++          code: "agent_summaries_list_failed",
++        },
++      });
++    }
++  }
++
+   private async handleFetchAgentHistory(
+     request: Extract<SessionInboundMessage, { type: "fetch_agent_history_request" }>,
+   ): Promise<void> {
+diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
+index 2558450ff..5052c9b2f 100644
+--- a/packages/server/src/server/session.workspaces.test.ts
++++ b/packages/server/src/server/session.workspaces.test.ts
+@@ -3443,6 +3443,70 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
+   ]);
+ });
+ 
++test("agent.summaries.list lists the agents fetch_agents pages through, without missing projects", async () => {
++  const emitted: SessionOutboundMessage[] = [];
++  const cwd = path.resolve("/tmp/summaries");
++  const at = "2026-03-01T12:00:00.000Z";
++  const project = createPersistedProjectRecord({
++    projectId: "proj-kept",
++    rootPath: cwd,
++    kind: "non_git",
++    displayName: "kept",
++    createdAt: at,
++    updatedAt: at,
++  });
++  const workspaces = [
++    { workspaceId: "ws-active", projectId: "proj-kept", archivedAt: null },
++    { workspaceId: "ws-archived", projectId: "proj-kept", archivedAt: at },
++    { workspaceId: "ws-orphan", projectId: "proj-gone", archivedAt: null },
++  ].map((workspace) =>
++    createPersistedWorkspaceRecord({
++      ...workspace,
++      cwd,
++      kind: "directory",
++      displayName: workspace.workspaceId,
++      createdAt: at,
++      updatedAt: at,
++    }),
++  );
++  const records = [...workspaces, { workspaceId: "ws-unknown" }].map(({ workspaceId }, index) =>
++    Object.assign(
++      makeStoredAgent({ id: `in-${workspaceId}`, cwd, workspaceId, status: "idle", updatedAt: at }),
++      { archivedAt: index % 2 === 0 ? at : null },
++    ),
++  );
++  const session = createSessionForWorkspaceTests({
++    agentStorage: { listAll: async () => records, listActive: async () => records },
++  });
++  session.providerSnapshotManager.listRegisteredProviderIds = () => ["codex"];
++  session.emit = (message) => {
++    if (isSessionOutboundMessage(message)) emitted.push(message);
++  };
++  session.projectRegistry.list = async () => [project];
++  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
++  session.workspaceRegistry.listAll = async () => workspaces;
++  session.workspaceRegistry.get = async (id: string) =>
++    workspaces.find((candidate) => candidate.workspaceId === id) ?? null;
++
++  await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
++  const listed = emitted.flatMap((message) =>
++    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
++  );
++  expect(emitted.at(-1)).toEqual({
++    type: "agent.summaries.list.response",
++    payload: { requestId: "summaries" },
++  });
++
++  const paged = await session.listFetchAgentsEntries({
++    type: "fetch_agents_request",
++    requestId: "paged",
++    filter: { includeArchived: true, includeBackground: true },
++  });
++  const ids = listed.map((agent) => agent.id).toSorted();
++  expect(ids).toEqual(["in-ws-active", "in-ws-archived"]);
++  expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
++});
++
+ test("fetch_agent_history_request pages archived historical rows separately", async () => {
+   const emitted: SessionOutboundMessage[] = [];
+   const session = createSessionForWorkspaceTests();
+diff --git a/packages/server/src/server/session/owned-subscriptions/replies.ts b/packages/server/src/server/session/owned-subscriptions/replies.ts
+index fc91c748e..ec412fbba 100644
+--- a/packages/server/src/server/session/owned-subscriptions/replies.ts
++++ b/packages/server/src/server/session/owned-subscriptions/replies.ts
+@@ -32,6 +32,7 @@ const exceptions = {
+   agent_permission_resolved: ["agent_permission_response"],
+   terminals_changed: ["subscribe_terminals_request"],
+   "usage.list_reports.update": ["usage.list_reports.request"],
++  "agent.summaries.list.update": ["agent.summaries.list.request"],
+   "daemon.update.progress": ["daemon.update.request"],
+   // Transcription belongs to the explicitly retained voice operation, not a request ID.
+   transcription_result: [],
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index 31e8ccb31..3af1c25f7 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -2767,6 +2767,8 @@ export class VoiceAssistantWebSocketServer {
+         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
+         projectAdd: true,
+         projectGroups: true,
++        // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
++        agentSummaries: true,
+         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
+         projectList: true,
+         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
