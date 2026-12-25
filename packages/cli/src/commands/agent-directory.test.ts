@@ -1,14 +1,25 @@
 import { Command } from "commander";
 import { expect, it } from "vitest";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentSummariesFilter,
+  AgentSummary,
+} from "@getpaseo/protocol/messages";
 import type { AgentLookupClient } from "../utils/agent-directory.js";
 import { runDeleteCommand } from "./agent/delete.js";
 import { stopAgents } from "./agent/stop.js";
 import { listWorktrees } from "./worktree/ls.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
-function directory() {
+function directory({
+  features = {},
+  worktrees = ["topic", "other", "old"],
+}: {
+  features?: { agentSummaries?: boolean; agentSummariesFilter?: boolean };
+  worktrees?: string[];
+} = {}) {
   const cancelled: string[] = [];
+  const requests: unknown[] = [];
   const defaults = {
     provider: "codex",
     title: null,
@@ -65,6 +76,7 @@ function directory() {
       return agent ? { agent } : null;
     },
     async fetchAgents({ filter, page } = {}) {
+      requests.push("page");
       const visible = agents.filter(
         (a) =>
           (filter?.includeArchived || !a.archivedAt) &&
@@ -79,15 +91,24 @@ function directory() {
   };
   return {
     cancelled,
+    requests,
     connect: async () => ({
       ...lookup,
+      getLastServerInfoMessage: () => ({ features }),
+      async listAgentSummaries(
+        onAgents: (agents: AgentSummary[]) => void,
+        filter?: AgentSummariesFilter,
+      ) {
+        requests.push(filter);
+        for (const agent of agents) if (filter?.cwds?.includes(agent.cwd)) onAgents([agent]);
+      },
       async close() {},
       async cancelAgent(id: string) {
         cancelled.push(id);
       },
       async getPaseoWorktreeList() {
         return {
-          worktrees: ["topic", "other", "old"].map((branchName) => ({
+          worktrees: worktrees.map((branchName) => ({
             branchName,
             worktreePath: "/" + branchName,
           })),
@@ -120,11 +141,35 @@ it("leaves an idle agent alone by ID", async () => {
   expect(cancelled).toEqual([]);
   expect(result.data).toEqual({ stoppedCount: 0, agentIds: [] });
 });
-it("lists archived agents and preserves update and ID order on shared paths", async () => {
-  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, directory().connect);
-  expect(result.data).toMatchObject([
-    { branch: "topic", agent: "z-agent" },
-    { branch: "other", agent: "outside" },
-    { branch: "old", agent: "archive" },
-  ]);
+const directoryFilter = { cwds: ["/topic", "/other", "/old"], excludeBackground: true };
+it.each([
+  { daemon: "one without summaries", features: {}, asked: Array(6).fill("page") },
+  {
+    daemon: "one that cannot filter them",
+    features: { agentSummaries: true },
+    asked: Array(6).fill("page"),
+  },
+  {
+    daemon: "one that can",
+    features: { agentSummaries: true, agentSummariesFilter: true },
+    asked: [directoryFilter],
+  },
+])(
+  "lists archived agents and preserves update and ID order on shared paths, from $daemon",
+  async ({ features, asked }) => {
+    const { connect, requests } = directory({ features });
+    const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, connect);
+    expect(result.data).toMatchObject([
+      { branch: "topic", agent: "z-agent" },
+      { branch: "other", agent: "outside" },
+      { branch: "old", agent: "archive" },
+    ]);
+    expect(requests).toEqual(asked);
+  },
+);
+it("asks for no agents without a worktree to show them in", async () => {
+  const { connect, requests } = directory({ worktrees: [] });
+  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, connect);
+  expect(result.data).toEqual([]);
+  expect(requests).toEqual([]);
 });
