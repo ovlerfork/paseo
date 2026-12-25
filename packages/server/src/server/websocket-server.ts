@@ -2767,6 +2767,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: true,
         projectGroups: true,
+        // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+        agentSummaries: true,
         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
         projectList: true,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.

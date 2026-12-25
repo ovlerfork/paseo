@@ -3987,6 +3987,8 @@ export class Session {
         return this.handleFetchAgents(msg);
       case "fetch_agent_history_request":
         return this.handleFetchAgentHistory(msg);
+      case "agent.summaries.list.request":
+        return this.handleListAgentSummaries(msg);
       case "fetch_recent_provider_sessions_request":
         return this.handleFetchRecentProviderSessions(msg);
       case "fetch_agent_request":
@@ -8539,6 +8541,46 @@ export class Session {
           requestType: request.type,
           error: message,
           code,
+        },
+      });
+    }
+  }
+
+  /** Workspaces whose project exists, and projectless ones for a client that knows them. */
+  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
+    const [workspaces, projects] = await Promise.all([
+      this.workspaceRegistry.listAll(),
+      this.projectRegistry.list(),
+    ]);
+    const projectIds = new Set(projects.map((project) => project.projectId));
+    const includeProjectless = this.supports(CLIENT_CAPS.projectlessWorkspaces);
+    const workspaceIds = new Set<string>();
+    for (const { workspaceId, projectId } of workspaces) {
+      const isListed = projectId === null ? includeProjectless : projectIds.has(projectId);
+      if (isListed) workspaceIds.add(workspaceId);
+    }
+    return workspaceIds;
+  }
+
+  private async handleListAgentSummaries(
+    request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
+  ): Promise<void> {
+    const { requestId } = request;
+    try {
+      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
+      for await (const agents of batches) {
+        this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
+      }
+      this.emit({ type: "agent.summaries.list.response", payload: { requestId } });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to handle agent.summaries.list.request");
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: request.type,
+          error: error instanceof Error ? error.message : "Failed to list agents",
+          code: "agent_summaries_list_failed",
         },
       });
     }

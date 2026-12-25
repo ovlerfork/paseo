@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import {
@@ -5,7 +6,7 @@ import {
   textFieldsMatchClass,
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
-import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
+import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
 import { CursorError } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
@@ -14,8 +15,10 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
   AGENT_STATUS_SORT_ORDER,
   compareAgentListItems,
+  projectArchivedSummary,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
+  toAgentSummary,
 } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 
@@ -329,6 +332,9 @@ function thinkingOptionMatches(
   return resolved === expected;
 }
 
+/** Stored records listed before the event loop gets a turn. */
+const SUMMARY_BATCH_SIZE = 500;
+
 /** Public agent discovery owns background visibility for live and durable records. */
 export class AgentDirectory {
   private readonly pager = createFetchAgentsPager();
@@ -338,7 +344,7 @@ export class AgentDirectory {
       manager: Pick<AgentManager, "listAgents">;
       storage: Pick<
         AgentStorage,
-        "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+        "get" | "listAll" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get">;
       listWorkspaceProjectKeys?(
@@ -465,6 +471,40 @@ export class AgentDirectory {
     return [...active, ...stored]
       .filter(matches)
       .filter((agent) => this.deps.isProviderVisible(agent.provider));
+  }
+
+  /**
+   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
+   * An archived agent is listed without projecting its whole record.
+   */
+  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
+    const live = this.deps.manager.listAgents();
+    const liveIds = new Set(live.map((agent) => agent.id));
+    const isFiled = (agent: DiscoverableAgent) =>
+      !agent.internal && workspaceIds.has(agent.workspaceId ?? "");
+    const isVisible = (agent: { provider: string }) => this.deps.isProviderVisible(agent.provider);
+    const payloads = await Promise.all(
+      live.filter(isFiled).map((agent) => this.deps.projectLive(agent)),
+    );
+    yield payloads.filter(isVisible).map(toAgentSummary);
+
+    const isListed = (record: StoredAgentRecord) =>
+      isFiled(record) &&
+      !liveIds.has(record.id) &&
+      isVisible(record) &&
+      this.deps.isStoredProviderAvailable(record);
+    const records = await this.deps.storage.listAll();
+    for (let start = 0; start < records.length; start += SUMMARY_BATCH_SIZE) {
+      yield records
+        .slice(start, start + SUMMARY_BATCH_SIZE)
+        .filter(isListed)
+        .map((record) =>
+          record.archivedAt
+            ? projectArchivedSummary(record)
+            : toAgentSummary(this.deps.projectStored(record)),
+        );
+      await yieldToEventLoop();
+    }
   }
 
   async queryAgents(

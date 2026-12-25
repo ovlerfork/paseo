@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildStoredAgentPayload } from "./agent-projections.js";
-import { AgentStorage } from "./agent-storage.js";
+import { buildStoredAgentPayload, toAgentSummary } from "./agent-projections.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import type { ManagedAgent } from "./agent-manager.js";
 import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 
@@ -137,6 +138,75 @@ test("scoped status queries retain cross-workspace parent context", async () => 
   expect(
     (await directory.list({ workspaceIds: ["hidden"], includeBackground: true })).map((a) => a.id),
   ).not.toContain("parent");
+});
+
+test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
+  const thinking = (configured: string | null, runtime?: string | null) => ({
+    config: { model: "configured-model", thinkingOptionId: configured },
+    runtimeInfo: {
+      provider: "codex",
+      sessionId: null,
+      ...(runtime === undefined ? {} : { model: "running-model", thinkingOptionId: runtime }),
+    },
+  });
+  const variants: Partial<StoredAgentRecord>[] = [
+    thinking("high"),
+    thinking("high", "low"),
+    // The running agent says it does not think, whatever was configured.
+    thinking("high", null),
+    { lastUserMessageAt: "2026-02-28T08:00:00Z", lastActivityAt: "2026-03-02T08:00:00.000Z" },
+    { labels: { team: 'quoted "b"' }, background: true, title: "Task" },
+    { archivedAt: null, workspaceId: "hidden" },
+    { provider: "uninstalled" },
+    { provider: "hidden-provider" },
+    { internal: true },
+    { workspaceId: undefined },
+    // Enough for a second batch.
+    ...Array.from({ length: 600 }, () => ({})),
+  ];
+  for (const [index, variant] of variants.entries()) {
+    await storage.upsert({
+      id: `variant-${index}`,
+      provider: "codex",
+      cwd: home,
+      workspaceId: "open",
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: NOW,
+      labels: {},
+      lastStatus: "closed",
+      ...variant,
+    });
+  }
+  // A live agent speaks for itself, also when its stored record says something else.
+  const running = { id: "variant-0", cwd: home, workspaceId: "open", labels: {} } as ManagedAgent;
+  const project = (record: StoredAgentRecord) =>
+    buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {});
+  const history = new AgentDirectory({
+    storage,
+    manager: { listAgents: () => [running] },
+    workspaces: { get: async (id) => workspace(id, id === "hidden") },
+    projectLive: async (agent) => ({
+      ...project((await storage.get(agent.id))!),
+      title: "Live title",
+    }),
+    projectStored: project,
+    isProviderVisible: (provider) => provider !== "hidden-provider",
+    isStoredProviderAvailable: (record) => record.provider !== "uninstalled",
+  });
+
+  const listed = [];
+  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
+
+  const snapshots = await history.list({ includeArchived: true, includeBackground: true });
+  const expected = snapshots.filter((agent) => agent.workspaceId).map(toAgentSummary);
+  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
+  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
+  expect(listed.length).toBeGreaterThan(600);
+  const find = (id: string) => listed.find((agent) => agent.id === id);
+  expect(find("variant-0")?.title).toBe("Live title");
+  expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
+  expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
 });
 
 async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promise<void>) {
