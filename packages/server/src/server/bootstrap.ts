@@ -134,6 +134,7 @@ import { creationStoreSchema } from "./creation/index.js";
 import { createUnreadOutputHandler } from "./agent/unread-output.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
+import { agentSummarySchema } from "./agent/agent-summary-table.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
@@ -645,6 +646,7 @@ export async function createPaseoDaemon(
         creationStoreSchema,
         messageReceiptsSchema,
         agentStorageSchema,
+        agentSummarySchema,
         providerInstancesSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
@@ -2520,6 +2522,10 @@ async function assemblePaseoDaemon({
       // model loading doesn't block the server from accepting connections.
       speechService.start();
       scriptHealthMonitor.start();
+      // Listing every agent waits for this, so it is not left to the first listing.
+      agentStorage
+        .checkArchivedRecords()
+        .catch((error) => logger.warn({ err: error }, "Failed to check the archived agents"));
     } catch (error) {
       // First, as in stop(): the resumes not yet started stay owed to the next start.
       restartRecovery.close();
