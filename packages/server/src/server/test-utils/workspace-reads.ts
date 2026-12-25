@@ -41,6 +41,9 @@ export const workspaceReadsFromListAll = {
   async countAll(this: ListingRegistry) {
     return (await this.listAll()).length;
   },
+  async listProjectIds(this: ListingRegistry) {
+    return queryListed(this, (table) => table.readProjectIds());
+  },
   async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
     return queryListed(this, (table) => table.readArchived(query));
   },

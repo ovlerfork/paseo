@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
 import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
@@ -28,7 +28,7 @@ export function addLsOptions(cmd: Command): Command {
 
 /** Agent list item for structured output and table display. */
 export interface AgentListItem extends Pick<
-  AgentSnapshotPayload,
+  AgentSummary,
   "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork" | "waitingOn"
 > {
   id: string;
@@ -89,8 +89,8 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
   ],
 };
 
-/** Transform agent snapshot to AgentListItem */
-function toListItem(agent: AgentSnapshotPayload): AgentListItem {
+/** Transform an agent of the daemon's listing to AgentListItem */
+function toListItem(agent: AgentSummary): AgentListItem {
   const model = resolveDisplayModel(agent);
   return {
     id: agent.id,
@@ -184,7 +184,47 @@ interface AgentLsClient {
     entries: { agent: AgentSnapshotPayload }[];
     pageInfo: { nextCursor: string | null };
   }>;
+  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
+  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
   close(): Promise<void>;
+}
+
+/** Pages of whole snapshots are slow over a long history, so `-a` asks for summaries. */
+async function fetchListedAgents(
+  client: AgentLsClient,
+  options: AgentLsOptions,
+  fetchOptions: FetchAgentsOptions,
+  onAgents: (agents: AgentSummary[]) => void,
+): Promise<void> {
+  const listsEveryAgent = options.all && !fetchOptions.filter?.labels && !options.thinking;
+  if (listsEveryAgent && client.getLastServerInfoMessage()?.features?.agentSummaries) {
+    await client.listAgentSummaries(onAgents);
+  } else {
+    onAgents(await fetchAllAgents(client, fetchOptions));
+  }
+}
+
+interface ListingRow {
+  item: AgentListItem;
+  statusOrder: number;
+  createdAt: number;
+}
+
+const STATUS_ORDER: Record<string, number> = { running: 0, idle: 1 };
+
+function toListingRow(agent: AgentSummary): ListingRow {
+  return {
+    item: toListItem(agent),
+    statusOrder: STATUS_ORDER[agent.status] ?? 999,
+    createdAt: Date.parse(agent.createdAt),
+  };
+}
+
+/** Running agents first, then idle, then others; within each group, most recent first. */
+function compareListingRows(a: ListingRow, b: ListingRow): number {
+  return (
+    a.statusOrder - b.statusOrder || b.createdAt - a.createdAt || a.item.id.localeCompare(b.item.id)
+  );
 }
 
 /**
@@ -220,54 +260,23 @@ export async function listAgents(
       throw error;
     }
 
-    let agents = await fetchAllAgents(client, fetchOptions);
+    const labelFilters = Object.entries(fetchOptions.filter?.labels ?? {});
+    const isListed = (agent: AgentSummary) =>
+      // By default, exclude archived agents. `-a` includes them.
+      (options.all || !agent.archivedAt) &&
+      (!options.status || agent.status === options.status) &&
+      (!options.cwd || isSameOrDescendantPath(options.cwd, agent.cwd)) &&
+      labelFilters.every(([key, value]) => agent.labels[key] === value);
 
-    // By default, exclude archived agents. `-a` includes them.
-    if (!options.all) {
-      agents = agents.filter((a) => !a.archivedAt);
-    }
-
-    // If explicit status filter is provided, apply it.
-    if (options.status) {
-      agents = agents.filter((a) => a.status === options.status);
-    }
-
-    // Optional cwd filter.
-    if (options.cwd) {
-      agents = agents.filter((a) => isSameOrDescendantPath(options.cwd!, a.cwd));
-    }
-
-    // Apply label filtering only when explicitly requested.
-    const labelFilters = fetchOptions.filter?.labels;
-    if (labelFilters) {
-      agents = agents.filter((a) => {
-        const agentLabels = a.labels;
-        for (const [key, value] of Object.entries(labelFilters)) {
-          if (agentLabels[key] !== value) {
-            return false;
-          }
-        }
-        return true;
-      });
-    }
+    // Built while the rest is still on its way, so a long listing is almost ready with its last part.
+    const rows: ListingRow[] = [];
+    await fetchListedAgents(client, options, fetchOptions, (agents) => {
+      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent));
+    });
 
     await client.close();
 
-    // Sort agents: running first, then idle, then others; within each group, most recent first
-    const statusOrder = { running: 0, idle: 1 } as Record<string, number>;
-    agents.sort((a, b) => {
-      // Primary sort: by status
-      const aOrder = statusOrder[a.status] ?? 999;
-      const bOrder = statusOrder[b.status] ?? 999;
-      if (aOrder !== bOrder) return aOrder - bOrder;
-
-      // Secondary sort: by creation time (most recent first)
-      const aTime = new Date(a.createdAt).getTime();
-      const bTime = new Date(b.createdAt).getTime();
-      return bTime - aTime;
-    });
-
-    const items = agents.map(toListItem);
+    const items = rows.sort(compareListingRows).map((row) => row.item);
 
     return {
       type: "list",
