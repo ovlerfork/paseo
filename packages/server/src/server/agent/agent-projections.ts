@@ -6,7 +6,6 @@ import type {
   RecentProviderSessionDescriptorPayload,
 } from "../messages.js";
 import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
-import type { ArchivedAgentSummaryRow } from "./agent-summary-table.js";
 import type {
   AgentCapabilityFlags,
   AgentOptionControl,
@@ -546,39 +545,6 @@ export function toAgentSummary(agent: AgentSnapshotPayload): AgentSummary {
     background: agent.background,
     labels: agent.labels,
   };
-}
-
-/** What `toAgentSummary` gives for the projected record, from the columns a listing reads. */
-export function projectArchivedSummary(row: ArchivedAgentSummaryRow): AgentSummary {
-  const { runtimeModel, updatedAt, lastActivityAt, lastUserMessageAt } = row;
-  const lastUpdate = resolveStoredAgentUpdatedAt({
-    updatedAt,
-    lastActivityAt: lastActivityAt ?? undefined,
-  });
-  return {
-    id: row.id,
-    provider: row.provider,
-    cwd: row.cwd,
-    workspaceId: row.workspaceId,
-    title: row.title,
-    model: row.model,
-    runtimeInfo: runtimeModel ? { model: runtimeModel } : undefined,
-    effectiveThinkingOptionId: normalizeThinkingOptionId(row.thinkingOptionId),
-    status: row.lastStatus,
-    createdAt: toIsoTimestamp(row.createdAt),
-    updatedAt: toIsoTimestamp(lastUpdate),
-    lastUserMessageAt: lastUserMessageAt ? toIsoTimestamp(lastUserMessageAt) : null,
-    archivedAt: row.archivedAt,
-    background: row.background ? true : undefined,
-    labels: row.labels ?? {},
-  };
-}
-
-const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-
-/** Records hold this form already, so a long listing skips parsing three dates for each agent. */
-function toIsoTimestamp(value: string): string {
-  return ISO_TIMESTAMP.test(value) ? value : new Date(value).toISOString();
 }
 
 export interface AgentActivityComparable {

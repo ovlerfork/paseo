@@ -48,6 +48,8 @@ import type {
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
+import { AgentSummarySchema } from "@getpaseo/protocol/messages";
+import { stringifyWithJsonText } from "./json-text.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
@@ -3593,7 +3595,9 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without 
 
   await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
   const listed = emitted.flatMap((message) =>
-    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
+    message.type === "agent.summaries.list.update"
+      ? AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(message.payload.agents)))
+      : [],
   );
   expect(emitted.at(-1)).toEqual({
     type: "agent.summaries.list.response",

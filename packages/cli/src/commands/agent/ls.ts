@@ -90,7 +90,7 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
 };
 
 /** Transform an agent of the daemon's listing to AgentListItem */
-function toListItem(agent: AgentSummary): AgentListItem {
+function toListItem(agent: AgentSummary, home: string | undefined): AgentListItem {
   const model = resolveDisplayModel(agent);
   return {
     id: agent.id,
@@ -99,7 +99,7 @@ function toListItem(agent: AgentSummary): AgentListItem {
     provider: model ? `${agent.provider}/${model}` : agent.provider,
     thinking: agent.effectiveThinkingOptionId ?? "auto",
     status: agent.status,
-    cwd: shortenHomePath(agent.cwd),
+    cwd: shortenHomePath(agent.cwd, home),
     created: relativeTime(agent.createdAt),
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
@@ -212,9 +212,9 @@ interface ListingRow {
 
 const STATUS_ORDER: Record<string, number> = { running: 0, idle: 1 };
 
-function toListingRow(agent: AgentSummary): ListingRow {
+function toListingRow(agent: AgentSummary, home: string | undefined): ListingRow {
   return {
-    item: toListItem(agent),
+    item: toListItem(agent, home),
     statusOrder: STATUS_ORDER[agent.status] ?? 999,
     createdAt: Date.parse(agent.createdAt),
   };
@@ -270,8 +270,10 @@ export async function listAgents(
 
     // Built while the rest is still on its way, so a long listing is almost ready with its last part.
     const rows: ListingRow[] = [];
+    // Reading the environment is slow enough to show when each of many agents does it.
+    const home = process.env.HOME;
     await fetchListedAgents(client, options, fetchOptions, (agents) => {
-      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent));
+      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent, home));
     });
 
     await client.close();
