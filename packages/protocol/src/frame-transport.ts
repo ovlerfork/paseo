@@ -46,7 +46,7 @@ export function selectFrameCodec(
 }
 
 type AssembledFrame =
-  | { encoded: false; frame: TransportFrame; wireBytes: number }
+  | { encoded: false; frame: TransportFrame }
   | { encoded: true; kind: 0 | 1; data: Uint8Array; wireBytes: number };
 
 /** Connection-scoped ordered framing and optional per-frame compression, above encryption. */
@@ -74,7 +74,12 @@ export class FrameTransport {
       supportsConcurrentWrites?: boolean;
       minCompressBytes?: number;
       maxMessageBytes?: number;
-      send: (frame: TransportFrame, waitForDrain: boolean) => void | Promise<void>;
+      /** `byteLength` is there when it is known, because counting the bytes of a long text is slow. */
+      send: (
+        frame: TransportFrame,
+        waitForDrain: boolean,
+        byteLength?: number,
+      ) => void | Promise<void>;
       deliver: (frame: TransportFrame) => void;
       onActivity?: () => void;
       onFailure?: (error: unknown) => void;
@@ -117,7 +122,7 @@ export class FrameTransport {
           (typeof rawFrame === "string" ? new TextEncoder().encode(rawFrame) : rawFrame);
         return this.sendChunks(bytes, typeof rawFrame === "string", false);
       }
-      return this.io.send(rawFrame, options.waitForDrain === true);
+      return this.io.send(rawFrame, options.waitForDrain === true, byteLength);
     };
 
     const dispatchEncoded = (
@@ -305,7 +310,8 @@ export class FrameTransport {
     // Strict FIFO ordering while an earlier async decode is still running.
     const item = assembled;
     const codec = item.encoded ? this.codec : undefined;
-    return this.enqueueInbound(item.wireBytes, async () => {
+    const wireBytes = item.encoded ? item.wireBytes : frameByteLength(item.frame);
+    return this.enqueueInbound(wireBytes, async () => {
       if (this.closed) return;
       if (!item.encoded) {
         this.io.deliver(item.frame);
@@ -424,7 +430,7 @@ export class FrameTransport {
   private assemble(frame: TransportFrame): AssembledFrame | undefined {
     if (typeof frame === "string" || frame[0] !== OPCODE) {
       if (this.assembly) throw new Error("Interrupted chunked message");
-      return { encoded: false, frame, wireBytes: frameByteLength(frame) };
+      return { encoded: false, frame };
     }
     const { kind, start, end, encoded } = this.parseEnvelopeHeader(frame);
     const payload = frame.subarray(HEADER);
@@ -458,7 +464,7 @@ export class FrameTransport {
     }
     const decodedFrame: TransportFrame =
       assembledKind === 0 ? new TextDecoder("utf-8", { fatal: true }).decode(data) : data.slice();
-    return { encoded: false, frame: decodedFrame, wireBytes: data.byteLength };
+    return { encoded: false, frame: decodedFrame };
   }
 
   private fail(error: unknown): void {

@@ -1,6 +1,7 @@
 import nodePath from "node:path";
 import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
+import { JsonText } from "../json-text.js";
+import type { AgentSummary, SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import {
   normalizeScopePath,
   type ProjectScopeTarget,
@@ -893,15 +894,19 @@ const OUTBOUND_FILTERS: {
   "agent.skills.save_selection.response": "unrestricted",
   "agent.skills.uninstall.response": "unrestricted",
   "agent.summaries.list.response": "unrestricted",
-  "agent.summaries.list.update": (msg, ctx) => ({
-    ...msg,
-    payload: {
-      ...msg.payload,
-      agents: msg.payload.agents.filter((agent) =>
-        ctx.allowsLocationSync({ workspaceId: agent.workspaceId, cwd: agent.cwd }),
-      ),
-    },
-  }),
+  "agent.summaries.list.update": (msg, ctx) => {
+    const sent = msg.payload.agents as AgentSummary[] | JsonText<AgentSummary[]>;
+    const agents = sent instanceof JsonText ? sent.parse() : sent;
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        agents: agents.filter((agent) =>
+          ctx.allowsLocationSync({ workspaceId: agent.workspaceId, cwd: agent.cwd }),
+        ),
+      },
+    };
+  },
   "agent.timeline.append.response": "unrestricted",
   "agent.timeline.list_prompts.response": "unrestricted",
   "agent.timeline.replacement": filterByAgentId,

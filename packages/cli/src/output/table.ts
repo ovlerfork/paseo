@@ -19,7 +19,9 @@ function stripAnsi(str: string): string {
 
 /** Get visible string length (excluding ANSI codes) */
 function visibleLength(str: string): number {
-  return stripAnsi(str).length;
+  // Hardly any cell has a color, and a long list has a hundred thousand cells.
+  const mayHaveAnsi = str.includes("\u001b") || str.includes("\u009b");
+  return mayHaveAnsi ? stripAnsi(str).length : str.length;
 }
 
 /** Pad a cell to the specified width with alignment */
@@ -41,24 +43,24 @@ function padCell(cell: string, width: number, align: "left" | "right" | "center"
   }
 }
 
+// Color names to chalk methods
+const COLORS: Record<string, ChalkInstance> = {
+  red: chalk.red,
+  green: chalk.green,
+  blue: chalk.blue,
+  yellow: chalk.yellow,
+  cyan: chalk.cyan,
+  magenta: chalk.magenta,
+  white: chalk.white,
+  gray: chalk.gray,
+  grey: chalk.grey,
+  dim: chalk.dim,
+  bold: chalk.bold,
+};
+
 /** Apply a chalk color to a string */
 function applyColor(str: string, colorName: string): string {
-  // Map color names to chalk methods
-  const colorMap: Record<string, ChalkInstance> = {
-    red: chalk.red,
-    green: chalk.green,
-    blue: chalk.blue,
-    yellow: chalk.yellow,
-    cyan: chalk.cyan,
-    magenta: chalk.magenta,
-    white: chalk.white,
-    gray: chalk.gray,
-    grey: chalk.grey,
-    dim: chalk.dim,
-    bold: chalk.bold,
-  };
-
-  const colorFn = colorMap[colorName];
+  const colorFn = COLORS[colorName];
   return colorFn ? colorFn(str) : str;
 }
 

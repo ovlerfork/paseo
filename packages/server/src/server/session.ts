@@ -91,6 +91,7 @@ import {
   ArchivedWorkspaceHead,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
+  type AgentSummary,
   type AgentAttachment,
   type FirstAgentContext,
   type QueuedProviderSwitch,
@@ -9061,7 +9062,9 @@ export class Session {
     const { requestId } = request;
     try {
       const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
-      for await (const agents of batches) {
+      for await (const batch of batches) {
+        // The type of a message has no place for text; it is read as the array it stands for.
+        const agents = batch as AgentSummary[];
         this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
       }
       this.emit({ type: "agent.summaries.list.response", payload: { requestId } });

@@ -25,6 +25,7 @@ import {
   type AgentOrderQuery,
 } from "./agent-storage-table.js";
 import {
+  isListedAfter,
   readArchivedAgentSummaries,
   type AgentSummaryBatch,
   type AgentSummaryQuery,
@@ -414,9 +415,9 @@ export class AgentStorage {
   }
 
   /**
-   * The agents after `after` in id order that are not internal and have a workspace, `limit`
-   * archived ones and the unarchived ones between them. One reading serves both, so an agent
-   * archived or restored between two batches is still met once.
+   * The agents after `after` that are not internal and have a workspace, latest created first:
+   * `limit` archived ones and the unarchived ones between them. One reading serves both, so an
+   * agent archived or restored between two batches is still met once.
    */
   async listSummaryBatch(query: AgentSummaryQuery): Promise<AgentSummaryBatch> {
     await this.checkArchivedRecords();
@@ -425,8 +426,8 @@ export class AgentStorage {
       (record) =>
         !record.internal &&
         record.workspaceId &&
-        record.id > query.after &&
-        (next === null || record.id <= next),
+        (!query.after || isListedAfter(record, query.after)) &&
+        !(next && isListedAfter(record, next)),
     );
     return {
       archived: archived.filter((row) => !this.unreadableArchivedIds.has(row.id)),
