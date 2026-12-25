@@ -484,7 +484,8 @@ function MarkdownPartBody({
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
-      actions.open(link.source, "preferred");
+      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
+      else actions.open(link.source, "preferred");
     } else if (link.kind === "matcher") {
       // Pressed synchronously, so the matcher can still open a browser tab.
       void (async () => link.press(leaveOverlay))().catch((error) => {
