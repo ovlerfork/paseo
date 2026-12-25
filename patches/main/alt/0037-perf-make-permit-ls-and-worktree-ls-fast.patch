@@ -1,0 +1,638 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:32:29 +0000
+Subject: [PATCH] perf: make permit ls fast
+
+`paseo permit ls` fetched every agent, archived ones included, in pages
+of 200, and the daemon went through every stored record again for each
+page, during which it hardly answered anyone else.
+
+`agent.summaries.list.request` now takes a filter. `permit ls` asks for
+the agents with a pending permission, which only live agents have, so
+the daemon looks at no stored agent. The filter can also ask for the
+agents in some directories, without background ones, which a newer CLI
+uses for `paseo worktree ls`. In this version that command reads one
+page of 200 agents and is unchanged.
+
+The daemon advertises the filter as `features.agentSummariesFilter`. One
+without it would ignore the filter, so the CLI reads pages from it as
+before. A request without a filter is answered as before.
+
+diff --git a/packages/cli/src/commands/permit/ls.ts b/packages/cli/src/commands/permit/ls.ts
+index a17c3dca5..827cd912f 100644
+--- a/packages/cli/src/commands/permit/ls.ts
++++ b/packages/cli/src/commands/permit/ls.ts
+@@ -1,8 +1,13 @@
+ import type { Command } from "commander";
+ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSummary } from "@getpaseo/protocol/messages";
+ import { connectToDaemon } from "../../utils/client.js";
+-import { fetchAllAgents, type AgentDirectoryClient } from "../../utils/agent-directory.js";
++import {
++  fetchAllAgents,
++  fetchFilteredAgents,
++  type AgentDirectoryClient,
++  type AgentSummariesClient,
++} from "../../utils/agent-directory.js";
+ import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
+ 
+ /** Permission list item for display */
+@@ -25,11 +30,10 @@ export const permitLsSchema: OutputSchema<PermissionListItem> = {
+   ],
+ };
+ 
+-/** Transform agent snapshot + permission to list item */
+-function toListItem(
+-  agent: AgentSnapshotPayload,
+-  permission: AgentPermissionRequest,
+-): PermissionListItem {
++type PermitAgent = Pick<AgentSummary, "id" | "pendingPermissions">;
++
++/** Transform agent + permission to list item */
++function toListItem(agent: PermitAgent, permission: AgentPermissionRequest): PermissionListItem {
+   return {
+     id: permission.id,
+     agentId: agent.id,
+@@ -42,7 +46,7 @@ function toListItem(
+ export type PermitLsResult = ListResult<PermissionListItem>;
+ 
+ /** Collect the pending permissions of every agent */
+-export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLsResult {
++export function listPendingPermissions(agents: PermitAgent[]): PermitLsResult {
+   const items: PermissionListItem[] = [];
+   for (const agent of agents) {
+     for (const permission of agent.pendingPermissions ?? []) {
+@@ -57,15 +61,18 @@ export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLs
+   };
+ }
+ 
+-export interface PermitAgentsClient extends AgentDirectoryClient {
++export interface PermitAgentsClient extends AgentDirectoryClient, AgentSummariesClient {
+   supportsBackgroundWorkspaces(): boolean;
+ }
+ 
+ /**
+- * Read every agent that can hold a pending permission: all pages, and background agents too,
+- * since unattended workers are the ones most likely to be waiting on a prompt.
++ * Read every agent that can hold a pending permission, background agents too, since unattended
++ * workers are the ones most likely to be waiting on a prompt. A daemon that cannot pick those with
++ * one is read whole, page by page.
+  */
+-export function fetchPermitAgents(client: PermitAgentsClient): Promise<AgentSnapshotPayload[]> {
++export async function fetchPermitAgents(client: PermitAgentsClient): Promise<PermitAgent[]> {
++  const waiting = await fetchFilteredAgents(client, { pendingPermissions: true });
++  if (waiting) return waiting;
+   return fetchAllAgents(client, {
+     filter: {
+       includeArchived: true,
+diff --git a/packages/cli/src/commands/permit/permit-output.test.ts b/packages/cli/src/commands/permit/permit-output.test.ts
+index 955acd2a0..eee5a78b3 100644
+--- a/packages/cli/src/commands/permit/permit-output.test.ts
++++ b/packages/cli/src/commands/permit/permit-output.test.ts
+@@ -1,5 +1,9 @@
+ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++} from "@getpaseo/protocol/messages";
+ import { describe, expect, it } from "vitest";
+ import { render } from "../../output/render.js";
+ import { permitResponseSchema, toPermissionResponseItem } from "./allow.js";
+@@ -62,10 +66,27 @@ describe("permit allow and deny output", () => {
+ });
+ 
+ describe("permit ls agent directory read", () => {
+-  function fakeClient(pages: AgentSnapshotPayload[][], supportsBackground: boolean) {
++  function fakeClient(
++    pages: AgentSnapshotPayload[][],
++    supportsBackground: boolean,
++    features: { agentSummaries?: boolean; agentSummariesFilter?: boolean } = {},
++  ) {
+     const calls: unknown[] = [];
++    const filters: unknown[] = [];
+     return {
+       calls,
++      filters,
++      getLastServerInfoMessage: () => ({ features }),
++      async listAgentSummaries(
++        onAgents: (agents: AgentSummary[]) => void,
++        filter?: AgentSummariesFilter,
++      ) {
++        filters.push(filter);
++        // In no particular order, and in several batches.
++        for (const entry of pages.flat().toReversed()) {
++          if (entry.pendingPermissions?.length) onAgents([entry]);
++        }
++      },
+       supportsBackgroundWorkspaces: () => supportsBackground,
+       async fetchAgents(options?: unknown) {
+         calls.push(options);
+@@ -94,6 +115,37 @@ describe("permit ls agent directory read", () => {
+     ]);
+   });
+ 
++  it("shows the same from a daemon that picks the waiting agents as from all pages", async () => {
++    const waiting = (id: string, createdAt: string, ...requests: string[]) =>
++      ({
++        id,
++        createdAt,
++        pendingPermissions: requests.map(permissionRequest),
++      }) as AgentSnapshotPayload;
++    // As the pages come: latest created first, then by id.
++    const pages = [
++      [
++        waiting("c", "2026-03-03T00:00:00.000Z", "z", "a"),
++        waiting("b", "2026-03-02T00:00:00.000Z"),
++      ],
++      [
++        waiting("a", "2026-03-01T00:00:00.000Z", "m"),
++        waiting("d", "2026-03-01T00:00:00.000Z", "k", "l"),
++      ],
++    ];
++    const picking = fakeClient(pages, true, { agentSummaries: true, agentSummariesFilter: true });
++    // Without the filter it would answer with every agent and no permissions.
++    const listingAll = fakeClient(pages, true, { agentSummaries: true });
++
++    const result = listPendingPermissions(await fetchPermitAgents(picking));
++
++    expect(result.data.map((item) => item.id)).toEqual(["z", "a", "m", "k", "l"]);
++    expect(picking.filters).toEqual([{ pendingPermissions: true }]);
++    expect(picking.calls).toEqual([]);
++    expect(listPendingPermissions(await fetchPermitAgents(listingAll))).toEqual(result);
++    expect(listingAll.filters).toEqual([]);
++  });
++
+   it("leaves background out on hosts without background workspaces", async () => {
+     const client = fakeClient([[agent]], false);
+ 
+diff --git a/packages/cli/src/utils/agent-directory.ts b/packages/cli/src/utils/agent-directory.ts
+index 5d5b06968..39b426ed3 100644
+--- a/packages/cli/src/utils/agent-directory.ts
++++ b/packages/cli/src/utils/agent-directory.ts
+@@ -1,4 +1,8 @@
+-import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++} from "@getpaseo/protocol/messages";
+ import type { CommandError } from "../output/index.js";
+ import { matchAgents, type connectToDaemon } from "./client.js";
+ 
+@@ -18,12 +22,19 @@ export interface AgentLookupClient extends AgentDirectoryClient {
+   } | null>;
+ }
+ 
+-/** What finding an agent by name needs, on top of looking one up. */
+-export interface AgentNameLookupClient extends AgentLookupClient {
+-  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
+-  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
++export interface AgentSummariesClient {
++  listAgentSummaries(
++    onAgents: (agents: AgentSummary[]) => void,
++    filter?: AgentSummariesFilter,
++  ): Promise<void>;
++  getLastServerInfoMessage(): {
++    features?: { agentSummaries?: boolean; agentSummariesFilter?: boolean } | null;
++  } | null;
+ }
+ 
++/** What finding an agent by name needs, on top of looking one up. */
++export interface AgentNameLookupClient extends AgentLookupClient, AgentSummariesClient {}
++
+ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+ 
+ type AgentSelection = { kind: "id"; id: string } | { kind: "cwd"; cwd: string } | { kind: "all" };
+@@ -53,6 +64,11 @@ export function parseAgentSelection(
+   return { kind: "all" };
+ }
+ 
++/** Latest created first, the order `fetchAllAgents` reads them in. */
++function compareAgentsByCreation(a: AgentSummary, b: AgentSummary): number {
++  return Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
++}
++
+ /** Read the complete directory without agents moving between pages as they update. */
+ export async function fetchAllAgents(
+   client: AgentDirectoryClient,
+@@ -73,6 +89,24 @@ export async function fetchAllAgents(
+   return agents;
+ }
+ 
++/** The agents `filter` picks in the order of `fetchAllAgents`, or null when the daemon cannot. */
++export async function fetchFilteredAgents(
++  client: AgentSummariesClient,
++  filter: AgentSummariesFilter,
++): Promise<AgentSummary[] | null> {
++  if (!client.getLastServerInfoMessage()?.features?.agentSummariesFilter) return null;
++  return (await fetchAgentSummaries(client, filter)).sort(compareAgentsByCreation);
++}
++
++async function fetchAgentSummaries(
++  client: AgentSummariesClient,
++  filter?: AgentSummariesFilter,
++): Promise<AgentSummary[]> {
++  const agents: AgentSummary[] = [];
++  await client.listAgentSummaries((batch) => agents.push(...batch), filter);
++  return agents;
++}
++
+ /**
+  * Every agent, archived and background ones included, in no particular order. Pages of whole
+  * snapshots take minutes over a long history, so a daemon that has summaries is asked for those.
+@@ -81,9 +115,7 @@ async function fetchAgentsToMatch(client: AgentNameLookupClient): Promise<AgentS
+   if (!client.getLastServerInfoMessage()?.features?.agentSummaries) {
+     return fetchAllAgents(client, { filter: { includeArchived: true, includeBackground: true } });
+   }
+-  const agents: AgentSummary[] = [];
+-  await client.listAgentSummaries((batch) => agents.push(...batch));
+-  return agents;
++  return fetchAgentSummaries(client);
+ }
+ 
+ function formatAmbiguousAgentIds(agents: readonly AgentSummary[]): string {
+@@ -133,7 +165,7 @@ export async function resolveAgentEntry(
+ 
+   // The ambiguity message names the first matches, latest created first.
+   const matches = matchAgents(trimmed, await fetchAgentsToMatch(client)).sort(
+-    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
++    compareAgentsByCreation,
+   );
+   if (matches.length > 1) {
+     throw new Error(
+diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
+index b4482f259..f191fda75 100644
+--- a/packages/client/src/daemon-client-core.ts
++++ b/packages/client/src/daemon-client-core.ts
+@@ -39,6 +39,7 @@ import {
+ } from "./connection/index.js";
+ import { CreationClient } from "./creation/index.js";
+ import type {
++  AgentSummariesFilter,
+   AgentSummary,
+   CreationSnapshot,
+   QueuedAgentMessagePayload,
+@@ -7693,9 +7694,13 @@ export class DaemonClientCore {
+ 
+   /**
+    * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
+-   * included, in no particular order. The daemon must advertise `features.agentSummaries`.
++   * included, in no particular order. The daemon must advertise `features.agentSummaries`, and for
++   * `filter` also `features.agentSummariesFilter`.
+    */
+-  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void> {
++  async listAgentSummaries(
++    onAgents: (agents: AgentSummary[]) => void,
++    filter?: AgentSummariesFilter,
++  ): Promise<void> {
+     const requestId = this.createRequestId();
+     const unsubscribe = this.subscribeRawMessages((message) => {
+       if (
+@@ -7708,7 +7713,11 @@ export class DaemonClientCore {
+     try {
+       await this.sendRequest({
+         requestId,
+-        message: { type: "agent.summaries.list.request", requestId },
++        message: {
++          type: "agent.summaries.list.request",
++          requestId,
++          ...(filter ? { filter } : {}),
++        },
+         select: (message) =>
+           message.type === "agent.summaries.list.response" &&
+           message.payload.requestId === requestId
+diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
+index e8c0c8399..b11581c38 100644
+--- a/packages/client/src/daemon-client.test.ts
++++ b/packages/client/src/daemon-client.test.ts
+@@ -10002,13 +10002,18 @@ test("hands over the agent summaries of its own request until the response", asy
+   });
+   clients.push(client);
+   const connected = client.connect();
+-  mock.triggerOpen({ features: { agentSummaries: true } });
++  mock.triggerOpen({ features: { agentSummaries: true, agentSummariesFilter: true } });
+   await connected;
+ 
+   const listed: string[][] = [];
+-  const result = client.listAgentSummaries((agents) => listed.push(agents.map(({ id }) => id)));
+-  const { type, requestId } = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
+-  expect(type).toBe("agent.summaries.list.request");
++  const filter = { cwds: ["/work"], excludeBackground: true };
++  const result = client.listAgentSummaries(
++    (agents) => listed.push(agents.map(({ id }) => id)),
++    filter,
++  );
++  const request = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
++  const { requestId } = request;
++  expect(request).toEqual({ type: "agent.summaries.list.request", requestId, filter });
+   const agent = (id: string) => ({
+     id,
+     provider: "codex",
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 66a31f4e9..f75f0740b 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -1187,6 +1187,8 @@ export const AgentSummarySchema = z.object({
+   archivedAt: z.string().nullable().optional(),
+   background: z.boolean().optional(),
+   labels: z.record(z.string(), z.string()),
++  /** Only in an answer to a request filtered by `pendingPermissions`. */
++  pendingPermissions: z.array(AgentPermissionRequestPayloadSchema).optional(),
+ });
+ 
+ export type AgentSummary = z.infer<typeof AgentSummarySchema>;
+@@ -2314,10 +2316,23 @@ export const ProviderUsageListRequestMessageSchema = z.object({
+   requestId: z.string(),
+ });
+ 
++/** An agent is listed when it meets every condition given. */
++export const AgentSummariesFilterSchema = z.object({
++  /** Only agents with a permission request that waits for an answer. */
++  pendingPermissions: z.boolean().optional(),
++  /** Only agents whose `cwd` is spelled exactly like one of these. */
++  cwds: z.array(z.string()).optional(),
++  /** Leaves out background agents and the agents of background workspaces. */
++  excludeBackground: z.boolean().optional(),
++});
++export type AgentSummariesFilter = z.infer<typeof AgentSummariesFilterSchema>;
++
+ /** Lists every agent, archived and background ones included. Needs `features.agentSummaries`. */
+ export const AgentSummariesListRequestMessageSchema = z.object({
+   type: z.literal("agent.summaries.list.request"),
+   requestId: z.string(),
++  /** Needs `features.agentSummariesFilter`: a daemon without it ignores this and sends them all. */
++  filter: AgentSummariesFilterSchema.optional(),
+ });
+ 
+ export const UsageListReportsRequestMessageSchema = z.object({
+@@ -4729,6 +4744,8 @@ export const ServerInfoStatusPayloadSchema = z
+         projectGroups: z.boolean().optional(),
+         // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+         agentSummaries: z.boolean().optional(),
++        // COMPAT(agentSummariesFilter): added in v0.22.5, remove gate after 2027-06-25.
++        agentSummariesFilter: z.boolean().optional(),
+         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
+         worktreeRestore: z.boolean().optional(),
+         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
+diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
+index 0291428e1..1962551f8 100644
+--- a/packages/server/src/server/agent/directory.test.ts
++++ b/packages/server/src/server/agent/directory.test.ts
+@@ -4,11 +4,13 @@ import { homedir, tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { afterEach, beforeEach, expect, test } from "vitest";
+ 
++import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+ import { createTestLogger } from "../../test-utils/test-logger.js";
+ import { buildStoredAgentPayload, toAgentSummary } from "./agent-projections.js";
+ import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+ import type { ManagedAgent } from "./agent-manager.js";
+ import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
++import type { AgentSummariesFilter } from "../messages.js";
+ import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+ 
+ const NOW = "2026-03-01T12:00:00.000Z";
+@@ -209,6 +211,83 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
+ });
+ 
++test("filtered summaries hold the agents the whole directory has", async () => {
++  const request = (id: string): AgentPermissionRequest => ({
++    id,
++    provider: "codex",
++    name: "Write",
++    kind: "tool",
++  });
++  const topic = join(home, "topic");
++  const agent = (id: string, fields: Partial<StoredAgentRecord> = {}): StoredAgentRecord => ({
++    id,
++    provider: "codex",
++    cwd: topic,
++    workspaceId: "open",
++    createdAt: NOW,
++    updatedAt: NOW,
++    labels: {},
++    lastStatus: "idle",
++    ...fields,
++  });
++  const live = [
++    agent("several"),
++    agent("live-archived", { archivedAt: NOW }),
++    agent("live-background", { background: true }),
++    agent("live-internal", { internal: true }),
++    agent("not-waiting"),
++  ];
++  const stored = [
++    agent("stored"),
++    agent("stored-archived", { archivedAt: NOW }),
++    agent("stored-background", { archivedAt: NOW, background: true }),
++    agent("nested", { archivedAt: NOW, cwd: join(topic, "nested") }),
++    agent("in-hidden-workspace", { archivedAt: NOW, workspaceId: "hidden" }),
++  ];
++  for (const record of [...live, ...stored]) await storage.upsert(record);
++  const pending: Record<string, AgentPermissionRequest[]> = {
++    several: [request("z"), request("a")],
++    "live-archived": [request("b")],
++    "live-background": [request("c")],
++    "live-internal": [request("d")],
++  };
++  const project = (record: StoredAgentRecord) =>
++    buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {});
++  const history = new AgentDirectory({
++    storage,
++    manager: { listAgents: () => live as unknown as ManagedAgent[] },
++    workspaces: { get: async (id) => workspace(id, id === "hidden") },
++    projectLive: async ({ id }) => ({
++      ...project((await storage.get(id))!),
++      pendingPermissions: pending[id] ?? [],
++    }),
++    projectStored: project,
++    isProviderVisible: () => true,
++    isStoredProviderAvailable: () => true,
++  });
++  const listed = async (workspaceIds: string[], filter: AgentSummariesFilter) => {
++    const agents = [];
++    for await (const batch of history.summaries(new Set(workspaceIds), filter)) {
++      agents.push(...batch);
++    }
++    return agents;
++  };
++
++  const waiting = await listed(["open", "hidden"], { pendingPermissions: true });
++  expect(waiting.map(({ id, pendingPermissions }) => [id, pendingPermissions])).toEqual([
++    ["several", [request("z"), request("a")]],
++    ["live-archived", [request("b")]],
++    ["live-background", [request("c")]],
++  ]);
++
++  const there = await listed(["open"], { cwds: [topic], excludeBackground: true });
++  const ids = there.map(({ id }) => id).toSorted();
++  expect(ids).toEqual(["live-archived", "not-waiting", "several", "stored", "stored-archived"]);
++  const snapshots = await history.list({ includeArchived: true });
++  const expected = snapshots.filter(({ cwd }) => cwd === topic).map(({ id }) => id);
++  expect(ids).toEqual(expected.toSorted());
++});
++
+ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promise<void>) {
+   const queryHome = await mkdtemp(join(tmpdir(), "agent-directory-query-"));
+   try {
+diff --git a/packages/server/src/server/agent/directory.ts b/packages/server/src/server/agent/directory.ts
+index 40bd1f864..d2337696d 100644
+--- a/packages/server/src/server/agent/directory.ts
++++ b/packages/server/src/server/agent/directory.ts
+@@ -6,7 +6,12 @@ import {
+   textFieldsMatchClass,
+   type MatchClass,
+ } from "@getpaseo/protocol/search/text-match";
+-import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++  ProjectPlacementPayload,
++} from "../messages.js";
+ import { CursorError } from "../pagination/cursor.js";
+ import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
+ import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
+@@ -476,8 +481,13 @@ export class AgentDirectory {
+   /**
+    * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
+    * An archived agent is listed without projecting its whole record.
++   * `filter` picks among those agents. To exclude background ones, the caller also leaves the
++   * background workspaces out of `workspaceIds`.
+    */
+-  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
++  async *summaries(
++    workspaceIds: ReadonlySet<string>,
++    filter?: AgentSummariesFilter,
++  ): AsyncGenerator<AgentSummary[]> {
+     const live = this.deps.manager.listAgents();
+     const liveIds = new Set(live.map((agent) => agent.id));
+     const isFiled = (agent: DiscoverableAgent) =>
+@@ -486,10 +496,24 @@ export class AgentDirectory {
+     const payloads = await Promise.all(
+       live.filter(isFiled).map((agent) => this.deps.projectLive(agent)),
+     );
+-    yield payloads.filter(isVisible).map(toAgentSummary);
++    const cwds = filter?.cwds && new Set(filter.cwds);
++    const matches = (agent: { cwd: string; background?: boolean }) =>
++      (!cwds || cwds.has(agent.cwd)) && !(filter?.excludeBackground && agent.background);
++    const liveMatches = payloads.filter((agent) => isVisible(agent) && matches(agent));
++    if (filter?.pendingPermissions) {
++      // Only a live agent waits for an answer; a stored one is projected without any request.
++      yield liveMatches
++        .filter((agent) => agent.pendingPermissions.length > 0)
++        .map((agent) =>
++          Object.assign(toAgentSummary(agent), { pendingPermissions: agent.pendingPermissions }),
++        );
++      return;
++    }
++    yield liveMatches.map(toAgentSummary);
+ 
+     const isListed = (record: StoredAgentRecord) =>
+       isFiled(record) &&
++      matches(record) &&
+       !liveIds.has(record.id) &&
+       isVisible(record) &&
+       this.deps.isStoredProviderAvailable(record);
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index 1bd755500..48177783e 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -8547,7 +8547,9 @@ export class Session {
+   }
+ 
+   /** Workspaces whose project exists, and projectless ones for a client that knows them. */
+-  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
++  private async listWorkspaceIdsWithProject(options: {
++    excludeBackground?: boolean;
++  }): Promise<Set<string>> {
+     const [workspaces, projects] = await Promise.all([
+       this.workspaceRegistry.listAll(),
+       this.projectRegistry.list(),
+@@ -8555,7 +8557,8 @@ export class Session {
+     const projectIds = new Set(projects.map((project) => project.projectId));
+     const includeProjectless = this.supports(CLIENT_CAPS.projectlessWorkspaces);
+     const workspaceIds = new Set<string>();
+-    for (const { workspaceId, projectId } of workspaces) {
++    for (const { workspaceId, projectId, background } of workspaces) {
++      if (background && options.excludeBackground) continue;
+       const isListed = projectId === null ? includeProjectless : projectIds.has(projectId);
+       if (isListed) workspaceIds.add(workspaceId);
+     }
+@@ -8565,9 +8568,12 @@ export class Session {
+   private async handleListAgentSummaries(
+     request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
+   ): Promise<void> {
+-    const { requestId } = request;
++    const { requestId, filter } = request;
+     try {
+-      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
++      const workspaceIds = await this.listWorkspaceIdsWithProject({
++        excludeBackground: filter?.excludeBackground,
++      });
++      const batches = this.agentDirectory.summaries(workspaceIds, filter);
+       for await (const agents of batches) {
+         this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
+       }
+diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
+index 5052c9b2f..f2386e360 100644
+--- a/packages/server/src/server/session.workspaces.test.ts
++++ b/packages/server/src/server/session.workspaces.test.ts
+@@ -3459,6 +3459,7 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+     { workspaceId: "ws-active", projectId: "proj-kept", archivedAt: null },
+     { workspaceId: "ws-archived", projectId: "proj-kept", archivedAt: at },
+     { workspaceId: "ws-orphan", projectId: "proj-gone", archivedAt: null },
++    { workspaceId: "ws-background", projectId: "proj-kept", archivedAt: null, background: true },
+   ].map((workspace) =>
+     createPersistedWorkspaceRecord({
+       ...workspace,
+@@ -3497,14 +3498,29 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+     payload: { requestId: "summaries" },
+   });
+ 
+-  const paged = await session.listFetchAgentsEntries({
++  emitted.length = 0;
++  await session.handleMessage({
+     type: "fetch_agents_request",
+     requestId: "paged",
+     filter: { includeArchived: true, includeBackground: true },
+   });
++  const paged = emitted.flatMap((message) =>
++    message.type === "fetch_agents_response" ? message.payload.entries : [],
++  );
+   const ids = listed.map((agent) => agent.id).toSorted();
+-  expect(ids).toEqual(["in-ws-active", "in-ws-archived"]);
+-  expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
++  expect(ids).toEqual(["in-ws-active", "in-ws-archived", "in-ws-background"]);
++  expect(agentIdsFromEntries(paged).toSorted()).toEqual(ids);
++
++  emitted.length = 0;
++  await session.handleMessage({
++    type: "agent.summaries.list.request",
++    requestId: "filtered",
++    filter: { cwds: [cwd], excludeBackground: true },
++  });
++  const filtered = emitted.flatMap((message) =>
++    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
++  );
++  expect(filtered.map((agent) => agent.id).toSorted()).toEqual(["in-ws-active", "in-ws-archived"]);
+ });
+ 
+ test("fetch_agent_history_request pages archived historical rows separately", async () => {
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index f713188ce..8f64f5c9a 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -2770,6 +2770,8 @@ export class VoiceAssistantWebSocketServer {
+         projectGroups: true,
+         // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+         agentSummaries: true,
++        // COMPAT(agentSummariesFilter): added in v0.22.5, remove gate after 2027-06-25.
++        agentSummariesFilter: true,
+         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
+         projectList: true,
+         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.

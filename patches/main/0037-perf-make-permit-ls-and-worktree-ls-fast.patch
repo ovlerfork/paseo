@@ -1,0 +1,1035 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:26:10 +0000
+Subject: [PATCH] perf: make permit ls and worktree ls fast
+
+`paseo permit ls` and `paseo worktree ls` fetched every agent, archived
+ones included, in pages of 200, and the daemon read every stored record
+again for each page. With 17,000 records that took half a minute to a
+minute and a half, during which the daemon hardly answered anyone else.
+
+`agent.summaries.list.request` now takes a filter. `permit ls` asks for
+the agents with a pending permission, which only live agents have, so
+the daemon reads no stored agent at all. `worktree ls` reads the
+worktrees first and asks for the agents in their directories, without
+background ones; the daemon finds the archived ones in the index of the
+summaries. The commands show the same as before, in the same order.
+
+The daemon advertises the filter as `features.agentSummariesFilter`. One
+without it would ignore the filter, so the CLI reads pages from it as
+before. A request without a filter is answered as before.
+
+diff --git a/docs/data-model.md b/docs/data-model.md
+index 3dfa7d376..d845483e1 100644
+--- a/docs/data-model.md
++++ b/docs/data-model.md
+@@ -192,9 +192,10 @@ MCP `list_agents` with archived agents included, still read every record.
+ 
+ A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
+ record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
+-`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
+-for one of its fields changes, change the indexed expression in `agent-summary-table.ts` too, and add
+-a migration that drops the index and creates one with a new name.
++`AgentSummary`, and the daemon passes that text on without parsing it, unless the request has a
++`filter`. When `AgentSummary` or a rule for one of its fields changes, change the indexed expression
++in `agent-summary-table.ts` too, and add a migration that drops the index and creates one with a new
++name. `pendingPermissions` is not in the index: only live agents have any.
+ 
+ The index cannot tell whether a record still fits the schema, and every other reader leaves out one
+ that does not. The daemon therefore checks all archived records once after it starts, a few at a
+diff --git a/packages/cli/src/commands/agent-directory.test.ts b/packages/cli/src/commands/agent-directory.test.ts
+index f19d53f84..02ee84a5b 100644
+--- a/packages/cli/src/commands/agent-directory.test.ts
++++ b/packages/cli/src/commands/agent-directory.test.ts
+@@ -1,12 +1,23 @@
+ import { expect, it } from "vitest";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++} from "@getpaseo/protocol/messages";
+ import type { AgentLookupClient } from "../utils/agent-directory.js";
+ import { stopAgents } from "./agent/stop.js";
+ import { listWorktrees } from "./worktree/ls.js";
+ 
+ const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
+-function directory() {
++function directory({
++  features = {},
++  worktrees = ["topic", "other", "old"],
++}: {
++  features?: { agentSummaries?: boolean; agentSummariesFilter?: boolean };
++  worktrees?: string[];
++} = {}) {
+   const cancelled: string[] = [];
++  const requests: unknown[] = [];
+   const defaults = {
+     provider: "codex",
+     title: null,
+@@ -63,6 +74,7 @@ function directory() {
+       return agent ? { agent } : null;
+     },
+     async fetchAgents({ filter, page } = {}) {
++      requests.push("page");
+       const visible = agents.filter(
+         (a) =>
+           (filter?.includeArchived || !a.archivedAt) &&
+@@ -77,15 +89,24 @@ function directory() {
+   };
+   return {
+     cancelled,
++    requests,
+     connect: async () => ({
+       ...lookup,
++      getLastServerInfoMessage: () => ({ features }),
++      async listAgentSummaries(
++        onAgents: (agents: AgentSummary[]) => void,
++        filter?: AgentSummariesFilter,
++      ) {
++        requests.push(filter);
++        for (const agent of agents) if (filter?.cwds?.includes(agent.cwd)) onAgents([agent]);
++      },
+       async close() {},
+       async cancelAgent(id: string) {
+         cancelled.push(id);
+       },
+       async getPaseoWorktreeList() {
+         return {
+-          worktrees: ["topic", "other", "old"].map((branchName) => ({
++          worktrees: worktrees.map((branchName) => ({
+             branchName,
+             worktreePath: "/" + branchName,
+           })),
+@@ -109,11 +130,35 @@ it("leaves an idle agent alone by ID", async () => {
+   expect(cancelled).toEqual([]);
+   expect(result.data).toEqual({ stoppedCount: 0, agentIds: [] });
+ });
+-it("lists archived agents and preserves update and ID order on shared paths", async () => {
+-  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, directory().connect);
+-  expect(result.data).toMatchObject([
+-    { branch: "topic", agent: "z-agent" },
+-    { branch: "other", agent: "outside" },
+-    { branch: "old", agent: "archive" },
+-  ]);
++const directoryFilter = { cwds: ["/topic", "/other", "/old"], excludeBackground: true };
++it.each([
++  { daemon: "one without summaries", features: {}, asked: Array(6).fill("page") },
++  {
++    daemon: "one that cannot filter them",
++    features: { agentSummaries: true },
++    asked: Array(6).fill("page"),
++  },
++  {
++    daemon: "one that can",
++    features: { agentSummaries: true, agentSummariesFilter: true },
++    asked: [directoryFilter],
++  },
++])(
++  "lists archived agents and preserves update and ID order on shared paths, from $daemon",
++  async ({ features, asked }) => {
++    const { connect, requests } = directory({ features });
++    const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, connect);
++    expect(result.data).toMatchObject([
++      { branch: "topic", agent: "z-agent" },
++      { branch: "other", agent: "outside" },
++      { branch: "old", agent: "archive" },
++    ]);
++    expect(requests).toEqual(asked);
++  },
++);
++it("asks for no agents without a worktree to show them in", async () => {
++  const { connect, requests } = directory({ worktrees: [] });
++  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, connect);
++  expect(result.data).toEqual([]);
++  expect(requests).toEqual([]);
+ });
+diff --git a/packages/cli/src/commands/permit/ls.ts b/packages/cli/src/commands/permit/ls.ts
+index a17c3dca5..827cd912f 100644
+--- a/packages/cli/src/commands/permit/ls.ts
++++ b/packages/cli/src/commands/permit/ls.ts
+@@ -1,8 +1,13 @@
+ import type { Command } from "commander";
+ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type { AgentSummary } from "@getpaseo/protocol/messages";
+ import { connectToDaemon } from "../../utils/client.js";
+-import { fetchAllAgents, type AgentDirectoryClient } from "../../utils/agent-directory.js";
++import {
++  fetchAllAgents,
++  fetchFilteredAgents,
++  type AgentDirectoryClient,
++  type AgentSummariesClient,
++} from "../../utils/agent-directory.js";
+ import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
+ 
+ /** Permission list item for display */
+@@ -25,11 +30,10 @@ export const permitLsSchema: OutputSchema<PermissionListItem> = {
+   ],
+ };
+ 
+-/** Transform agent snapshot + permission to list item */
+-function toListItem(
+-  agent: AgentSnapshotPayload,
+-  permission: AgentPermissionRequest,
+-): PermissionListItem {
++type PermitAgent = Pick<AgentSummary, "id" | "pendingPermissions">;
++
++/** Transform agent + permission to list item */
++function toListItem(agent: PermitAgent, permission: AgentPermissionRequest): PermissionListItem {
+   return {
+     id: permission.id,
+     agentId: agent.id,
+@@ -42,7 +46,7 @@ function toListItem(
+ export type PermitLsResult = ListResult<PermissionListItem>;
+ 
+ /** Collect the pending permissions of every agent */
+-export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLsResult {
++export function listPendingPermissions(agents: PermitAgent[]): PermitLsResult {
+   const items: PermissionListItem[] = [];
+   for (const agent of agents) {
+     for (const permission of agent.pendingPermissions ?? []) {
+@@ -57,15 +61,18 @@ export function listPendingPermissions(agents: AgentSnapshotPayload[]): PermitLs
+   };
+ }
+ 
+-export interface PermitAgentsClient extends AgentDirectoryClient {
++export interface PermitAgentsClient extends AgentDirectoryClient, AgentSummariesClient {
+   supportsBackgroundWorkspaces(): boolean;
+ }
+ 
+ /**
+- * Read every agent that can hold a pending permission: all pages, and background agents too,
+- * since unattended workers are the ones most likely to be waiting on a prompt.
++ * Read every agent that can hold a pending permission, background agents too, since unattended
++ * workers are the ones most likely to be waiting on a prompt. A daemon that cannot pick those with
++ * one is read whole, page by page.
+  */
+-export function fetchPermitAgents(client: PermitAgentsClient): Promise<AgentSnapshotPayload[]> {
++export async function fetchPermitAgents(client: PermitAgentsClient): Promise<PermitAgent[]> {
++  const waiting = await fetchFilteredAgents(client, { pendingPermissions: true });
++  if (waiting) return waiting;
+   return fetchAllAgents(client, {
+     filter: {
+       includeArchived: true,
+diff --git a/packages/cli/src/commands/permit/permit-output.test.ts b/packages/cli/src/commands/permit/permit-output.test.ts
+index 955acd2a0..eee5a78b3 100644
+--- a/packages/cli/src/commands/permit/permit-output.test.ts
++++ b/packages/cli/src/commands/permit/permit-output.test.ts
+@@ -1,5 +1,9 @@
+ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++} from "@getpaseo/protocol/messages";
+ import { describe, expect, it } from "vitest";
+ import { render } from "../../output/render.js";
+ import { permitResponseSchema, toPermissionResponseItem } from "./allow.js";
+@@ -62,10 +66,27 @@ describe("permit allow and deny output", () => {
+ });
+ 
+ describe("permit ls agent directory read", () => {
+-  function fakeClient(pages: AgentSnapshotPayload[][], supportsBackground: boolean) {
++  function fakeClient(
++    pages: AgentSnapshotPayload[][],
++    supportsBackground: boolean,
++    features: { agentSummaries?: boolean; agentSummariesFilter?: boolean } = {},
++  ) {
+     const calls: unknown[] = [];
++    const filters: unknown[] = [];
+     return {
+       calls,
++      filters,
++      getLastServerInfoMessage: () => ({ features }),
++      async listAgentSummaries(
++        onAgents: (agents: AgentSummary[]) => void,
++        filter?: AgentSummariesFilter,
++      ) {
++        filters.push(filter);
++        // In no particular order, and in several batches.
++        for (const entry of pages.flat().toReversed()) {
++          if (entry.pendingPermissions?.length) onAgents([entry]);
++        }
++      },
+       supportsBackgroundWorkspaces: () => supportsBackground,
+       async fetchAgents(options?: unknown) {
+         calls.push(options);
+@@ -94,6 +115,37 @@ describe("permit ls agent directory read", () => {
+     ]);
+   });
+ 
++  it("shows the same from a daemon that picks the waiting agents as from all pages", async () => {
++    const waiting = (id: string, createdAt: string, ...requests: string[]) =>
++      ({
++        id,
++        createdAt,
++        pendingPermissions: requests.map(permissionRequest),
++      }) as AgentSnapshotPayload;
++    // As the pages come: latest created first, then by id.
++    const pages = [
++      [
++        waiting("c", "2026-03-03T00:00:00.000Z", "z", "a"),
++        waiting("b", "2026-03-02T00:00:00.000Z"),
++      ],
++      [
++        waiting("a", "2026-03-01T00:00:00.000Z", "m"),
++        waiting("d", "2026-03-01T00:00:00.000Z", "k", "l"),
++      ],
++    ];
++    const picking = fakeClient(pages, true, { agentSummaries: true, agentSummariesFilter: true });
++    // Without the filter it would answer with every agent and no permissions.
++    const listingAll = fakeClient(pages, true, { agentSummaries: true });
++
++    const result = listPendingPermissions(await fetchPermitAgents(picking));
++
++    expect(result.data.map((item) => item.id)).toEqual(["z", "a", "m", "k", "l"]);
++    expect(picking.filters).toEqual([{ pendingPermissions: true }]);
++    expect(picking.calls).toEqual([]);
++    expect(listPendingPermissions(await fetchPermitAgents(listingAll))).toEqual(result);
++    expect(listingAll.filters).toEqual([]);
++  });
++
+   it("leaves background out on hosts without background workspaces", async () => {
+     const client = fakeClient([[agent]], false);
+ 
+diff --git a/packages/cli/src/commands/worktree/ls.ts b/packages/cli/src/commands/worktree/ls.ts
+index 8f89dfdfb..d0104cbd2 100644
+--- a/packages/cli/src/commands/worktree/ls.ts
++++ b/packages/cli/src/commands/worktree/ls.ts
+@@ -2,8 +2,10 @@ import type { Command } from "commander";
+ import { basename } from "node:path";
+ import {
+   type AgentDirectoryClient,
++  type AgentSummariesClient,
+   compareAgentsByUpdate,
+   fetchAllAgents,
++  fetchFilteredAgents,
+ } from "../../utils/agent-directory.js";
+ import { connectToDaemon } from "../../utils/client.js";
+ import { shortenHomePath } from "../../utils/paths.js";
+@@ -51,7 +53,7 @@ export async function runLsCommand(
+ export async function listWorktrees(
+   options: WorktreeLsOptions,
+   connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<
+-    AgentDirectoryClient & {
++    WorktreeAgentsClient & {
+       getPaseoWorktreeList(options: { cwd: string }): Promise<{
+         error?: { message: string } | null;
+         worktrees: { worktreePath: string; branchName?: string | null }[];
+@@ -63,12 +65,9 @@ export async function listWorktrees(
+   const client = await connect({ target: options.daemonTarget });
+ 
+   try {
+-    const worktreeAgentMap = await worktreeAgents(client);
+     // Get worktree list from daemon
+     const response = await client.getPaseoWorktreeList({ cwd });
+ 
+-    await client.close();
+-
+     if (response.error) {
+       const error: CommandError = {
+         code: "WORKTREE_LIST_FAILED",
+@@ -77,6 +76,12 @@ export async function listWorktrees(
+       throw error;
+     }
+ 
++    const worktreeAgentMap = await worktreeAgents(
++      client,
++      response.worktrees.map((wt) => wt.worktreePath),
++    );
++    await client.close();
++
+     const items: WorktreeListItem[] = response.worktrees.map((wt) => ({
+       name: extractWorktreeName(wt.worktreePath),
+       branch: wt.branchName ?? "-",
+@@ -106,8 +111,13 @@ export async function listWorktrees(
+   }
+ }
+ 
+-async function worktreeAgents(client: AgentDirectoryClient) {
+-  const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
++type WorktreeAgentsClient = AgentDirectoryClient & AgentSummariesClient;
++
++async function worktreeAgents(client: WorktreeAgentsClient, cwds: string[]) {
++  if (cwds.length === 0) return new Map<string, string>();
++  const agents =
++    (await fetchFilteredAgents(client, { cwds, excludeBackground: true })) ??
++    (await fetchAllAgents(client, { filter: { includeArchived: true } }));
+ 
+   agents.sort(compareAgentsByUpdate);
+   const worktreeAgentMap = new Map<string, string>();
+diff --git a/packages/cli/src/utils/agent-directory.ts b/packages/cli/src/utils/agent-directory.ts
+index 8a0578b92..13320f797 100644
+--- a/packages/cli/src/utils/agent-directory.ts
++++ b/packages/cli/src/utils/agent-directory.ts
+@@ -1,4 +1,8 @@
+-import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++} from "@getpaseo/protocol/messages";
+ import type { CommandError } from "../output/index.js";
+ import { matchAgents, type connectToDaemon } from "./client.js";
+ 
+@@ -18,12 +22,19 @@ export interface AgentLookupClient extends AgentDirectoryClient {
+   } | null>;
+ }
+ 
+-/** What finding an agent by name needs, on top of looking one up. */
+-export interface AgentNameLookupClient extends AgentLookupClient {
+-  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
+-  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
++export interface AgentSummariesClient {
++  listAgentSummaries(
++    onAgents: (agents: AgentSummary[]) => void,
++    filter?: AgentSummariesFilter,
++  ): Promise<void>;
++  getLastServerInfoMessage(): {
++    features?: { agentSummaries?: boolean; agentSummariesFilter?: boolean } | null;
++  } | null;
+ }
+ 
++/** What finding an agent by name needs, on top of looking one up. */
++export interface AgentNameLookupClient extends AgentLookupClient, AgentSummariesClient {}
++
+ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+ 
+ type AgentSelection = { kind: "id"; id: string } | { kind: "cwd"; cwd: string } | { kind: "all" };
+@@ -53,10 +64,17 @@ export function parseAgentSelection(
+   return { kind: "all" };
+ }
+ 
+-export function compareAgentsByUpdate(a: AgentSnapshotPayload, b: AgentSnapshotPayload): number {
++type UpdatedAgent = Pick<AgentSummary, "id" | "updatedAt">;
++
++export function compareAgentsByUpdate(a: UpdatedAgent, b: UpdatedAgent): number {
+   return Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id);
+ }
+ 
++/** Latest created first, the order `fetchAllAgents` reads them in. */
++function compareAgentsByCreation(a: AgentSummary, b: AgentSummary): number {
++  return Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
++}
++
+ /** Read the complete directory without agents moving between pages as they update. */
+ export async function fetchAllAgents(
+   client: AgentDirectoryClient,
+@@ -77,6 +95,24 @@ export async function fetchAllAgents(
+   return agents;
+ }
+ 
++/** The agents `filter` picks in the order of `fetchAllAgents`, or null when the daemon cannot. */
++export async function fetchFilteredAgents(
++  client: AgentSummariesClient,
++  filter: AgentSummariesFilter,
++): Promise<AgentSummary[] | null> {
++  if (!client.getLastServerInfoMessage()?.features?.agentSummariesFilter) return null;
++  return (await fetchAgentSummaries(client, filter)).sort(compareAgentsByCreation);
++}
++
++async function fetchAgentSummaries(
++  client: AgentSummariesClient,
++  filter?: AgentSummariesFilter,
++): Promise<AgentSummary[]> {
++  const agents: AgentSummary[] = [];
++  await client.listAgentSummaries((batch) => agents.push(...batch), filter);
++  return agents;
++}
++
+ /**
+  * Every agent, archived and background ones included, in no particular order. Pages of whole
+  * snapshots take minutes over a long history, so a daemon that has summaries is asked for those.
+@@ -85,9 +121,7 @@ async function fetchAgentsToMatch(client: AgentNameLookupClient): Promise<AgentS
+   if (!client.getLastServerInfoMessage()?.features?.agentSummaries) {
+     return fetchAllAgents(client, { filter: { includeArchived: true, includeBackground: true } });
+   }
+-  const agents: AgentSummary[] = [];
+-  await client.listAgentSummaries((batch) => agents.push(...batch));
+-  return agents;
++  return fetchAgentSummaries(client);
+ }
+ 
+ function formatAmbiguousAgentIds(agents: readonly AgentSummary[]): string {
+@@ -137,7 +171,7 @@ export async function resolveAgentEntry(
+ 
+   // The ambiguity message names the first matches, latest created first.
+   const matches = matchAgents(trimmed, await fetchAgentsToMatch(client)).sort(
+-    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
++    compareAgentsByCreation,
+   );
+   if (matches.length > 1) {
+     throw new Error(
+diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
+index 2dab9d144..caca058f1 100644
+--- a/packages/client/src/daemon-client-core.ts
++++ b/packages/client/src/daemon-client-core.ts
+@@ -43,6 +43,7 @@ import {
+ } from "./connection/index.js";
+ import { CreationClient } from "./creation/index.js";
+ import type {
++  AgentSummariesFilter,
+   AgentSummary,
+   CreationSnapshot,
+   QueuedAgentMessagePayload,
+@@ -8166,9 +8167,13 @@ export class DaemonClientCore {
+ 
+   /**
+    * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
+-   * included, in no particular order. The daemon must advertise `features.agentSummaries`.
++   * included, in no particular order. The daemon must advertise `features.agentSummaries`, and for
++   * `filter` also `features.agentSummariesFilter`.
+    */
+-  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void> {
++  async listAgentSummaries(
++    onAgents: (agents: AgentSummary[]) => void,
++    filter?: AgentSummariesFilter,
++  ): Promise<void> {
+     const requestId = this.createRequestId();
+     const unsubscribe = this.subscribeRawMessages((message) => {
+       if (
+@@ -8181,7 +8186,11 @@ export class DaemonClientCore {
+     try {
+       await this.sendRequest({
+         requestId,
+-        message: { type: "agent.summaries.list.request", requestId },
++        message: {
++          type: "agent.summaries.list.request",
++          requestId,
++          ...(filter ? { filter } : {}),
++        },
+         select: (message) =>
+           message.type === "agent.summaries.list.response" &&
+           message.payload.requestId === requestId
+diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
+index 08ccb39c5..49d8b09a3 100644
+--- a/packages/client/src/daemon-client.test.ts
++++ b/packages/client/src/daemon-client.test.ts
+@@ -10238,13 +10238,18 @@ test("hands over the agent summaries of its own request until the response", asy
+   });
+   clients.push(client);
+   const connected = client.connect();
+-  mock.triggerOpen({ features: { agentSummaries: true } });
++  mock.triggerOpen({ features: { agentSummaries: true, agentSummariesFilter: true } });
+   await connected;
+ 
+   const listed: string[][] = [];
+-  const result = client.listAgentSummaries((agents) => listed.push(agents.map(({ id }) => id)));
+-  const { type, requestId } = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
+-  expect(type).toBe("agent.summaries.list.request");
++  const filter = { cwds: ["/work"], excludeBackground: true };
++  const result = client.listAgentSummaries(
++    (agents) => listed.push(agents.map(({ id }) => id)),
++    filter,
++  );
++  const request = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
++  const { requestId } = request;
++  expect(request).toEqual({ type: "agent.summaries.list.request", requestId, filter });
+   const agent = (id: string) => ({
+     id,
+     provider: "codex",
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 869ec1886..9947c2e1d 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -1254,6 +1254,8 @@ export const AgentSummarySchema = z.object({
+   archivedAt: z.string().nullable().optional(),
+   background: z.boolean().optional(),
+   labels: z.record(z.string(), z.string()),
++  /** Only in an answer to a request filtered by `pendingPermissions`. */
++  pendingPermissions: z.array(AgentPermissionRequestPayloadSchema).optional(),
+ });
+ 
+ export type AgentSummary = z.infer<typeof AgentSummarySchema>;
+@@ -2390,10 +2392,23 @@ export const ProviderUsageListRequestMessageSchema = z.object({
+   requestId: z.string(),
+ });
+ 
++/** An agent is listed when it meets every condition given. */
++export const AgentSummariesFilterSchema = z.object({
++  /** Only agents with a permission request that waits for an answer. */
++  pendingPermissions: z.boolean().optional(),
++  /** Only agents whose `cwd` is spelled exactly like one of these. */
++  cwds: z.array(z.string()).optional(),
++  /** Leaves out background agents and the agents of background workspaces. */
++  excludeBackground: z.boolean().optional(),
++});
++export type AgentSummariesFilter = z.infer<typeof AgentSummariesFilterSchema>;
++
+ /** Lists every agent, archived and background ones included. Needs `features.agentSummaries`. */
+ export const AgentSummariesListRequestMessageSchema = z.object({
+   type: z.literal("agent.summaries.list.request"),
+   requestId: z.string(),
++  /** Needs `features.agentSummariesFilter`: a daemon without it ignores this and sends them all. */
++  filter: AgentSummariesFilterSchema.optional(),
+ });
+ 
+ export const UsageListReportsRequestMessageSchema = z.object({
+@@ -4928,6 +4943,8 @@ export const ServerInfoStatusPayloadSchema = z
+         projectGroups: z.boolean().optional(),
+         // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+         agentSummaries: z.boolean().optional(),
++        // COMPAT(agentSummariesFilter): added in v0.22.5, remove gate after 2027-06-25.
++        agentSummariesFilter: z.boolean().optional(),
+         // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
+         worktreeRestore: z.boolean().optional(),
+         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
+diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
+index 6813234f9..59c31639a 100644
+--- a/packages/server/src/server/agent/directory.test.ts
++++ b/packages/server/src/server/agent/directory.test.ts
+@@ -4,7 +4,12 @@ import { homedir, tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { afterEach, beforeEach, expect, test } from "vitest";
+ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+-import { AgentSummarySchema, type AgentSummary } from "@getpaseo/protocol/messages";
++import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
++import {
++  AgentSummarySchema,
++  type AgentSummariesFilter,
++  type AgentSummary,
++} from "@getpaseo/protocol/messages";
+ 
+ import { createTestLogger } from "../../test-utils/test-logger.js";
+ import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
+@@ -599,6 +604,8 @@ async function seedHistory() {
+ 
+ async function historyDirectory(input: {
+   live: StoredAgentRecord[];
++  /** By the ID of a live agent. */
++  pendingPermissions?: Record<string, AgentPermissionRequest[]>;
+   storage?: ConstructorParameters<typeof AgentDirectory>[0]["storage"];
+ }) {
+   const workspaces = [workspace("open", false), workspace("hidden", true)];
+@@ -619,8 +626,10 @@ async function historyDirectory(input: {
+     workspaces: {
+       get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
+     },
+-    projectLive: async (agent) =>
+-      projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
++    projectLive: async (agent) => ({
++      ...projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
++      pendingPermissions: input.pendingPermissions?.[agent.id] ?? [],
++    }),
+     projectStored: (record, providers) =>
+       projectTestStoredAgent(record, { validProviders: providers }),
+     isProviderVisible: (provider) => provider !== "hidden-provider",
+@@ -742,6 +751,20 @@ const withDefaults = (agent: AgentSummary): AgentSummary => ({
+   background: agent.background ?? false,
+ });
+ 
++async function listSummaries(
++  history: AgentDirectory,
++  workspaceIds: string[],
++  filter?: AgentSummariesFilter,
++): Promise<AgentSummary[]> {
++  const listed: AgentSummary[] = [];
++  for await (const batch of history.summaries(new Set(workspaceIds), filter)) {
++    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
++  }
++  return listed;
++}
++
++const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
++
+ test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
+   const { records, live } = await seedHistory();
+   const thinking = (configured: string | null, runtime?: string | null) => ({
+@@ -772,10 +795,7 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   await storage.upsert({ ...running, title: "Stored title", archivedAt: NOW });
+   const history = await historyDirectory({ live });
+ 
+-  const listed = [];
+-  for await (const batch of history.summaries(new Set(["open", "hidden"]))) {
+-    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
+-  }
++  const listed = await listSummaries(history, ["open", "hidden"]);
+ 
+   const candidates = await history.listCandidates({
+     includeArchived: true,
+@@ -784,7 +804,6 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   const expected = candidates
+     .filter((row) => row.workspaceId)
+     .map((row) => withDefaults(toAgentSummary(row.snapshot())));
+-  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
+   expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
+   expect(listed.length).toBeGreaterThan(1000);
+   const find = (id: string) => listed.find((agent) => agent.id === id);
+@@ -793,6 +812,79 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   expect(find(running.id)?.title).toBe(running.title);
+ });
+ 
++test("summaries by pending permission hold every waiting agent with its requests in order", async () => {
++  const request = (id: string): AgentPermissionRequest => ({
++    id,
++    provider: "codex",
++    name: "Write",
++    kind: "tool",
++  });
++  const agent = (id: string, fields: Partial<StoredAgentRecord> = {}): StoredAgentRecord => ({
++    id,
++    provider: "codex",
++    cwd: home,
++    workspaceId: "open",
++    createdAt: NOW,
++    updatedAt: NOW,
++    lastStatus: "running",
++    labels: {},
++    ...fields,
++  });
++  const history = await historyDirectory({
++    live: [
++      agent("several"),
++      agent("archived", { archivedAt: NOW }),
++      agent("background-agent", { background: true }),
++      agent("in-hidden-workspace", { workspaceId: "hidden" }),
++      agent("internal-agent", { internal: true }),
++      agent("elsewhere", { workspaceId: "unlisted" }),
++      agent("not-waiting"),
++    ],
++    pendingPermissions: {
++      several: [request("z"), request("a")],
++      archived: [request("b")],
++      "background-agent": [request("c")],
++      "in-hidden-workspace": [request("d")],
++      "internal-agent": [request("e")],
++      elsewhere: [request("f")],
++    },
++  });
++
++  const listed = await listSummaries(history, ["open", "hidden"], { pendingPermissions: true });
++
++  expect(listed.map(({ id, pendingPermissions }) => [id, pendingPermissions])).toEqual([
++    ["several", [request("z"), request("a")]],
++    ["archived", [request("b")]],
++    ["background-agent", [request("c")]],
++    ["in-hidden-workspace", [request("d")]],
++  ]);
++});
++
++test("summaries by directory hold what the directory without background agents has there", async () => {
++  const { records, live } = await seedHistory();
++  const topic = join(home, "topic");
++  for (const [index, record] of records.entries()) {
++    if (index % 5 > 1) continue;
++    // A live agent is the same object, so it moves along.
++    record.cwd = index % 5 === 0 ? topic : join(topic, "nested");
++    await storage.upsert(record);
++  }
++  const history = await historyDirectory({ live });
++
++  const listed = await listSummaries(history, ["open"], { cwds: [topic], excludeBackground: true });
++
++  const candidates = await history.listCandidates({ includeArchived: true });
++  const expected = candidates
++    .map((row) => row.snapshot())
++    .filter((agent) => agent.workspaceId && agent.cwd === topic)
++    .map((agent) => withDefaults(toAgentSummary(agent)));
++  expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
++  // Archived, stored and live ones are all among them.
++  expect(listed.filter((agent) => agent.archivedAt).length).toBeGreaterThan(50);
++  expect(listed.filter((agent) => !agent.archivedAt).length).toBeGreaterThan(100);
++  expect(listed.map((agent) => agent.id)).toContain(live[0]!.id);
++});
++
+ test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
+   const database = openDaemonDatabase({
+     path: ":memory:",
+diff --git a/packages/server/src/server/agent/directory.ts b/packages/server/src/server/agent/directory.ts
+index 730798c49..f4d5b662e 100644
+--- a/packages/server/src/server/agent/directory.ts
++++ b/packages/server/src/server/agent/directory.ts
+@@ -7,7 +7,12 @@ import {
+   type MatchClass,
+ } from "@getpaseo/protocol/search/text-match";
+ import { JsonText } from "../json-text.js";
+-import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
++import type {
++  AgentSnapshotPayload,
++  AgentSummariesFilter,
++  AgentSummary,
++  ProjectPlacementPayload,
++} from "../messages.js";
+ import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
+ import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
+ import {
+@@ -774,9 +779,12 @@ export class AgentDirectory {
+    * Every agent of `workspaceIds`, archived and background ones included. Almost in the order a
+    * client shows them, latest created first, which makes sorting them quick.
+    * Archived agents come from an index as JSON, without reading their records.
++   * `filter` picks among those agents. To exclude background ones, the caller also leaves the
++   * background workspaces out of `workspaceIds`.
+    */
+   async *summaries(
+     workspaceIds: ReadonlySet<string>,
++    filter?: AgentSummariesFilter,
+   ): AsyncGenerator<AgentSummary[] | JsonText<AgentSummary[]>> {
+     const live = this.deps.manager.listAgents();
+     const providers = new Set(this.deps.registeredProviders());
+@@ -794,7 +802,20 @@ export class AgentDirectory {
+       (agent) => !agent.internal && isFiled(agent),
+       project,
+     );
+-    yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
++    const cwds = filter?.cwds && new Set(filter.cwds);
++    const matches = (agent: { cwd: string; background?: boolean }) =>
++      (!cwds || cwds.has(agent.cwd)) && !(filter?.excludeBackground && agent.background);
++    const liveMatches = liveListed.map((agent) => agent.snapshot()).filter(matches);
++    if (filter?.pendingPermissions) {
++      // Only a live agent waits for an answer; a stored one is projected without any request.
++      yield liveMatches
++        .filter((agent) => agent.pendingPermissions.length > 0)
++        .map((agent) =>
++          Object.assign(toAgentSummary(agent), { pendingPermissions: agent.pendingPermissions }),
++        );
++      return;
++    }
++    yield liveMatches.map(toAgentSummary);
+ 
+     let after: AgentSummaryPosition | null = null;
+     do {
+@@ -803,8 +824,12 @@ export class AgentDirectory {
+         limit: SCAN_BATCH_SIZE,
+       });
+       const archived = batch.archived.filter(isListed).map((agent) => agent.summary);
+-      yield new JsonText(`[${archived.join(",")}]`);
+-      yield batch.active.filter(isListed).map((record) => toAgentSummary(project(record)));
++      yield filter
++        ? archived.map((summary) => JSON.parse(summary) as AgentSummary).filter(matches)
++        : new JsonText(`[${archived.join(",")}]`);
++      yield batch.active
++        .filter((record) => isListed(record) && matches(record))
++        .map((record) => toAgentSummary(project(record)));
+       after = batch.next;
+       await yieldToEventLoop();
+     } while (after);
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index de4696ea4..d8250721e 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -9037,9 +9037,11 @@ export class Session {
+   }
+ 
+   /** Workspaces whose project exists, and projectless ones for a client that knows them. */
+-  private async listWorkspaceIdsWithProject(): Promise<Set<string>> {
++  private async listWorkspaceIdsWithProject(options: {
++    excludeBackground?: boolean;
++  }): Promise<Set<string>> {
+     const [projectIdByWorkspace, projects] = await Promise.all([
+-      this.workspaceRegistry.listProjectIds(),
++      this.workspaceRegistry.listProjectIds(options),
+       this.projectRegistry.list(),
+     ]);
+     const projectIds = new Set(projects.map((project) => project.projectId));
+@@ -9055,9 +9057,12 @@ export class Session {
+   private async handleListAgentSummaries(
+     request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
+   ): Promise<void> {
+-    const { requestId } = request;
++    const { requestId, filter } = request;
+     try {
+-      const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
++      const workspaceIds = await this.listWorkspaceIdsWithProject({
++        excludeBackground: filter?.excludeBackground,
++      });
++      const batches = this.agentDirectory.summaries(workspaceIds, filter);
+       for await (const batch of batches) {
+         // The type of a message has no place for text; it is read as the array it stands for.
+         const agents = batch as AgentSummary[];
+diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
+index be3ed86ea..d6cc04ef4 100644
+--- a/packages/server/src/server/session.workspaces.test.ts
++++ b/packages/server/src/server/session.workspaces.test.ts
+@@ -3502,7 +3502,7 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
+ /** A session over real agent storage, for history: the database answers its reads. */
+ function databaseAgentSession(
+   registeredProviders: string[],
+-  options: Pick<WorkspaceSessionOptions, "onStoredProjection"> = {},
++  options: Pick<WorkspaceSessionOptions, "onMessage" | "onStoredProjection" | "scope"> = {},
+ ) {
+   const agentStorage = new AgentStorage(
+     path.join(tmpdir(), `agent-history-${randomUUID()}`),
+@@ -3614,6 +3614,91 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+   expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
+ });
+ 
++test.each([
++  { who: "an unrestricted session", scope: undefined, expected: ["mine", "theirs"] },
++  { who: "a session limited to a project", scope: { projectIds: ["mine"] }, expected: ["mine"] },
++])("agent.summaries.list by directory gives $who what fetch_agents lists there", async (row) => {
++  const cwd = path.resolve("/tmp/shared");
++  const at = "2026-03-01T12:00:00.000Z";
++  const projects = ["mine", "theirs"].map((projectId) =>
++    createPersistedProjectRecord({
++      projectId,
++      // Not the shared directory, which would grant all of it to a session limited to `mine`.
++      rootPath: path.resolve("/tmp/projects", projectId),
++      kind: "non_git",
++      displayName: projectId,
++      createdAt: at,
++      updatedAt: at,
++    }),
++  );
++  const workspace = (workspaceId: string, projectId: string, background = false) => ({
++    ...createPersistedWorkspaceRecord({
++      workspaceId,
++      projectId,
++      cwd,
++      kind: "directory",
++      displayName: workspaceId,
++      createdAt: at,
++      updatedAt: at,
++    }),
++    background,
++  });
++  const workspaces = [
++    workspace("ws-mine", "mine"),
++    workspace("ws-theirs", "theirs"),
++    workspace("ws-background", "mine", true),
++  ];
++  const emitted: SessionOutboundMessage[] = [];
++  const { session, store } = databaseAgentSession(["codex"], {
++    scope: row.scope,
++    onMessage: (message) => emitted.push(message),
++  });
++  session.projectRegistry.list = async () => projects;
++  session.projectRegistry.get = async (id: string) =>
++    projects.find((project) => project.projectId === id) ?? null;
++  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => workspaces;
++  session.workspaceRegistry.get = async (id: string) =>
++    workspaces.find((candidate) => candidate.workspaceId === id) ?? null;
++  const agent = (id: string, workspaceId: string, directory = cwd) => ({
++    ...makeStoredAgent({ id, workspaceId, cwd: directory, updatedAt: at }),
++    archivedAt: at,
++  });
++  await store(
++    agent("mine", "ws-mine"),
++    agent("theirs", "ws-theirs"),
++    agent("in-background", "ws-background"),
++    agent("nested", "ws-mine", path.join(cwd, "nested")),
++  );
++
++  await session.handleMessage({
++    type: "agent.summaries.list.request",
++    requestId: "summaries",
++    filter: { cwds: [cwd], excludeBackground: true },
++  });
++  await session.handleMessage({
++    type: "fetch_agents_request",
++    requestId: "paged",
++    filter: { includeArchived: true },
++    sort: [{ key: "created_at", direction: "desc" }],
++  });
++
++  const listed = emitted.flatMap((message) =>
++    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
++  );
++  const paged = emitted.flatMap((message) =>
++    message.type === "fetch_agents_response"
++      ? message.payload.entries.map((entry) => entry.agent)
++      : [],
++  );
++  expect(listed.map(({ id }) => id).toSorted()).toEqual(row.expected);
++  expect(
++    paged
++      .filter((entry) => entry.cwd === cwd)
++      .map(({ id }) => id)
++      .toSorted(),
++  ).toEqual(row.expected);
++});
++
+ test("a small history page leaves distant archives unprojected", async () => {
+   async function firstPageProjectionCount(length: number) {
+     const ids = Array.from({ length }, (_, i) => String(i).padStart(4, "0"));
+diff --git a/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts b/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
+index 5fbea968d..dc0c5bb40 100644
+--- a/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
++++ b/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
+@@ -557,7 +557,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
+     hasPersistedState: () => workspaceRegistry.hasPersistedState(),
+     listAll: () => workspaceRegistry.listAll(),
+     countAll: () => workspaceRegistry.countAll(),
+-    listProjectIds: () => workspaceRegistry.listProjectIds(),
++    listProjectIds: (options) => workspaceRegistry.listProjectIds(options),
+     listArchived: (query) => workspaceRegistry.listArchived(query),
+     listUntrusted: () => workspaceRegistry.listUntrusted(),
+     listByDirectories: async () => (reads++ === 0 ? archived : []),
+diff --git a/packages/server/src/server/sqlite-workspace-registry.ts b/packages/server/src/server/sqlite-workspace-registry.ts
+index 46beea16e..c40ed2520 100644
+--- a/packages/server/src/server/sqlite-workspace-registry.ts
++++ b/packages/server/src/server/sqlite-workspace-registry.ts
+@@ -90,9 +90,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
+     return this.table.count();
+   }
+ 
+-  async listProjectIds(): Promise<Map<string, string | null>> {
++  async listProjectIds(options?: {
++    excludeBackground?: boolean;
++  }): Promise<Map<string, string | null>> {
+     await this.initialize();
+-    return this.table.readProjectIds();
++    return this.table.readProjectIds(options);
+   }
+ 
+   async listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]> {
+diff --git a/packages/server/src/server/test-utils/workspace-reads.ts b/packages/server/src/server/test-utils/workspace-reads.ts
+index 7a8b12c1c..be739972b 100644
+--- a/packages/server/src/server/test-utils/workspace-reads.ts
++++ b/packages/server/src/server/test-utils/workspace-reads.ts
+@@ -41,8 +41,8 @@ export const workspaceReadsFromListAll = {
+   async countAll(this: ListingRegistry) {
+     return (await this.listAll()).length;
+   },
+-  async listProjectIds(this: ListingRegistry) {
+-    return queryListed(this, (table) => table.readProjectIds());
++  async listProjectIds(this: ListingRegistry, options?: { excludeBackground?: boolean }) {
++    return queryListed(this, (table) => table.readProjectIds(options));
+   },
+   async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
+     return queryListed(this, (table) => table.readArchived(query));
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index 46f298861..2c84b5456 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -3788,6 +3788,8 @@ export class VoiceAssistantWebSocketServer {
+         projectGroups: true,
+         // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
+         agentSummaries: true,
++        // COMPAT(agentSummariesFilter): added in v0.22.5, remove gate after 2027-06-25.
++        agentSummariesFilter: true,
+         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
+         projectList: true,
+         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
+diff --git a/packages/server/src/server/workspace-registry-table.ts b/packages/server/src/server/workspace-registry-table.ts
+index 78fc4e126..f83819ad2 100644
+--- a/packages/server/src/server/workspace-registry-table.ts
++++ b/packages/server/src/server/workspace-registry-table.ts
+@@ -246,10 +246,11 @@ export class WorkspaceRegistryTable {
+     }));
+   }
+ 
+-  readProjectIds(): Map<string, string | null> {
++  readProjectIds(options?: { excludeBackground?: boolean }): Map<string, string | null> {
+     const rows = this.database.read((sql) =>
+       sql.all<{ workspace_id: string; project_id: string | null }>(
+-        "SELECT workspace_id, project_id FROM workspaces",
++        "SELECT workspace_id, project_id FROM workspaces" +
++          (options?.excludeBackground ? " WHERE background = 0" : ""),
+       ),
+     );
+     return new Map(rows.map((row) => [row.workspace_id, row.project_id]));
+diff --git a/packages/server/src/server/workspace-registry.ts b/packages/server/src/server/workspace-registry.ts
+index 56f208c7e..1306ac487 100644
+--- a/packages/server/src/server/workspace-registry.ts
++++ b/packages/server/src/server/workspace-registry.ts
+@@ -247,7 +247,7 @@ export interface WorkspaceRegistry {
+   listActive(): Promise<PersistedWorkspaceRecord[]>;
+   countAll(): Promise<number>;
+   /** The project of each workspace by workspace ID, without reading the records. */
+-  listProjectIds(): Promise<Map<string, string | null>>;
++  listProjectIds(options?: { excludeBackground?: boolean }): Promise<Map<string, string | null>>;
+   /** Archived records, latest archive first, then by workspace ID. */
+   listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
+   /**
