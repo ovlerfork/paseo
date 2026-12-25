@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:59:52 +0000
+Subject: [PATCH] Open a pressed AI message link where the setting says
+
+
+diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
+index cdada0d2a..6263f6d76 100644
+--- a/packages/app/src/components/markdown/renderer.tsx
++++ b/packages/app/src/components/markdown/renderer.tsx
+@@ -318,7 +318,8 @@ const MarkdownPart = memo(function MarkdownPart({
+     } else if (link.kind === "command") {
+       commandHints?.insert(link.command);
+     } else if (link.kind === "source") {
+-      actions.open(link.source, "preferred");
++      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
++      else actions.open(link.source, "preferred");
+     }
+   });
+   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {

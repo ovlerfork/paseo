@@ -37,7 +37,7 @@ index 82ea2153d..b1714e14c 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 8a8a1f069..6263f6d76 100644
+index 8a8a1f069..cdada0d2a 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
 @@ -113,6 +113,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -57,16 +57,6 @@ index 8a8a1f069..6263f6d76 100644
    agentCommands: _agentCommands,
    destinations = "host",
    forgeShorthand = true,
-@@ -315,7 +318,8 @@ const MarkdownPart = memo(function MarkdownPart({
-     } else if (link.kind === "command") {
-       commandHints?.insert(link.command);
-     } else if (link.kind === "source") {
--      actions.open(link.source, "preferred");
-+      if (onLinkPress && !actions.canResolveFile(link.source)) onLinkPress(event.url);
-+      else actions.open(link.source, "preferred");
-     }
-   });
-   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
 index a117f50ee..9fc2743f5 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
