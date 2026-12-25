@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 04:49:42 +0000
+Subject: [PATCH] perf: list every agent faster
+
+The listing of a long history spent a good part of its time on work that
+is not needed. The byte length of a message is no longer counted again
+for the socket, nor for each message that arrives, and the table looks
+for color codes only in cells that have one.
+
+The request, its answer and the output stay the same, so older clients
+and daemons work with newer ones.
+
+diff --git a/packages/cli/src/commands/agent/ls.ts b/packages/cli/src/commands/agent/ls.ts
+index ac86f6ee3..57c369f43 100644
+--- a/packages/cli/src/commands/agent/ls.ts
++++ b/packages/cli/src/commands/agent/ls.ts
+@@ -90,7 +90,7 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
+ };
+ 
+ /** Transform an agent of the daemon's listing to AgentListItem */
+-function toListItem(agent: AgentSummary): AgentListItem {
++function toListItem(agent: AgentSummary, home: string | undefined): AgentListItem {
+   const model = resolveDisplayModel(agent);
+   return {
+     id: agent.id,
+@@ -99,7 +99,7 @@ function toListItem(agent: AgentSummary): AgentListItem {
+     provider: model ? `${agent.provider}/${model}` : agent.provider,
+     thinking: agent.effectiveThinkingOptionId ?? "auto",
+     status: agent.status,
+-    cwd: shortenHomePath(agent.cwd),
++    cwd: shortenHomePath(agent.cwd, home),
+     created: relativeTime(agent.createdAt),
+     createdAt: agent.createdAt,
+     updatedAt: agent.updatedAt,
+@@ -212,9 +212,9 @@ interface ListingRow {
+ 
+ const STATUS_ORDER: Record<string, number> = { running: 0, idle: 1 };
+ 
+-function toListingRow(agent: AgentSummary): ListingRow {
++function toListingRow(agent: AgentSummary, home: string | undefined): ListingRow {
+   return {
+-    item: toListItem(agent),
++    item: toListItem(agent, home),
+     statusOrder: STATUS_ORDER[agent.status] ?? 999,
+     createdAt: Date.parse(agent.createdAt),
+   };
+@@ -270,8 +270,10 @@ export async function listAgents(
+ 
+     // Built while the rest is still on its way, so a long listing is almost ready with its last part.
+     const rows: ListingRow[] = [];
++    // Reading the environment is slow enough to show when each of many agents does it.
++    const home = process.env.HOME;
+     await fetchListedAgents(client, options, fetchOptions, (agents) => {
+-      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent));
++      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent, home));
+     });
+ 
+     await client.close();
+diff --git a/packages/cli/src/output/render.test.ts b/packages/cli/src/output/render.test.ts
+index 8e64b0916..c4b93296e 100644
+--- a/packages/cli/src/output/render.test.ts
++++ b/packages/cli/src/output/render.test.ts
+@@ -1,5 +1,6 @@
+ import { expect, it } from "vitest";
+ import { renderError, toCommandError } from "./render.js";
++import { renderTable } from "./table.js";
+ 
+ it("preserves the message of an Error with an RPC code in JSON output", () => {
+   const error = Object.assign(new Error("Plugin requires Paseo >=0.8.0. Your daemon is 0.7.2."), {
+@@ -14,3 +15,28 @@ it("preserves the message of an Error with an RPC code in JSON output", () => {
+     },
+   });
+ });
++
++it("aligns the columns of a table by what its cells show", () => {
++  const table = renderTable(
++    {
++      type: "list",
++      data: [
++        { name: "\u001b[31mred\u001b[39m", state: "on" },
++        { name: "a longer name", state: "off" },
++      ],
++      schema: {
++        idField: "name",
++        columns: [
++          { header: "NAME", field: "name" },
++          { header: "STATE", field: "state" },
++        ],
++      },
++    },
++    { format: "table", noColor: true, noHeaders: false, quiet: false },
++  );
++  expect(table.split("\n")).toEqual([
++    "NAME           STATE",
++    "\u001b[31mred\u001b[39m            on   ",
++    "a longer name  off  ",
++  ]);
++});
+diff --git a/packages/cli/src/output/table.ts b/packages/cli/src/output/table.ts
+index 4ec69efc1..a21b5f3ac 100644
+--- a/packages/cli/src/output/table.ts
++++ b/packages/cli/src/output/table.ts
+@@ -19,7 +19,9 @@ function stripAnsi(str: string): string {
+ 
+ /** Get visible string length (excluding ANSI codes) */
+ function visibleLength(str: string): number {
+-  return stripAnsi(str).length;
++  // Hardly any cell has a color, and a long list has a hundred thousand cells.
++  const mayHaveAnsi = str.includes("\u001b") || str.includes("\u009b");
++  return mayHaveAnsi ? stripAnsi(str).length : str.length;
+ }
+ 
+ /** Pad a cell to the specified width with alignment */
+@@ -41,24 +43,24 @@ function padCell(cell: string, width: number, align: "left" | "right" | "center"
+   }
+ }
+ 
++// Color names to chalk methods
++const COLORS: Record<string, ChalkInstance> = {
++  red: chalk.red,
++  green: chalk.green,
++  blue: chalk.blue,
++  yellow: chalk.yellow,
++  cyan: chalk.cyan,
++  magenta: chalk.magenta,
++  white: chalk.white,
++  gray: chalk.gray,
++  grey: chalk.grey,
++  dim: chalk.dim,
++  bold: chalk.bold,
++};
++
+ /** Apply a chalk color to a string */
+ function applyColor(str: string, colorName: string): string {
+-  // Map color names to chalk methods
+-  const colorMap: Record<string, ChalkInstance> = {
+-    red: chalk.red,
+-    green: chalk.green,
+-    blue: chalk.blue,
+-    yellow: chalk.yellow,
+-    cyan: chalk.cyan,
+-    magenta: chalk.magenta,
+-    white: chalk.white,
+-    gray: chalk.gray,
+-    grey: chalk.grey,
+-    dim: chalk.dim,
+-    bold: chalk.bold,
+-  };
+-
+-  const colorFn = colorMap[colorName];
++  const colorFn = COLORS[colorName];
+   return colorFn ? colorFn(str) : str;
+ }
+ 
+diff --git a/packages/protocol/src/frame-transport.ts b/packages/protocol/src/frame-transport.ts
+index 368433cbd..3b03d17d5 100644
+--- a/packages/protocol/src/frame-transport.ts
++++ b/packages/protocol/src/frame-transport.ts
+@@ -46,7 +46,7 @@ export function selectFrameCodec(
+ }
+ 
+ type AssembledFrame =
+-  | { encoded: false; frame: TransportFrame; wireBytes: number }
++  | { encoded: false; frame: TransportFrame }
+   | { encoded: true; kind: 0 | 1; data: Uint8Array; wireBytes: number };
+ 
+ /** Connection-scoped ordered framing and optional per-frame compression, above encryption. */
+@@ -74,7 +74,12 @@ export class FrameTransport {
+       supportsConcurrentWrites?: boolean;
+       minCompressBytes?: number;
+       maxMessageBytes?: number;
+-      send: (frame: TransportFrame, waitForDrain: boolean) => void | Promise<void>;
++      /** `byteLength` is there when it is known, because counting the bytes of a long text is slow. */
++      send: (
++        frame: TransportFrame,
++        waitForDrain: boolean,
++        byteLength?: number,
++      ) => void | Promise<void>;
+       deliver: (frame: TransportFrame) => void;
+       onActivity?: () => void;
+       onFailure?: (error: unknown) => void;
+@@ -117,7 +122,7 @@ export class FrameTransport {
+           (typeof rawFrame === "string" ? new TextEncoder().encode(rawFrame) : rawFrame);
+         return this.sendChunks(bytes, typeof rawFrame === "string", false);
+       }
+-      return this.io.send(rawFrame, options.waitForDrain === true);
++      return this.io.send(rawFrame, options.waitForDrain === true, byteLength);
+     };
+ 
+     const dispatchEncoded = (
+@@ -305,7 +310,8 @@ export class FrameTransport {
+     // Strict FIFO ordering while an earlier async decode is still running.
+     const item = assembled;
+     const codec = item.encoded ? this.codec : undefined;
+-    return this.enqueueInbound(item.wireBytes, async () => {
++    const wireBytes = item.encoded ? item.wireBytes : frameByteLength(item.frame);
++    return this.enqueueInbound(wireBytes, async () => {
+       if (this.closed) return;
+       if (!item.encoded) {
+         this.io.deliver(item.frame);
+@@ -424,7 +430,7 @@ export class FrameTransport {
+   private assemble(frame: TransportFrame): AssembledFrame | undefined {
+     if (typeof frame === "string" || frame[0] !== OPCODE) {
+       if (this.assembly) throw new Error("Interrupted chunked message");
+-      return { encoded: false, frame, wireBytes: frameByteLength(frame) };
++      return { encoded: false, frame };
+     }
+     const { kind, start, end, encoded } = this.parseEnvelopeHeader(frame);
+     const payload = frame.subarray(HEADER);
+@@ -458,7 +464,7 @@ export class FrameTransport {
+     }
+     const decodedFrame: TransportFrame =
+       assembledKind === 0 ? new TextDecoder("utf-8", { fatal: true }).decode(data) : data.slice();
+-    return { encoded: false, frame: decodedFrame, wireBytes: data.byteLength };
++    return { encoded: false, frame: decodedFrame };
+   }
+ 
+   private fail(error: unknown): void {
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index 3af1c25f7..f713188ce 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -1743,10 +1743,11 @@ export class VoiceAssistantWebSocketServer {
+         onProtocolError: () => {
+           ws.close(1002, "Invalid frame transport");
+         },
+-        send: (frame, waitForDrain) => {
++        send: (frame, waitForDrain, frameBytes) => {
+           const params = {
+             socket: ws,
+             frame,
++            frameBytes,
+             onHighWater: () => this.closeAtOutboundHighWater(ws),
+           };
+           if (waitForDrain)

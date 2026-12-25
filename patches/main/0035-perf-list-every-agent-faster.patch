@@ -1,0 +1,1152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 04:49:40 +0000
+Subject: [PATCH] perf: list every agent faster
+
+The listing of 11,700 agents took 0.6 to 0.7 seconds. The daemon parsed
+each archived agent out of the index, built its summary and wrote it as
+JSON again, and the CLI spent a good part of its time before the first
+agent arrived and after the last one.
+
+The index now holds each archived agent as the JSON of its summary, and
+the daemon copies that text into the message. The new index replaces the
+one the first version built, in a migration that version tolerates, and
+it is in creation order, latest first, so the CLI gets the agents almost
+in the order it shows them.
+
+The byte length of a message is no longer counted again for the socket,
+nor for each message that arrives. The client makes its device key and
+signature with Node's own Ed25519 where there is one, which saves tens
+of milliseconds in a process just started. The table looks for color
+codes only in cells that have one.
+
+The request, its answer and the output stay the same, so older clients
+and daemons work with newer ones.
+
+diff --git a/docs/data-model.md b/docs/data-model.md
+index 9d9116225..3dfa7d376 100644
+--- a/docs/data-model.md
++++ b/docs/data-model.md
+@@ -190,6 +190,17 @@ Agent history reads agents in order from columns alone and reads a record only w
+ page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
+ MCP `list_agents` with archived agents included, still read every record.
+ 
++A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
++record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
++`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
++for one of its fields changes, change the indexed expression in `agent-summary-table.ts` too, and add
++a migration that drops the index and creates one with a new name.
++
++The index cannot tell whether a record still fits the schema, and every other reader leaves out one
++that does not. The daemon therefore checks all archived records once after it starts, a few at a
++time, and keeps the ids of those that do not fit out of the listing. A listing asked for before the
++check is done waits for it.
++
+ ### Import from JSON
+ 
+ The first start with this table imports `$PASEO_HOME/agents/**/*.json` in batches, then renames the
+diff --git a/packages/cli/src/commands/agent/ls.ts b/packages/cli/src/commands/agent/ls.ts
+index ac86f6ee3..57c369f43 100644
+--- a/packages/cli/src/commands/agent/ls.ts
++++ b/packages/cli/src/commands/agent/ls.ts
+@@ -90,7 +90,7 @@ const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
+ };
+ 
+ /** Transform an agent of the daemon's listing to AgentListItem */
+-function toListItem(agent: AgentSummary): AgentListItem {
++function toListItem(agent: AgentSummary, home: string | undefined): AgentListItem {
+   const model = resolveDisplayModel(agent);
+   return {
+     id: agent.id,
+@@ -99,7 +99,7 @@ function toListItem(agent: AgentSummary): AgentListItem {
+     provider: model ? `${agent.provider}/${model}` : agent.provider,
+     thinking: agent.effectiveThinkingOptionId ?? "auto",
+     status: agent.status,
+-    cwd: shortenHomePath(agent.cwd),
++    cwd: shortenHomePath(agent.cwd, home),
+     created: relativeTime(agent.createdAt),
+     createdAt: agent.createdAt,
+     updatedAt: agent.updatedAt,
+@@ -212,9 +212,9 @@ interface ListingRow {
+ 
+ const STATUS_ORDER: Record<string, number> = { running: 0, idle: 1 };
+ 
+-function toListingRow(agent: AgentSummary): ListingRow {
++function toListingRow(agent: AgentSummary, home: string | undefined): ListingRow {
+   return {
+-    item: toListItem(agent),
++    item: toListItem(agent, home),
+     statusOrder: STATUS_ORDER[agent.status] ?? 999,
+     createdAt: Date.parse(agent.createdAt),
+   };
+@@ -270,8 +270,10 @@ export async function listAgents(
+ 
+     // Built while the rest is still on its way, so a long listing is almost ready with its last part.
+     const rows: ListingRow[] = [];
++    // Reading the environment is slow enough to show when each of many agents does it.
++    const home = process.env.HOME;
+     await fetchListedAgents(client, options, fetchOptions, (agents) => {
+-      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent));
++      for (const agent of agents) if (isListed(agent)) rows.push(toListingRow(agent, home));
+     });
+ 
+     await client.close();
+diff --git a/packages/cli/src/output/render.test.ts b/packages/cli/src/output/render.test.ts
+index 8e64b0916..c4b93296e 100644
+--- a/packages/cli/src/output/render.test.ts
++++ b/packages/cli/src/output/render.test.ts
+@@ -1,5 +1,6 @@
+ import { expect, it } from "vitest";
+ import { renderError, toCommandError } from "./render.js";
++import { renderTable } from "./table.js";
+ 
+ it("preserves the message of an Error with an RPC code in JSON output", () => {
+   const error = Object.assign(new Error("Plugin requires Paseo >=0.8.0. Your daemon is 0.7.2."), {
+@@ -14,3 +15,28 @@ it("preserves the message of an Error with an RPC code in JSON output", () => {
+     },
+   });
+ });
++
++it("aligns the columns of a table by what its cells show", () => {
++  const table = renderTable(
++    {
++      type: "list",
++      data: [
++        { name: "\u001b[31mred\u001b[39m", state: "on" },
++        { name: "a longer name", state: "off" },
++      ],
++      schema: {
++        idField: "name",
++        columns: [
++          { header: "NAME", field: "name" },
++          { header: "STATE", field: "state" },
++        ],
++      },
++    },
++    { format: "table", noColor: true, noHeaders: false, quiet: false },
++  );
++  expect(table.split("\n")).toEqual([
++    "NAME           STATE",
++    "\u001b[31mred\u001b[39m            on   ",
++    "a longer name  off  ",
++  ]);
++});
+diff --git a/packages/cli/src/output/table.ts b/packages/cli/src/output/table.ts
+index 4ec69efc1..a21b5f3ac 100644
+--- a/packages/cli/src/output/table.ts
++++ b/packages/cli/src/output/table.ts
+@@ -19,7 +19,9 @@ function stripAnsi(str: string): string {
+ 
+ /** Get visible string length (excluding ANSI codes) */
+ function visibleLength(str: string): number {
+-  return stripAnsi(str).length;
++  // Hardly any cell has a color, and a long list has a hundred thousand cells.
++  const mayHaveAnsi = str.includes("\u001b") || str.includes("\u009b");
++  return mayHaveAnsi ? stripAnsi(str).length : str.length;
+ }
+ 
+ /** Pad a cell to the specified width with alignment */
+@@ -41,24 +43,24 @@ function padCell(cell: string, width: number, align: "left" | "right" | "center"
+   }
+ }
+ 
++// Color names to chalk methods
++const COLORS: Record<string, ChalkInstance> = {
++  red: chalk.red,
++  green: chalk.green,
++  blue: chalk.blue,
++  yellow: chalk.yellow,
++  cyan: chalk.cyan,
++  magenta: chalk.magenta,
++  white: chalk.white,
++  gray: chalk.gray,
++  grey: chalk.grey,
++  dim: chalk.dim,
++  bold: chalk.bold,
++};
++
+ /** Apply a chalk color to a string */
+ function applyColor(str: string, colorName: string): string {
+-  // Map color names to chalk methods
+-  const colorMap: Record<string, ChalkInstance> = {
+-    red: chalk.red,
+-    green: chalk.green,
+-    blue: chalk.blue,
+-    yellow: chalk.yellow,
+-    cyan: chalk.cyan,
+-    magenta: chalk.magenta,
+-    white: chalk.white,
+-    gray: chalk.gray,
+-    grey: chalk.grey,
+-    dim: chalk.dim,
+-    bold: chalk.bold,
+-  };
+-
+-  const colorFn = colorMap[colorName];
++  const colorFn = COLORS[colorName];
+   return colorFn ? colorFn(str) : str;
+ }
+ 
+diff --git a/packages/client/src/device-auth.test.ts b/packages/client/src/device-auth.test.ts
+index 851832835..ed4b6a633 100644
+--- a/packages/client/src/device-auth.test.ts
++++ b/packages/client/src/device-auth.test.ts
+@@ -2,7 +2,13 @@ import { ed25519 } from "@noble/curves/ed25519.js";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+ import { buildDeviceAuthTranscript, createMemoryDeviceKeyStore, createPaseoApi } from "./index.js";
+-import { generateDeviceKeypair, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
++import {
++  deriveEd25519PublicKeyB64,
++  generateDeviceKeypair,
++  signDeviceAuthChallenge,
++  type DeviceKeypair,
++  type DeviceKeyStore,
++} from "./device-auth.js";
+ import {
+   DaemonClient,
+   DaemonConnectionError,
+@@ -454,6 +460,23 @@ function createAccessControlFakeTransport() {
+   };
+ }
+ 
++it("proves the same key with and without the crypto of Node", () => {
++  const { privateKeyBytes, publicKeyB64 } = generateDeviceKeypair();
++  const challenge = { serverId: "srv", daemonPublicKeyB64: publicKeyB64, nonce: "bm9uY2U=" };
++  const prove = () => [
++    deriveEd25519PublicKeyB64(privateKeyBytes),
++    signDeviceAuthChallenge({ privateKeyBytes, ...challenge }),
++  ];
++
++  const native = prove();
++  const builtin = vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined as never);
++  const portable = prove();
++  builtin.mockRestore();
++
++  expect(native[0]).toBe(publicKeyB64);
++  expect(portable).toEqual(native);
++});
++
+ describe("DaemonClient device authentication and access SDK", () => {
+   const RETRY_DELAY_MS = 5;
+   const clients: DaemonClient[] = [];
+diff --git a/packages/client/src/device-auth.ts b/packages/client/src/device-auth.ts
+index c0b9b2c89..516aaaaaa 100644
+--- a/packages/client/src/device-auth.ts
++++ b/packages/client/src/device-auth.ts
+@@ -6,6 +6,7 @@ export {
+   DEVICE_AUTH_TRANSCRIPT_PREFIX,
+ } from "@getpaseo/protocol/device-auth-transcript";
+ export const ED25519_PRIVATE_KEY_BYTES = 32;
++const ED25519_PUBLIC_KEY_BYTES = 32;
+ 
+ export interface DeviceKeypair {
+   readonly alg: "ed25519";
+@@ -76,20 +77,46 @@ export function decodeBase64ToExactBytes(b64: string, expectedLength: number): U
+   return bytes;
+ }
+ 
++// RFC 8410: what precedes the 32 key bytes in a PKCS#8 Ed25519 private key.
++const PKCS8_ED25519_PREFIX = Uint8Array.from([
++  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
++]);
++
++/** Node's own Ed25519. The JavaScript one takes tens of milliseconds in a process just started. */
++function openNativeEd25519(privateKeyBytes: Uint8Array) {
++  const crypto = globalThis.process?.getBuiltinModule?.("node:crypto");
++  if (!crypto) return null;
++  const key = crypto.createPrivateKey({
++    key: Buffer.concat([PKCS8_ED25519_PREFIX, privateKeyBytes]),
++    format: "der",
++    type: "pkcs8",
++  });
++  return {
++    // The key itself is the end of its SPKI form.
++    publicKey: (): Uint8Array =>
++      crypto
++        .createPublicKey(key)
++        .export({ format: "der", type: "spki" })
++        .subarray(-ED25519_PUBLIC_KEY_BYTES),
++    sign: (message: Uint8Array): Uint8Array => crypto.sign(null, message, key),
++  };
++}
++
+ export function deriveEd25519PublicKeyB64(privateKeyBytes: Uint8Array): string {
+   if (privateKeyBytes.byteLength !== ED25519_PRIVATE_KEY_BYTES) {
+     throw new Error(`Expected ${ED25519_PRIVATE_KEY_BYTES}-byte Ed25519 private key`);
+   }
+-  const publicKey = ed25519.getPublicKey(privateKeyBytes);
++  const publicKey =
++    openNativeEd25519(privateKeyBytes)?.publicKey() ?? ed25519.getPublicKey(privateKeyBytes);
+   return encodeBytesToBase64(publicKey);
+ }
+ 
+ export function generateDeviceKeypair(): DeviceKeypair {
+-  const { secretKey, publicKey } = ed25519.keygen();
++  const privateKeyBytes = ed25519.utils.randomSecretKey();
+   return {
+     alg: "ed25519",
+-    publicKeyB64: encodeBytesToBase64(publicKey),
+-    privateKeyBytes: secretKey,
++    publicKeyB64: deriveEd25519PublicKeyB64(privateKeyBytes),
++    privateKeyBytes,
+   };
+ }
+ 
+@@ -183,6 +210,8 @@ export function signDeviceAuthChallenge(input: {
+     daemonPublicKeyB64: input.daemonPublicKeyB64,
+     nonce: input.nonce,
+   });
+-  const signature = ed25519.sign(transcript, input.privateKeyBytes);
++  const signature =
++    openNativeEd25519(input.privateKeyBytes)?.sign(transcript) ??
++    ed25519.sign(transcript, input.privateKeyBytes);
+   return encodeBytesToBase64(signature);
+ }
+diff --git a/packages/protocol/src/frame-transport.ts b/packages/protocol/src/frame-transport.ts
+index 368433cbd..3b03d17d5 100644
+--- a/packages/protocol/src/frame-transport.ts
++++ b/packages/protocol/src/frame-transport.ts
+@@ -46,7 +46,7 @@ export function selectFrameCodec(
+ }
+ 
+ type AssembledFrame =
+-  | { encoded: false; frame: TransportFrame; wireBytes: number }
++  | { encoded: false; frame: TransportFrame }
+   | { encoded: true; kind: 0 | 1; data: Uint8Array; wireBytes: number };
+ 
+ /** Connection-scoped ordered framing and optional per-frame compression, above encryption. */
+@@ -74,7 +74,12 @@ export class FrameTransport {
+       supportsConcurrentWrites?: boolean;
+       minCompressBytes?: number;
+       maxMessageBytes?: number;
+-      send: (frame: TransportFrame, waitForDrain: boolean) => void | Promise<void>;
++      /** `byteLength` is there when it is known, because counting the bytes of a long text is slow. */
++      send: (
++        frame: TransportFrame,
++        waitForDrain: boolean,
++        byteLength?: number,
++      ) => void | Promise<void>;
+       deliver: (frame: TransportFrame) => void;
+       onActivity?: () => void;
+       onFailure?: (error: unknown) => void;
+@@ -117,7 +122,7 @@ export class FrameTransport {
+           (typeof rawFrame === "string" ? new TextEncoder().encode(rawFrame) : rawFrame);
+         return this.sendChunks(bytes, typeof rawFrame === "string", false);
+       }
+-      return this.io.send(rawFrame, options.waitForDrain === true);
++      return this.io.send(rawFrame, options.waitForDrain === true, byteLength);
+     };
+ 
+     const dispatchEncoded = (
+@@ -305,7 +310,8 @@ export class FrameTransport {
+     // Strict FIFO ordering while an earlier async decode is still running.
+     const item = assembled;
+     const codec = item.encoded ? this.codec : undefined;
+-    return this.enqueueInbound(item.wireBytes, async () => {
++    const wireBytes = item.encoded ? item.wireBytes : frameByteLength(item.frame);
++    return this.enqueueInbound(wireBytes, async () => {
+       if (this.closed) return;
+       if (!item.encoded) {
+         this.io.deliver(item.frame);
+@@ -424,7 +430,7 @@ export class FrameTransport {
+   private assemble(frame: TransportFrame): AssembledFrame | undefined {
+     if (typeof frame === "string" || frame[0] !== OPCODE) {
+       if (this.assembly) throw new Error("Interrupted chunked message");
+-      return { encoded: false, frame, wireBytes: frameByteLength(frame) };
++      return { encoded: false, frame };
+     }
+     const { kind, start, end, encoded } = this.parseEnvelopeHeader(frame);
+     const payload = frame.subarray(HEADER);
+@@ -458,7 +464,7 @@ export class FrameTransport {
+     }
+     const decodedFrame: TransportFrame =
+       assembledKind === 0 ? new TextDecoder("utf-8", { fatal: true }).decode(data) : data.slice();
+-    return { encoded: false, frame: decodedFrame, wireBytes: data.byteLength };
++    return { encoded: false, frame: decodedFrame };
+   }
+ 
+   private fail(error: unknown): void {
+diff --git a/packages/server/src/server/agent/agent-projections.ts b/packages/server/src/server/agent/agent-projections.ts
+index 33f9589d5..882691b00 100644
+--- a/packages/server/src/server/agent/agent-projections.ts
++++ b/packages/server/src/server/agent/agent-projections.ts
+@@ -6,7 +6,6 @@ import type {
+   RecentProviderSessionDescriptorPayload,
+ } from "../messages.js";
+ import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
+-import type { ArchivedAgentSummaryRow } from "./agent-summary-table.js";
+ import type {
+   AgentCapabilityFlags,
+   AgentOptionControl,
+@@ -548,39 +547,6 @@ export function toAgentSummary(agent: AgentSnapshotPayload): AgentSummary {
+   };
+ }
+ 
+-/** What `toAgentSummary` gives for the projected record, from the columns a listing reads. */
+-export function projectArchivedSummary(row: ArchivedAgentSummaryRow): AgentSummary {
+-  const { runtimeModel, updatedAt, lastActivityAt, lastUserMessageAt } = row;
+-  const lastUpdate = resolveStoredAgentUpdatedAt({
+-    updatedAt,
+-    lastActivityAt: lastActivityAt ?? undefined,
+-  });
+-  return {
+-    id: row.id,
+-    provider: row.provider,
+-    cwd: row.cwd,
+-    workspaceId: row.workspaceId,
+-    title: row.title,
+-    model: row.model,
+-    runtimeInfo: runtimeModel ? { model: runtimeModel } : undefined,
+-    effectiveThinkingOptionId: normalizeThinkingOptionId(row.thinkingOptionId),
+-    status: row.lastStatus,
+-    createdAt: toIsoTimestamp(row.createdAt),
+-    updatedAt: toIsoTimestamp(lastUpdate),
+-    lastUserMessageAt: lastUserMessageAt ? toIsoTimestamp(lastUserMessageAt) : null,
+-    archivedAt: row.archivedAt,
+-    background: row.background ? true : undefined,
+-    labels: row.labels ?? {},
+-  };
+-}
+-
+-const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+-
+-/** Records hold this form already, so a long listing skips parsing three dates for each agent. */
+-function toIsoTimestamp(value: string): string {
+-  return ISO_TIMESTAMP.test(value) ? value : new Date(value).toISOString();
+-}
+-
+ export interface AgentActivityComparable {
+   id: string;
+   status: AgentSnapshotPayload["status"];
+diff --git a/packages/server/src/server/agent/agent-storage.ts b/packages/server/src/server/agent/agent-storage.ts
+index f111618f8..0d73c808e 100644
+--- a/packages/server/src/server/agent/agent-storage.ts
++++ b/packages/server/src/server/agent/agent-storage.ts
+@@ -25,6 +25,7 @@ import {
+   type AgentOrderQuery,
+ } from "./agent-storage-table.js";
+ import {
++  isListedAfter,
+   readArchivedAgentSummaries,
+   type AgentSummaryBatch,
+   type AgentSummaryQuery,
+@@ -414,9 +415,9 @@ export class AgentStorage {
+   }
+ 
+   /**
+-   * The agents after `after` in id order that are not internal and have a workspace, `limit`
+-   * archived ones and the unarchived ones between them. One reading serves both, so an agent
+-   * archived or restored between two batches is still met once.
++   * The agents after `after` that are not internal and have a workspace, latest created first:
++   * `limit` archived ones and the unarchived ones between them. One reading serves both, so an
++   * agent archived or restored between two batches is still met once.
+    */
+   async listSummaryBatch(query: AgentSummaryQuery): Promise<AgentSummaryBatch> {
+     await this.checkArchivedRecords();
+@@ -425,8 +426,8 @@ export class AgentStorage {
+       (record) =>
+         !record.internal &&
+         record.workspaceId &&
+-        record.id > query.after &&
+-        (next === null || record.id <= next),
++        (!query.after || isListedAfter(record, query.after)) &&
++        !(next && isListedAfter(record, next)),
+     );
+     return {
+       archived: archived.filter((row) => !this.unreadableArchivedIds.has(row.id)),
+diff --git a/packages/server/src/server/agent/agent-summary-table.test.ts b/packages/server/src/server/agent/agent-summary-table.test.ts
+index 805662a0d..0e2fa6462 100644
+--- a/packages/server/src/server/agent/agent-summary-table.test.ts
++++ b/packages/server/src/server/agent/agent-summary-table.test.ts
+@@ -6,7 +6,11 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
+ import { openDaemonDatabase, type SchemaModule } from "../database/index.js";
+ import { interceptDatabase, queryPlan, type RecordedQuery } from "../test-utils/database.js";
+ import { AgentStorage, agentStorageSchema, type StoredAgentRecord } from "./agent-storage.js";
+-import { agentSummarySchema } from "./agent-summary-table.js";
++import {
++  agentSummarySchema,
++  type AgentSummaryBatch,
++  type AgentSummaryPosition,
++} from "./agent-summary-table.js";
+ 
+ function archivedRecord(id: string): StoredAgentRecord {
+   const at = "2026-03-01T12:00:00.000Z";
+@@ -37,13 +41,13 @@ test("one home works with and without the summary index, and uses it once it is
+     });
+     await storage.upsert(archivedRecord(id));
+     queries.length = 0;
+-    const { archived } = await storage.listSummaryBatch({ after: "", limit: 10 });
++    const { archived } = await storage.listSummaryBatch({ after: null, limit: 10 });
+     const plan = queries.flatMap((query) => queryPlan(database, query)).join("; ");
+     database.close();
+-    return { ids: archived.map((row) => row.id), plan };
++    return { ids: archived.map((row) => row.id).toSorted(), plan };
+   }
+ 
+-  const covering = "COVERING INDEX idx_agents_archived_summary";
++  const covering = "COVERING INDEX idx_agents_archived_summary_json";
+   const before = await start([agentStorageSchema], "a");
+   expect(before.ids).toEqual(["a"]);
+   expect(before.plan).not.toContain(covering);
+@@ -59,27 +63,83 @@ test("one home works with and without the summary index, and uses it once it is
+   expect(again.plan).toContain(covering);
+ });
+ 
++test("replaces the index of the first version, which still opens the database afterwards", () => {
++  const location = path.join(createTempDirSync("agent-summaries-"), "paseo.db");
++  const logger = createTestLogger();
++  const firstVersion: SchemaModule = {
++    name: "agent_summaries",
++    migrations: [
++      {
++        up: (sql) =>
++          sql.exec("CREATE INDEX idx_agents_archived_summary ON agents (id, archived_at)"),
++      },
++    ],
++  };
++  const indexesAfter = (module: SchemaModule) => {
++    const modules = [agentStorageSchema, module];
++    const database = openDaemonDatabase({ path: location, modules, logger });
++    const indexes = database.read((sql) =>
++      sql.all<{ name: string }>(
++        "SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE '%archived_summary%'",
++      ),
++    );
++    database.close();
++    return indexes.map((index) => index.name);
++  };
++
++  expect(indexesAfter(firstVersion)).toEqual(["idx_agents_archived_summary"]);
++  expect(indexesAfter(agentSummarySchema)).toEqual(["idx_agents_archived_summary_json"]);
++  expect(indexesAfter(firstVersion)).toEqual(["idx_agents_archived_summary_json"]);
++});
++
++test("batches meet each agent once, latest created first, also when several were created at once", async () => {
++  const logger = createTestLogger();
++  const modules = [agentStorageSchema, agentSummarySchema];
++  const database = openDaemonDatabase({ path: ":memory:", modules, logger });
++  const home = path.join(createTempDirSync("agent-summaries-"), "agents");
++  const storage = new AgentStorage(home, logger, { database });
++  const later = "2026-03-02T12:00:00.000Z";
++  await storage.upsert({ ...archivedRecord("a"), createdAt: later });
++  for (const id of ["b", "d", "f"]) await storage.upsert(archivedRecord(id));
++  for (const id of ["c", "e", "g"]) {
++    await storage.upsert({ ...archivedRecord(id), archivedAt: null });
++  }
++
++  const batches: string[][] = [];
++  let after: AgentSummaryPosition | null = null;
++  do {
++    const batch: AgentSummaryBatch = await storage.listSummaryBatch({ after, limit: 1 });
++    batches.push([...batch.archived, ...batch.active].map((agent) => agent.id).toSorted());
++    after = batch.next;
++  } while (after);
++  expect(batches).toEqual([["a"], ["f", "g"], ["d", "e"], ["b", "c"], []]);
++  database.close();
++});
++
+ test("leaves out an archived record that does not fit the schema, like every other reader", async () => {
+   const logger = createTestLogger();
+-  const database = openDaemonDatabase({
+-    path: ":memory:",
+-    modules: [agentStorageSchema, agentSummarySchema],
+-    logger,
+-  });
++  const location = path.join(createTempDirSync("agent-summaries-"), "paseo.db");
++  const open = (modules: SchemaModule[]) => openDaemonDatabase({ path: location, modules, logger });
++  // This one is there before the index is built.
++  const textLabels = { ...archivedRecord("c"), labels: "text" } as unknown as StoredAgentRecord;
++  let database = open([agentStorageSchema]);
+   const openStorage = () =>
+     new AgentStorage(path.join(createTempDirSync("agent-summaries-"), "agents"), logger, {
+       database,
+     });
+   const listedIds = async (storage: AgentStorage) => {
+-    const { archived } = await storage.listSummaryBatch({ after: "", limit: 10 });
+-    expect((await storage.listAll()).map((record) => record.id)).toEqual(
+-      archived.map((row) => row.id),
+-    );
+-    return archived.map((row) => row.id);
++    const { archived } = await storage.listSummaryBatch({ after: null, limit: 10 });
++    const ids = archived.map((row) => row.id).toSorted();
++    expect((await storage.listAll()).map((record) => record.id)).toEqual(ids);
++    return ids;
+   };
+   // Valid JSON, and nothing a summary shows is wrong with it.
+   const misfit = { ...archivedRecord("b"), lastError: 7 } as unknown as StoredAgentRecord;
+ 
++  await openStorage().upsert(textLabels);
++  database.close();
++  database = open([agentStorageSchema, agentSummarySchema]);
++
+   const writer = openStorage();
+   await writer.upsert(archivedRecord("a"));
+   expect(await listedIds(writer)).toEqual(["a"]);
+diff --git a/packages/server/src/server/agent/agent-summary-table.ts b/packages/server/src/server/agent/agent-summary-table.ts
+index 4afc31cc6..cc8a78870 100644
+--- a/packages/server/src/server/agent/agent-summary-table.ts
++++ b/packages/server/src/server/agent/agent-summary-table.ts
+@@ -6,147 +6,102 @@ const THINKING_OPTION_ID =
+   "CASE WHEN json_type(record_json, '$.runtimeInfo.thinkingOptionId') IS NULL " +
+   "THEN json_extract(record_json, '$.config.thinkingOptionId') " +
+   "ELSE json_extract(record_json, '$.runtimeInfo.thinkingOptionId') END";
+-// In the order `readArchivedAgentSummaries` takes them apart. SQLite answers from the index alone
+-// only when a query repeats this expression and the next one exactly.
++// `new Date(value).toISOString()`. The GLOB keeps out 'now', which SQLite refuses in an index.
++const isoSql = (column: string) =>
++  `iif(${column} GLOB '[0-9]*', strftime('%Y-%m-%dT%H:%M:%fZ', ${column}), NULL)`;
++// The archived agent as an `AgentSummary`, with what `toAgentSummary` gives for its projected
++// record. SQLite answers from the index alone only when a query repeats this expression and the
++// next one exactly.
+ const SUMMARY =
+-  "json_array(id, provider, cwd, workspace_id, title, last_status, background, created_at, " +
+-  "updated_at, last_activity_at, last_user_message_at, archived_at, " +
+-  "json_extract(record_json, '$.labels'), json_extract(record_json, '$.runtimeInfo.model'), " +
+-  `json_extract(record_json, '$.config.model'), ${THINKING_OPTION_ID})`;
++  "json_object('id', id, 'provider', provider, 'cwd', cwd, 'workspaceId', workspace_id, " +
++  "'title', title, 'model', json_extract(record_json, '$.config.model'), " +
++  "'runtimeInfo', json_object('model', json_extract(record_json, '$.runtimeInfo.model')), " +
++  "'effectiveThinkingOptionId', " +
++  `nullif(trim(${THINKING_OPTION_ID}, char(9, 10, 13, 32)), ''), ` +
++  "'status', last_status, " +
++  `'createdAt', ifnull(${isoSql("created_at")}, created_at), ` +
++  // The later of the two, as `resolveStoredAgentUpdatedAt` picks.
++  `'updatedAt', max(ifnull(${isoSql("updated_at")}, updated_at), ` +
++  `ifnull(${isoSql("last_activity_at")}, '')), ` +
++  `'lastUserMessageAt', ${isoSql("last_user_message_at")}, 'archivedAt', archived_at, ` +
++  "'background', json(iif(background, 'true', 'false')), " +
++  // `json` fails on labels that are plain text, which would keep the daemon down too.
++  "'labels', json(iif(json_type(record_json, '$.labels') = 'object', " +
++  "json_extract(record_json, '$.labels'), '{}')))";
+ // Without `json_valid`, one malformed record would fail the migration and keep the daemon down.
+ const LISTED =
+   "archived_at IS NOT NULL AND internal = 0 AND workspace_id IS NOT NULL AND json_valid(record_json)";
+ 
+ /**
+- * Holds what a listing shows of an archived agent as ready JSON, so listing the history neither
+- * reads records of many kilobytes each nor puts their columns together. Unarchived agents are in
+- * memory and left out, which keeps the writes of a running agent free of it. A schema of its own,
+- * because an older daemon can use a database that has the index, and one without it gets it on
+- * start.
++ * Holds what a listing shows of an archived agent as the JSON a client gets, so listing the history
++ * neither reads records of many kilobytes each nor takes them apart and writes them again.
++ * Unarchived agents are in memory and left out, which keeps the writes of a running agent free of
++ * it. A schema of its own, because an older daemon can use a database that has the index, and one
++ * without it gets it on start.
+  */
+ export const agentSummarySchema: SchemaModule = {
+   name: "agent_summaries",
+   migrations: [
++    // Built `idx_agents_archived_summary`, which the next one replaces.
++    { up: () => {} },
+     {
+       // The columns after the summary only let SQLite check the WHERE without reading the table.
+       up: (sql) =>
+         sql.exec(
+-          "CREATE INDEX IF NOT EXISTS idx_agents_archived_summary ON agents (" +
+-            `id, ${SUMMARY}, archived_at, internal, workspace_id, json_valid(record_json)) ` +
+-            `WHERE ${LISTED}`,
++          "DROP INDEX IF EXISTS idx_agents_archived_summary;" +
++            "CREATE INDEX idx_agents_archived_summary_json ON agents (" +
++            `created_at, id, workspace_id, provider, ${SUMMARY}, archived_at, internal, ` +
++            `json_valid(record_json)) WHERE ${LISTED}`,
+         ),
+     },
+   ],
+ };
+ 
+-/** What a listing needs of an archived agent. */
+-export interface ArchivedAgentSummaryRow {
+-  id: string;
+-  provider: string;
+-  cwd: string;
++/** Where an agent stands in a listing: the latest created comes first. */
++export type AgentSummaryPosition = Pick<StoredAgentRecord, "createdAt" | "id">;
++
++export function isListedAfter(agent: AgentSummaryPosition, other: AgentSummaryPosition): boolean {
++  if (agent.createdAt !== other.createdAt) return agent.createdAt < other.createdAt;
++  return agent.id < other.id;
++}
++
++/** An archived agent of a listing. */
++export interface ArchivedAgentSummaryRow extends AgentSummaryPosition {
+   workspaceId: string;
+-  title: string | null;
+-  lastStatus: StoredAgentRecord["lastStatus"];
+-  background: number;
+-  createdAt: string;
+-  updatedAt: string;
+-  lastActivityAt: string | null;
+-  lastUserMessageAt: string | null;
+-  archivedAt: string;
+-  labels: Record<string, string> | null;
+-  runtimeModel: string | null;
+-  model: string | null;
+-  thinkingOptionId: string | null;
++  provider: string;
++  /** The agent as the JSON text of an `AgentSummary`. */
++  summary: string;
+ }
+ 
+ export interface AgentSummaryQuery {
+-  /** The id the previous batch ended with, or an empty string to start. */
+-  after: string;
++  /** What `next` of the previous batch was, or null to start. */
++  after: AgentSummaryPosition | null;
+   limit: number;
+ }
+ 
+ export interface AgentSummaryBatch {
+   archived: ArchivedAgentSummaryRow[];
+   active: StoredAgentRecord[];
+-  /** Where the next batch starts, or null when this one reached the end. */
+-  next: string | null;
++  /** The last agent of this batch, or null when it reached the end. */
++  next: AgentSummaryPosition | null;
+ }
+ 
+-/** The values of `SUMMARY`. */
+-type SummaryValues = [
+-  id: string,
+-  provider: string,
+-  cwd: string,
+-  workspaceId: string,
+-  title: string | null,
+-  lastStatus: StoredAgentRecord["lastStatus"],
+-  background: number,
+-  createdAt: string,
+-  updatedAt: string,
+-  lastActivityAt: string | null,
+-  lastUserMessageAt: string | null,
+-  archivedAt: string,
+-  labels: Record<string, string> | null,
+-  runtimeModel: string | null,
+-  model: string | null,
+-  thinkingOptionId: string | null,
+-];
+-
+-/** The first `limit` archived agents after `after` in id order. */
++/** The first `limit` archived agents after `after`, latest created first. */
+ export function readArchivedAgentSummaries(
+   database: DaemonDatabase,
+-  query: AgentSummaryQuery,
++  { after, limit }: AgentSummaryQuery,
+ ): Pick<AgentSummaryBatch, "archived" | "next"> {
+-  const batch = database.read((sql) =>
+-    sql.get<{ summaries: string | null; size: number; last: string | null }>(
+-      "SELECT count(*) AS size, max(id) AS last, group_concat(summary) AS summaries FROM (" +
+-        `SELECT id, ${SUMMARY} AS summary FROM agents WHERE ${LISTED} AND id > ? ` +
+-        "ORDER BY id LIMIT ?)",
+-      query.after,
+-      query.limit,
++  const archived = database.read((sql) =>
++    sql.all<ArchivedAgentSummaryRow>(
++      "SELECT created_at AS createdAt, id, workspace_id AS workspaceId, provider, " +
++        `${SUMMARY} AS summary FROM agents WHERE ${LISTED} ` +
++        `${after ? "AND (created_at, id) < (?, ?) " : ""}ORDER BY created_at DESC, id DESC LIMIT ?`,
++      ...(after ? [after.createdAt, after.id] : []),
++      limit,
+     ),
+-  )!;
+-  const summaries: SummaryValues[] = JSON.parse(`[${batch.summaries ?? ""}]`);
+-  return {
+-    archived: summaries.map(toArchivedAgentSummaryRow),
+-    next: batch.size < query.limit ? null : batch.last,
+-  };
+-}
+-
+-function toArchivedAgentSummaryRow([
+-  id,
+-  provider,
+-  cwd,
+-  workspaceId,
+-  title,
+-  lastStatus,
+-  background,
+-  createdAt,
+-  updatedAt,
+-  lastActivityAt,
+-  lastUserMessageAt,
+-  archivedAt,
+-  labels,
+-  runtimeModel,
+-  model,
+-  thinkingOptionId,
+-]: SummaryValues): ArchivedAgentSummaryRow {
++  );
+   return {
+-    id,
+-    provider,
+-    cwd,
+-    workspaceId,
+-    title,
+-    lastStatus,
+-    background,
+-    createdAt,
+-    updatedAt,
+-    lastActivityAt,
+-    lastUserMessageAt,
+-    archivedAt,
+-    labels,
+-    runtimeModel,
+-    model,
+-    thinkingOptionId,
++    archived,
++    next: archived.length < limit ? null : archived[archived.length - 1]!,
+   };
+ }
+diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
+index de8672b43..6813234f9 100644
+--- a/packages/server/src/server/agent/directory.test.ts
++++ b/packages/server/src/server/agent/directory.test.ts
+@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { afterEach, beforeEach, expect, test } from "vitest";
+ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
++import { AgentSummarySchema, type AgentSummary } from "@getpaseo/protocol/messages";
+ 
+ import { createTestLogger } from "../../test-utils/test-logger.js";
+ import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
+@@ -24,6 +25,7 @@ import {
+   parseStoredAgentRecord,
+   type StoredAgentRecord,
+ } from "./agent-storage.js";
++import { stringifyWithJsonText } from "../json-text.js";
+ import { toAgentSummary } from "./agent-projections.js";
+ import { AgentStorageTable } from "./agent-storage-table.js";
+ import { createManagedAgent } from "./test-utils/managed-agent.js";
+@@ -733,6 +735,13 @@ test("a scan places a live agent by its live timestamp, once, on its side of the
+   expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
+ });
+ 
++/** The stored text writes out what a projected agent leaves away. */
++const withDefaults = (agent: AgentSummary): AgentSummary => ({
++  ...agent,
++  runtimeInfo: agent.runtimeInfo ?? { model: null },
++  background: agent.background ?? false,
++});
++
+ test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
+   const { records, live } = await seedHistory();
+   const thinking = (configured: string | null, runtime?: string | null) => ({
+@@ -750,6 +759,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+     // The running agent says it does not think, whatever was configured.
+     thinking("high", null),
+     { runtimeInfo: undefined, lastUserMessageAt: "2026-02-28T08:00:00Z" },
++    { createdAt: "2026-02-28T10:00:00+02:00", lastActivityAt: "2026-04-01T00:00:00.000Z" },
++    { ...thinking(" \thigh\n", undefined), title: null, updatedAt: "2026-04-02T00:00:00.000Z" },
++    thinking("  "),
+     { labels: { team: 'quoted "b"', "multi\nline": "ä" }, background: true },
+   ];
+   for (const [index, variant] of variants.entries()) {
+@@ -761,7 +773,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   const history = await historyDirectory({ live });
+ 
+   const listed = [];
+-  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
++  for await (const batch of history.summaries(new Set(["open", "hidden"]))) {
++    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
++  }
+ 
+   const candidates = await history.listCandidates({
+     includeArchived: true,
+@@ -769,9 +783,9 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
+   });
+   const expected = candidates
+     .filter((row) => row.workspaceId)
+-    .map((row) => toAgentSummary(row.snapshot()));
++    .map((row) => withDefaults(toAgentSummary(row.snapshot())));
+   const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
+-  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
++  expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
+   expect(listed.length).toBeGreaterThan(1000);
+   const find = (id: string) => listed.find((agent) => agent.id === id);
+   expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
+diff --git a/packages/server/src/server/agent/directory.ts b/packages/server/src/server/agent/directory.ts
+index 1a9254d8e..730798c49 100644
+--- a/packages/server/src/server/agent/directory.ts
++++ b/packages/server/src/server/agent/directory.ts
+@@ -6,6 +6,7 @@ import {
+   textFieldsMatchClass,
+   type MatchClass,
+ } from "@getpaseo/protocol/search/text-match";
++import { JsonText } from "../json-text.js";
+ import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
+ import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
+ import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
+@@ -20,7 +21,6 @@ import { projectStoredStatus } from "./agent-projections.js";
+ import {
+   AGENT_STATUS_SORT_ORDER,
+   compareAgentListItems,
+-  projectArchivedSummary,
+   resolveAgentListActivityTime,
+   resolveEffectiveThinkingOptionId,
+   toAgentSummary,
+@@ -32,7 +32,11 @@ import type {
+   AgentStorage,
+   StoredAgentRecord,
+ } from "./agent-storage.js";
+-import type { AgentSummaryBatch, ArchivedAgentSummaryRow } from "./agent-summary-table.js";
++import type {
++  AgentSummaryBatch,
++  AgentSummaryPosition,
++  ArchivedAgentSummaryRow,
++} from "./agent-summary-table.js";
+ 
+ /**
+  * Which background agents a discovery read admits. An agent is effectively background when
+@@ -767,10 +771,13 @@ export class AgentDirectory {
+   }
+ 
+   /**
+-   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
+-   * Archived agents come from columns, without reading their records.
++   * Every agent of `workspaceIds`, archived and background ones included. Almost in the order a
++   * client shows them, latest created first, which makes sorting them quick.
++   * Archived agents come from an index as JSON, without reading their records.
+    */
+-  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
++  async *summaries(
++    workspaceIds: ReadonlySet<string>,
++  ): AsyncGenerator<AgentSummary[] | JsonText<AgentSummary[]>> {
+     const live = this.deps.manager.listAgents();
+     const providers = new Set(this.deps.registeredProviders());
+     const listing = {
+@@ -789,18 +796,18 @@ export class AgentDirectory {
+     );
+     yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
+ 
+-    for (let after: string | null = ""; after !== null; ) {
++    let after: AgentSummaryPosition | null = null;
++    do {
+       const batch: AgentSummaryBatch = await this.deps.storage.listSummaryBatch({
+         after,
+         limit: SCAN_BATCH_SIZE,
+       });
+-      yield [
+-        ...batch.archived.filter(isListed).map(projectArchivedSummary),
+-        ...batch.active.filter(isListed).map((record) => toAgentSummary(project(record))),
+-      ];
++      const archived = batch.archived.filter(isListed).map((agent) => agent.summary);
++      yield new JsonText(`[${archived.join(",")}]`);
++      yield batch.active.filter(isListed).map((record) => toAgentSummary(project(record)));
+       after = batch.next;
+       await yieldToEventLoop();
+-    }
++    } while (after);
+   }
+ 
+   private async loadStored(
+diff --git a/packages/server/src/server/authorization/session-scope.test.ts b/packages/server/src/server/authorization/session-scope.test.ts
+index f9379b409..35240f107 100644
+--- a/packages/server/src/server/authorization/session-scope.test.ts
++++ b/packages/server/src/server/authorization/session-scope.test.ts
+@@ -5,6 +5,8 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
+ import { createTestLogger } from "../../test-utils/test-logger.js";
+ import { intersectSessionScopes, normalizeScopePath, SessionAuthorization } from "./index.js";
+ import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
++import { JsonText } from "../json-text.js";
++import type { AgentSummary } from "../messages.js";
+ import { runAccessAdmission } from "../plugins/access-policy.js";
+ import {
+   checkInboundScope,
+@@ -248,6 +250,13 @@ test("a scoped session is told only of its own agents in a listing", async () =>
+     ...update,
+     payload: { requestId: "r", agents: [mine] },
+   });
++
++  const text = new JsonText<AgentSummary[]>(JSON.stringify(update.payload.agents));
++  const asText = { requestId: "r", agents: text as unknown as AgentSummary[] };
++  expect(filterOutboundScope({ ...update, payload: asText }, resolver)).toEqual({
++    ...update,
++    payload: { requestId: "r", agents: [mine] },
++  });
+ });
+ 
+ describe("an unavailable ownership lookup", () => {
+diff --git a/packages/server/src/server/json-text.test.ts b/packages/server/src/server/json-text.test.ts
+new file mode 100644
+index 000000000..0f66664e5
+--- /dev/null
++++ b/packages/server/src/server/json-text.test.ts
+@@ -0,0 +1,15 @@
++import { expect, test } from "vitest";
++
++import { JsonText, stringifyWithJsonText } from "./json-text.js";
++
++test("copies JSON text into a message as it is, whatever it holds", () => {
++  const texts = ['[ {"title":"$& \\"quoted\\" $1"} ]', "[]"];
++  const [first, second] = texts.map((text) => new JsonText(text));
++  const message = { type: "list", first, note: "between", second };
++
++  expect(stringifyWithJsonText(message)).toBe(
++    `{"type":"list","first":${texts[0]},"note":"between","second":${texts[1]}}`,
++  );
++  // A log or another serializer gets the same value.
++  expect(JSON.parse(JSON.stringify(message))).toEqual(JSON.parse(stringifyWithJsonText(message)));
++});
+diff --git a/packages/server/src/server/json-text.ts b/packages/server/src/server/json-text.ts
+new file mode 100644
+index 000000000..62c7c480c
+--- /dev/null
++++ b/packages/server/src/server/json-text.ts
+@@ -0,0 +1,35 @@
++import { randomUUID } from "node:crypto";
++
++// Stands for a `JsonText` until its text goes in. Nothing a message holds can be the same.
++const PLACEHOLDER = randomUUID();
++let pendingTexts: string[] | null = null;
++
++/** A part of an outgoing message that is JSON text already, to send without parsing it. */
++export class JsonText<T> {
++  constructor(private readonly text: string) {}
++
++  parse(): T {
++    return JSON.parse(this.text) as T;
++  }
++
++  /** What any other serializer gets is the value itself. */
++  toJSON(): unknown {
++    if (!pendingTexts) return this.parse();
++    pendingTexts.push(this.text);
++    return PLACEHOLDER;
++  }
++}
++
++/** `JSON.stringify` that copies the text of each `JsonText` as it is. */
++export function stringifyWithJsonText(value: unknown): string {
++  const texts: string[] = [];
++  pendingTexts = texts;
++  let json: string;
++  try {
++    json = JSON.stringify(value);
++  } finally {
++    pendingTexts = null;
++  }
++  for (const text of texts) json = json.replace(`"${PLACEHOLDER}"`, () => text);
++  return json;
++}
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index 993c810a4..de4696ea4 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -91,6 +91,7 @@ import {
+   ArchivedWorkspaceHead,
+   serializeAgentStreamEvent,
+   type AgentSnapshotPayload,
++  type AgentSummary,
+   type AgentAttachment,
+   type FirstAgentContext,
+   type QueuedProviderSwitch,
+@@ -9057,7 +9058,9 @@ export class Session {
+     const { requestId } = request;
+     try {
+       const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
+-      for await (const agents of batches) {
++      for await (const batch of batches) {
++        // The type of a message has no place for text; it is read as the array it stands for.
++        const agents = batch as AgentSummary[];
+         this.emit({ type: "agent.summaries.list.update", payload: { requestId, agents } });
+       }
+       this.emit({ type: "agent.summaries.list.response", payload: { requestId } });
+diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
+index 1ef0281a7..be3ed86ea 100644
+--- a/packages/server/src/server/session.workspaces.test.ts
++++ b/packages/server/src/server/session.workspaces.test.ts
+@@ -48,6 +48,8 @@ import type {
+   SessionInboundMessage,
+   SessionOutboundMessage,
+ } from "@getpaseo/protocol/messages";
++import { AgentSummarySchema } from "@getpaseo/protocol/messages";
++import { stringifyWithJsonText } from "./json-text.js";
+ import type { TerminalManager } from "../terminal/terminal-manager.js";
+ import { createTerminalManager } from "../terminal/terminal-manager.js";
+ import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
+@@ -3593,7 +3595,9 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+ 
+   await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
+   const listed = emitted.flatMap((message) =>
+-    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
++    message.type === "agent.summaries.list.update"
++      ? AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(message.payload.agents)))
++      : [],
+   );
+   expect(emitted.at(-1)).toEqual({
+     type: "agent.summaries.list.response",
+diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
+index 7c6887f11..5f5db03a3 100644
+--- a/packages/server/src/server/session/session-scope-guard.ts
++++ b/packages/server/src/server/session/session-scope-guard.ts
+@@ -1,6 +1,7 @@
+ import nodePath from "node:path";
+ import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
+-import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
++import { JsonText } from "../json-text.js";
++import type { AgentSummary, SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
+ import {
+   normalizeScopePath,
+   type ProjectScopeTarget,
+@@ -893,15 +894,19 @@ const OUTBOUND_FILTERS: {
+   "agent.skills.save_selection.response": "unrestricted",
+   "agent.skills.uninstall.response": "unrestricted",
+   "agent.summaries.list.response": "unrestricted",
+-  "agent.summaries.list.update": (msg, ctx) => ({
+-    ...msg,
+-    payload: {
+-      ...msg.payload,
+-      agents: msg.payload.agents.filter((agent) =>
+-        ctx.allowsLocationSync({ workspaceId: agent.workspaceId, cwd: agent.cwd }),
+-      ),
+-    },
+-  }),
++  "agent.summaries.list.update": (msg, ctx) => {
++    const sent = msg.payload.agents as AgentSummary[] | JsonText<AgentSummary[]>;
++    const agents = sent instanceof JsonText ? sent.parse() : sent;
++    return {
++      ...msg,
++      payload: {
++        ...msg.payload,
++        agents: agents.filter((agent) =>
++          ctx.allowsLocationSync({ workspaceId: agent.workspaceId, cwd: agent.cwd }),
++        ),
++      },
++    };
++  },
+   "agent.timeline.append.response": "unrestricted",
+   "agent.timeline.list_prompts.response": "unrestricted",
+   "agent.timeline.replacement": filterByAgentId,
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index 39a0e5bf2..4ffdfc42c 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -127,6 +127,7 @@ import {
+   type SessionRuntimeMetrics,
+ } from "./session.js";
+ import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
++import { stringifyWithJsonText } from "./json-text.js";
+ import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
+ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
+ import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
+@@ -2015,7 +2016,7 @@ export class VoiceAssistantWebSocketServer {
+ 
+     let payload: string;
+     try {
+-      payload = JSON.stringify(message);
++      payload = stringifyWithJsonText(message);
+     } catch (err) {
+       this.logger.warn({ err }, "ws_serialize_failed");
+       return null;
+@@ -2060,10 +2061,11 @@ export class VoiceAssistantWebSocketServer {
+         onProtocolError: () => {
+           ws.close(1002, "Invalid frame transport");
+         },
+-        send: (frame, waitForDrain) => {
++        send: (frame, waitForDrain, frameBytes) => {
+           const params = {
+             socket: ws,
+             frame,
++            frameBytes,
+             onHighWater: () => this.closeAtOutboundHighWater(ws),
+           };
+           if (waitForDrain)
