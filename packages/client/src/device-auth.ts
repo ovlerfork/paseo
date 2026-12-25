@@ -6,6 +6,7 @@ export {
   DEVICE_AUTH_TRANSCRIPT_PREFIX,
 } from "@getpaseo/protocol/device-auth-transcript";
 export const ED25519_PRIVATE_KEY_BYTES = 32;
+const ED25519_PUBLIC_KEY_BYTES = 32;
 
 export interface DeviceKeypair {
   readonly alg: "ed25519";
@@ -76,20 +77,46 @@ export function decodeBase64ToExactBytes(b64: string, expectedLength: number): U
   return bytes;
 }
 
+// RFC 8410: what precedes the 32 key bytes in a PKCS#8 Ed25519 private key.
+const PKCS8_ED25519_PREFIX = Uint8Array.from([
+  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+]);
+
+/** Node's own Ed25519. The JavaScript one takes tens of milliseconds in a process just started. */
+function openNativeEd25519(privateKeyBytes: Uint8Array) {
+  const crypto = globalThis.process?.getBuiltinModule?.("node:crypto");
+  if (!crypto) return null;
+  const key = crypto.createPrivateKey({
+    key: Buffer.concat([PKCS8_ED25519_PREFIX, privateKeyBytes]),
+    format: "der",
+    type: "pkcs8",
+  });
+  return {
+    // The key itself is the end of its SPKI form.
+    publicKey: (): Uint8Array =>
+      crypto
+        .createPublicKey(key)
+        .export({ format: "der", type: "spki" })
+        .subarray(-ED25519_PUBLIC_KEY_BYTES),
+    sign: (message: Uint8Array): Uint8Array => crypto.sign(null, message, key),
+  };
+}
+
 export function deriveEd25519PublicKeyB64(privateKeyBytes: Uint8Array): string {
   if (privateKeyBytes.byteLength !== ED25519_PRIVATE_KEY_BYTES) {
     throw new Error(`Expected ${ED25519_PRIVATE_KEY_BYTES}-byte Ed25519 private key`);
   }
-  const publicKey = ed25519.getPublicKey(privateKeyBytes);
+  const publicKey =
+    openNativeEd25519(privateKeyBytes)?.publicKey() ?? ed25519.getPublicKey(privateKeyBytes);
   return encodeBytesToBase64(publicKey);
 }
 
 export function generateDeviceKeypair(): DeviceKeypair {
-  const { secretKey, publicKey } = ed25519.keygen();
+  const privateKeyBytes = ed25519.utils.randomSecretKey();
   return {
     alg: "ed25519",
-    publicKeyB64: encodeBytesToBase64(publicKey),
-    privateKeyBytes: secretKey,
+    publicKeyB64: deriveEd25519PublicKeyB64(privateKeyBytes),
+    privateKeyBytes,
   };
 }
 
@@ -183,6 +210,8 @@ export function signDeviceAuthChallenge(input: {
     daemonPublicKeyB64: input.daemonPublicKeyB64,
     nonce: input.nonce,
   });
-  const signature = ed25519.sign(transcript, input.privateKeyBytes);
+  const signature =
+    openNativeEd25519(input.privateKeyBytes)?.sign(transcript) ??
+    ed25519.sign(transcript, input.privateKeyBytes);
   return encodeBytesToBase64(signature);
 }

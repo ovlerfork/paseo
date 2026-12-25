@@ -2,7 +2,13 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { buildDeviceAuthTranscript, createMemoryDeviceKeyStore, createPaseoApi } from "./index.js";
-import { generateDeviceKeypair, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
+import {
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  signDeviceAuthChallenge,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./device-auth.js";
 import {
   DaemonClient,
   DaemonConnectionError,
@@ -453,6 +459,23 @@ function createAccessControlFakeTransport() {
     },
   };
 }
+
+it("proves the same key with and without the crypto of Node", () => {
+  const { privateKeyBytes, publicKeyB64 } = generateDeviceKeypair();
+  const challenge = { serverId: "srv", daemonPublicKeyB64: publicKeyB64, nonce: "bm9uY2U=" };
+  const prove = () => [
+    deriveEd25519PublicKeyB64(privateKeyBytes),
+    signDeviceAuthChallenge({ privateKeyBytes, ...challenge }),
+  ];
+
+  const native = prove();
+  const builtin = vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined as never);
+  const portable = prove();
+  builtin.mockRestore();
+
+  expect(native[0]).toBe(publicKeyB64);
+  expect(portable).toEqual(native);
+});
 
 describe("DaemonClient device authentication and access SDK", () => {
   const RETRY_DELAY_MS = 5;

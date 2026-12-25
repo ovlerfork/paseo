@@ -127,6 +127,7 @@ import {
   type SessionRuntimeMetrics,
 } from "./session.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
+import { stringifyWithJsonText } from "./json-text.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
@@ -2018,7 +2019,7 @@ export class VoiceAssistantWebSocketServer {
 
     let payload: string;
     try {
-      payload = JSON.stringify(message);
+      payload = stringifyWithJsonText(message);
     } catch (err) {
       this.logger.warn({ err }, "ws_serialize_failed");
       return null;
@@ -2063,10 +2064,11 @@ export class VoiceAssistantWebSocketServer {
         onProtocolError: () => {
           ws.close(1002, "Invalid frame transport");
         },
-        send: (frame, waitForDrain) => {
+        send: (frame, waitForDrain, frameBytes) => {
           const params = {
             socket: ws,
             frame,
+            frameBytes,
             onHighWater: () => this.closeAtOutboundHighWater(ws),
           };
           if (waitForDrain)
