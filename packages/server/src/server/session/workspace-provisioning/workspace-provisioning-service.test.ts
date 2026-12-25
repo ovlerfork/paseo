@@ -557,7 +557,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
     hasPersistedState: () => workspaceRegistry.hasPersistedState(),
     listAll: () => workspaceRegistry.listAll(),
     countAll: () => workspaceRegistry.countAll(),
-    listProjectIds: () => workspaceRegistry.listProjectIds(),
+    listProjectIds: (options) => workspaceRegistry.listProjectIds(options),
     listArchived: (query) => workspaceRegistry.listArchived(query),
     listMetadataByIds: (workspaceIds) => workspaceRegistry.listMetadataByIds(workspaceIds),
     listWorkspaceIdsByFilter: (filter) => workspaceRegistry.listWorkspaceIdsByFilter(filter),
