@@ -4,7 +4,7 @@ import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { textFieldsMatchClass, type MatchClass } from "@getpaseo/protocol/search/text-match";
 import { prepareAgentHistoryQuery } from "../agent-history-search.js";
-import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
+import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
 import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
 import {
   SortablePager,
@@ -22,8 +22,10 @@ import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-r
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
   AGENT_STATUS_SORT_ORDER,
+  projectArchivedSummary,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
+  toAgentSummary,
 } from "./agent-projections.js";
 import {
   MAX_AGENT_QUERY_LIMIT,
@@ -35,6 +37,7 @@ import {
   type AgentStorage,
   type StoredAgentRecord,
 } from "./agent-storage.js";
+import type { AgentSummaryBatch, ArchivedAgentSummaryRow } from "./agent-summary-table.js";
 
 /**
  * Which background agents a discovery read admits. An agent is effectively background when
@@ -733,6 +736,7 @@ export class AgentDirectory {
         | "countByWorkspace"
         | "listActive"
         | "listByWorkspaces"
+        | "listSummaryBatch"
         | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get" | "listMetadataByIds" | "listWorkspaceIdsByFilter">;
@@ -1389,6 +1393,45 @@ export class AgentDirectory {
       }
       currentAfter = batch.endPosition;
       batchSize = SCAN_BATCH_SIZE;
+      await yieldToEventLoop();
+    }
+  }
+
+  /**
+   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
+   * Archived agents come from columns, without reading their records.
+   */
+  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
+    const live = this.deps.manager.listAgents();
+    const providers = new Set(this.deps.registeredProviders());
+    const listing = {
+      liveIds: new Set(live.map((agent) => agent.id)),
+      providers,
+      includeUnavailable: false,
+    };
+    const isFiled = (agent: { workspaceId?: string }) => workspaceIds.has(agent.workspaceId ?? "");
+    const isListed = (agent: StoredAgentRecord | ArchivedAgentSummaryRow) =>
+      isFiled(agent) && this.listsStored(agent, listing);
+    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
+    const projected = await Promise.all(
+      live
+        .filter((agent) => !agent.internal && isFiled(agent))
+        .map((agent) => this.deps.projectLive(agent)),
+    );
+    yield projected
+      .filter((agent) => isFiled(agent) && this.deps.isProviderVisible(agent.provider))
+      .map(toAgentSummary);
+
+    for (let after: string | null = ""; after !== null; ) {
+      const batch: AgentSummaryBatch = await this.deps.storage.listSummaryBatch({
+        after,
+        limit: SCAN_BATCH_SIZE,
+      });
+      yield [
+        ...batch.archived.filter(isListed).map(projectArchivedSummary),
+        ...batch.active.filter(isListed).map((record) => toAgentSummary(project(record))),
+      ];
+      after = batch.next;
       await yieldToEventLoop();
     }
   }
