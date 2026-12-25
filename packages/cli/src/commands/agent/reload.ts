@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
+import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -35,7 +35,7 @@ export interface AgentReloadOptions extends CommandOptions {
 
 export type AgentReloadCommandResult = SingleResult<AgentReloadResult>;
 
-export interface AgentReloadClient extends AgentLookupClient {
+export interface AgentReloadClient extends AgentNameLookupClient {
   refreshAgent(agentId: string): Promise<{ agentId: string; timelineSize?: number }>;
   close(): Promise<void>;
 }
