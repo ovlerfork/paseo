@@ -506,6 +506,24 @@ export class AgentStorageTable {
     );
   }
 
+  /** Tries `limit` archived records after `after`, and says which of them no reader would get. */
+  checkArchived(after: string, limit: number): { unreadableIds: string[]; next: string | null } {
+    const rows = this.database.read((sql) =>
+      sql.all<RecordRow>(
+        "SELECT id, record_json FROM agents WHERE archived_at IS NOT NULL AND id > ? " +
+          "ORDER BY id LIMIT ?",
+        after,
+        limit,
+      ),
+    );
+    return {
+      unreadableIds: rows
+        .filter((row) => this.decode(row.record_json, row.id) === null)
+        .map((row) => row.id),
+      next: rows.length < limit ? null : rows.at(-1)!.id,
+    };
+  }
+
   /** Writes the record unless it is already stored in this form, and says whether it wrote. */
   writeIfChanged(record: StoredAgentRecord): boolean {
     const json = encodeAgentRecord(record);

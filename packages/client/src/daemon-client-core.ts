@@ -48,7 +48,11 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSummary,
+  CreationSnapshot,
+  QueuedAgentMessagePayload,
+} from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import {
   type CollectionState,
@@ -8225,6 +8229,35 @@ export class DaemonClientCore {
       return { requestId, reports };
     } finally {
       active = false;
+      unsubscribe();
+    }
+  }
+
+  /**
+   * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
+   * included, in no particular order. The daemon must advertise `features.agentSummaries`.
+   */
+  async listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void> {
+    const requestId = this.createRequestId();
+    const unsubscribe = this.subscribeRawMessages((message) => {
+      if (
+        message.type === "agent.summaries.list.update" &&
+        message.payload.requestId === requestId
+      ) {
+        onAgents(message.payload.agents);
+      }
+    });
+    try {
+      await this.sendRequest({
+        requestId,
+        message: { type: "agent.summaries.list.request", requestId },
+        select: (message) =>
+          message.type === "agent.summaries.list.response" &&
+          message.payload.requestId === requestId
+            ? message.payload
+            : null,
+      });
+    } finally {
       unsubscribe();
     }
   }

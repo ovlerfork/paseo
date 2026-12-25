@@ -6,7 +6,7 @@ import {
   textFieldsMatchClass,
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
-import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
+import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
 import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
 import {
@@ -20,8 +20,10 @@ import { projectStoredStatus } from "./agent-projections.js";
 import {
   AGENT_STATUS_SORT_ORDER,
   compareAgentListItems,
+  projectArchivedSummary,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
+  toAgentSummary,
 } from "./agent-projections.js";
 import type {
   AgentListRow,
@@ -30,6 +32,7 @@ import type {
   AgentStorage,
   StoredAgentRecord,
 } from "./agent-storage.js";
+import type { AgentSummaryBatch, ArchivedAgentSummaryRow } from "./agent-summary-table.js";
 
 /**
  * Which background agents a discovery read admits. An agent is effectively background when
@@ -510,7 +513,12 @@ export class AgentDirectory {
       manager: Pick<AgentManager, "listAgents">;
       storage: Pick<
         AgentStorage,
-        "get" | "listActive" | "listByWorkspaces" | "listOrdered" | "lastUserMessageAtByWorkspace"
+        | "get"
+        | "listActive"
+        | "listByWorkspaces"
+        | "listOrdered"
+        | "listSummaryBatch"
+        | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get">;
       listWorkspaceProjectKeys?(
@@ -754,6 +762,43 @@ export class AgentDirectory {
       if (!batch.next) return;
       from = batch.next;
       limit = SCAN_BATCH_SIZE;
+      await yieldToEventLoop();
+    }
+  }
+
+  /**
+   * Every agent of `workspaceIds`, archived and background ones included, in no particular order.
+   * Archived agents come from columns, without reading their records.
+   */
+  async *summaries(workspaceIds: ReadonlySet<string>): AsyncGenerator<AgentSummary[]> {
+    const live = this.deps.manager.listAgents();
+    const providers = new Set(this.deps.registeredProviders());
+    const listing = {
+      liveIds: new Set(live.map((agent) => agent.id)),
+      providers,
+      includeUnavailable: false,
+    };
+    const isFiled = (agent: { workspaceId?: string }) => workspaceIds.has(agent.workspaceId ?? "");
+    const isListed = (agent: StoredAgentRecord | ArchivedAgentSummaryRow) =>
+      isFiled(agent) && this.listsStored(agent, listing);
+    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
+    const liveListed = await this.liveCandidates(
+      live,
+      (agent) => !agent.internal && isFiled(agent),
+      project,
+    );
+    yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
+
+    for (let after: string | null = ""; after !== null; ) {
+      const batch: AgentSummaryBatch = await this.deps.storage.listSummaryBatch({
+        after,
+        limit: SCAN_BATCH_SIZE,
+      });
+      yield [
+        ...batch.archived.filter(isListed).map(projectArchivedSummary),
+        ...batch.active.filter(isListed).map((record) => toAgentSummary(project(record))),
+      ];
+      after = batch.next;
       await yieldToEventLoop();
     }
   }
