@@ -10228,6 +10228,54 @@ test.each([
   expect(supportsUsageReports(features)).toBe(expected);
 });
 
+test("hands over the agent summaries of its own request until the response", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentSummaries: true } });
+  await connected;
+
+  const listed: string[][] = [];
+  const result = client.listAgentSummaries((agents) => listed.push(agents.map(({ id }) => id)));
+  const { type, requestId } = parseSentFrame(mock.sent[0]) as { type: string; requestId: string };
+  expect(type).toBe("agent.summaries.list.request");
+  const agent = (id: string) => ({
+    id,
+    provider: "codex",
+    cwd: "/work",
+    title: null,
+    model: null,
+    status: "closed",
+    createdAt: "2026-09-30T00:00:00.000Z",
+    updatedAt: "2026-09-30T00:00:00.000Z",
+    lastUserMessageAt: null,
+    labels: {},
+  });
+  const update = (id: string, forRequest = requestId) =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.summaries.list.update",
+        payload: { requestId: forRequest, agents: [agent(id)] },
+      }),
+    );
+  update("a");
+  update("foreign", "another-request");
+  update("b");
+  mock.triggerMessage(
+    wrapSessionMessage({ type: "agent.summaries.list.response", payload: { requestId } }),
+  );
+  await result;
+  update("late");
+  expect(listed).toEqual([["a"], ["b"]]);
+});
+
 test("uses modern usage RPC when both capabilities are advertised", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

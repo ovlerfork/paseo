@@ -483,6 +483,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.skills.reconcile.request": "unrestricted",
   "agent.skills.save_selection.request": "unrestricted",
   "agent.skills.uninstall.request": "unrestricted",
+  "agent.summaries.list.request": "unrestricted",
   "agent.timeline.search.request": loc,
   "agent.timeline.list_prompts.request": loc,
   "agent.timeline.append.request": loc,
@@ -891,6 +892,16 @@ const OUTBOUND_FILTERS: {
   "agent.skills.reconcile.response": "unrestricted",
   "agent.skills.save_selection.response": "unrestricted",
   "agent.skills.uninstall.response": "unrestricted",
+  "agent.summaries.list.response": "unrestricted",
+  "agent.summaries.list.update": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      agents: msg.payload.agents.filter((agent) =>
+        ctx.allowsLocationSync({ workspaceId: agent.workspaceId, cwd: agent.cwd }),
+      ),
+    },
+  }),
   "agent.timeline.append.response": "unrestricted",
   "agent.timeline.list_prompts.response": "unrestricted",
   "agent.timeline.replacement": filterByAgentId,
