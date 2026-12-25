@@ -38,10 +38,10 @@ index 3dfa7d376..d845483e1 100644
  The index cannot tell whether a record still fits the schema, and every other reader leaves out one
  that does not. The daemon therefore checks all archived records once after it starts, a few at a
 diff --git a/packages/cli/src/commands/agent-directory.test.ts b/packages/cli/src/commands/agent-directory.test.ts
-index f19d53f84..02ee84a5b 100644
+index e355499db..908bd3d1e 100644
 --- a/packages/cli/src/commands/agent-directory.test.ts
 +++ b/packages/cli/src/commands/agent-directory.test.ts
-@@ -1,12 +1,23 @@
+@@ -2,3 +2,7 @@ import { Command } from "commander";
  import { expect, it } from "vitest";
 -import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 +import type {
@@ -50,9 +50,7 @@ index f19d53f84..02ee84a5b 100644
 +  AgentSummary,
 +} from "@getpaseo/protocol/messages";
  import type { AgentLookupClient } from "../utils/agent-directory.js";
- import { stopAgents } from "./agent/stop.js";
- import { listWorktrees } from "./worktree/ls.js";
- 
+@@ -9,4 +13,11 @@ import { listWorktrees } from "./worktree/ls.js";
  const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 -function directory() {
 +function directory({
@@ -65,19 +63,11 @@ index f19d53f84..02ee84a5b 100644
    const cancelled: string[] = [];
 +  const requests: unknown[] = [];
    const defaults = {
-     provider: "codex",
-     title: null,
-@@ -63,6 +74,7 @@ function directory() {
-       return agent ? { agent } : null;
-     },
+@@ -67,2 +78,3 @@ function directory() {
      async fetchAgents({ filter, page } = {}) {
 +      requests.push("page");
        const visible = agents.filter(
-         (a) =>
-           (filter?.includeArchived || !a.archivedAt) &&
-@@ -77,15 +89,24 @@ function directory() {
-   };
-   return {
+@@ -81,4 +93,13 @@ function directory() {
      cancelled,
 +    requests,
      connect: async () => ({
@@ -91,19 +81,12 @@ index f19d53f84..02ee84a5b 100644
 +        for (const agent of agents) if (filter?.cwds?.includes(agent.cwd)) onAgents([agent]);
 +      },
        async close() {},
-       async cancelAgent(id: string) {
-         cancelled.push(id);
-       },
-       async getPaseoWorktreeList() {
+@@ -89,3 +110,3 @@ function directory() {
          return {
 -          worktrees: ["topic", "other", "old"].map((branchName) => ({
 +          worktrees: worktrees.map((branchName) => ({
              branchName,
-             worktreePath: "/" + branchName,
-           })),
-@@ -109,11 +130,35 @@ it("leaves an idle agent alone by ID", async () => {
-   expect(cancelled).toEqual([]);
-   expect(result.data).toEqual({ stoppedCount: 0, agentIds: [] });
+@@ -122,9 +143,33 @@ it("leaves an idle agent alone by ID", async () => {
  });
 -it("lists archived agents and preserves update and ID order on shared paths", async () => {
 -  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, directory().connect);
@@ -463,10 +446,10 @@ index 8a0578b92..13320f797 100644
    if (matches.length > 1) {
      throw new Error(
 diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
-index 2dab9d144..caca058f1 100644
+index a293004fd..2f14df0a3 100644
 --- a/packages/client/src/daemon-client-core.ts
 +++ b/packages/client/src/daemon-client-core.ts
-@@ -43,6 +43,7 @@ import {
+@@ -49,6 +49,7 @@ import {
  } from "./connection/index.js";
  import { CreationClient } from "./creation/index.js";
  import type {
@@ -474,7 +457,7 @@ index 2dab9d144..caca058f1 100644
    AgentSummary,
    CreationSnapshot,
    QueuedAgentMessagePayload,
-@@ -8166,9 +8167,13 @@ export class DaemonClientCore {
+@@ -8158,9 +8159,13 @@ export class DaemonClientCore {
  
    /**
     * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
@@ -490,7 +473,7 @@ index 2dab9d144..caca058f1 100644
      const requestId = this.createRequestId();
      const unsubscribe = this.subscribeRawMessages((message) => {
        if (
-@@ -8181,7 +8186,11 @@ export class DaemonClientCore {
+@@ -8173,7 +8178,11 @@ export class DaemonClientCore {
      try {
        await this.sendRequest({
          requestId,
@@ -504,7 +487,7 @@ index 2dab9d144..caca058f1 100644
            message.type === "agent.summaries.list.response" &&
            message.payload.requestId === requestId
 diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
-index 08ccb39c5..49d8b09a3 100644
+index 320199b90..b939be896 100644
 --- a/packages/client/src/daemon-client.test.ts
 +++ b/packages/client/src/daemon-client.test.ts
 @@ -10238,13 +10238,18 @@ test("hands over the agent summaries of its own request until the response", asy
@@ -531,7 +514,7 @@ index 08ccb39c5..49d8b09a3 100644
      id,
      provider: "codex",
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index 869ec1886..9947c2e1d 100644
+index a183d37a1..cc6b01c19 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
 @@ -1254,6 +1254,8 @@ export const AgentSummarySchema = z.object({
@@ -806,10 +789,10 @@ index 730798c49..f4d5b662e 100644
        await yieldToEventLoop();
      } while (after);
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index de4696ea4..d8250721e 100644
+index 30fb9f246..66dc6af9f 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -9037,9 +9037,11 @@ export class Session {
+@@ -9041,9 +9041,11 @@ export class Session {
    }
  
    /** Workspaces whose project exists, and projectless ones for a client that knows them. */
@@ -823,7 +806,7 @@ index de4696ea4..d8250721e 100644
        this.projectRegistry.list(),
      ]);
      const projectIds = new Set(projects.map((project) => project.projectId));
-@@ -9055,9 +9057,12 @@ export class Session {
+@@ -9059,9 +9061,12 @@ export class Session {
    private async handleListAgentSummaries(
      request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
    ): Promise<void> {
@@ -990,7 +973,7 @@ index 7a8b12c1c..be739972b 100644
    async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
      return queryListed(this, (table) => table.readArchived(query));
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 46f298861..2c84b5456 100644
+index adc84b5a0..64b4b4642 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
 @@ -3788,6 +3788,8 @@ export class VoiceAssistantWebSocketServer {
