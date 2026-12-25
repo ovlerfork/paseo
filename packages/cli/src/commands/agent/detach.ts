@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
-import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
+import { resolveAgentEntry, type AgentNameLookupClient } from "../../utils/agent-directory.js";
 import type {
   CommandError,
   CommandOptions,
@@ -21,7 +21,7 @@ const detachSchema: OutputSchema<AgentDetachResult> = {
   ],
 };
 
-export interface AgentDetachClient extends AgentLookupClient {
+export interface AgentDetachClient extends AgentNameLookupClient {
   detachAgent(agentId: string): Promise<unknown>;
   close(): Promise<void>;
 }

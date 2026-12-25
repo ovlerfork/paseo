@@ -1,4 +1,4 @@
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
 import type { CommandError } from "../output/index.js";
 import { matchAgents, type connectToDaemon } from "./client.js";
 
@@ -16,6 +16,12 @@ export interface AgentLookupClient extends AgentDirectoryClient {
   fetchAgent(options: { agentId: string }): Promise<{
     agent: AgentSnapshotPayload;
   } | null>;
+}
+
+/** What finding an agent by name needs, on top of looking one up. */
+export interface AgentNameLookupClient extends AgentLookupClient {
+  listAgentSummaries(onAgents: (agents: AgentSummary[]) => void): Promise<void>;
+  getLastServerInfoMessage(): { features?: { agentSummaries?: boolean } | null } | null;
 }
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -67,7 +73,20 @@ export async function fetchAllAgents(
   return agents;
 }
 
-function formatAmbiguousAgentIds(agents: readonly AgentSnapshotPayload[]): string {
+/**
+ * Every agent, archived and background ones included, in no particular order. Pages of whole
+ * snapshots take minutes over a long history, so a daemon that has summaries is asked for those.
+ */
+async function fetchAgentsToMatch(client: AgentNameLookupClient): Promise<AgentSummary[]> {
+  if (!client.getLastServerInfoMessage()?.features?.agentSummaries) {
+    return fetchAllAgents(client, { filter: { includeArchived: true, includeBackground: true } });
+  }
+  const agents: AgentSummary[] = [];
+  await client.listAgentSummaries((batch) => agents.push(...batch));
+  return agents;
+}
+
+function formatAmbiguousAgentIds(agents: readonly AgentSummary[]): string {
   const preview = agents
     .slice(0, 5)
     .map((entry) => entry.id.slice(0, 8))
@@ -81,9 +100,9 @@ function formatAmbiguousAgentIds(agents: readonly AgentSnapshotPayload[]): strin
  * case-insensitive prefixes and partial titles that `fetch_agent` does not match.
  */
 export async function resolveAgentEntry(
-  client: AgentLookupClient,
+  client: AgentNameLookupClient,
   agentIdArg: string,
-): Promise<AgentSnapshotPayload | null> {
+): Promise<AgentSummary | null> {
   const trimmed = agentIdArg.trim();
   if (!trimmed) {
     return null;
@@ -112,10 +131,10 @@ export async function resolveAgentEntry(
     return fetchResult.agent;
   }
 
-  const agents = await fetchAllAgents(client, {
-    filter: { includeArchived: true, includeBackground: true },
-  });
-  const matches = matchAgents(trimmed, agents);
+  // The ambiguity message names the first matches, latest created first.
+  const matches = matchAgents(trimmed, await fetchAgentsToMatch(client)).sort(
+    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id),
+  );
   if (matches.length > 1) {
     throw new Error(
       `Agent identifier "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(matches)})`,
