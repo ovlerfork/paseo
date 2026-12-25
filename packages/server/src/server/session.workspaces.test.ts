@@ -3567,6 +3567,49 @@ async function historySession(ids: string[], registeredProviders: string[]) {
   return { session, emitted, projected, store };
 }
 
+test("agent.summaries.list lists the agents fetch_agents pages through, without missing projects", async () => {
+  const { session, emitted, store } = await historySession(["a", "b"], ["codex"]);
+  const [workspace] = await session.workspaceRegistry.listAll();
+  const project = await session.projectRegistry.get("proj-history");
+  const orphan = { ...workspace!, workspaceId: "ws-orphan", projectId: "proj-gone" };
+  const active = { ...workspace!, workspaceId: "ws-active", archivedAt: null };
+  const workspaces = [workspace!, orphan, active];
+  session.workspaceRegistry.listAll = async () => workspaces;
+  session.workspaceRegistry.listActive = async () => [active];
+  session.workspaceRegistry.get = async (id: string) =>
+    workspaces.find((candidate) => candidate.workspaceId === id) ?? null;
+  session.projectRegistry.list = async () => [project!];
+  session.projectRegistry.get = async (id: string) => (id === project!.projectId ? project : null);
+  await store(
+    ...["ws-orphan", "ws-active", "ws-unknown"].map((workspaceId) =>
+      makeStoredAgent({
+        id: `in-${workspaceId}`,
+        workspaceId,
+        cwd: workspace!.cwd,
+        updatedAt: workspace!.updatedAt,
+      }),
+    ),
+  );
+
+  await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
+  const listed = emitted.flatMap((message) =>
+    message.type === "agent.summaries.list.update" ? message.payload.agents : [],
+  );
+  expect(emitted.at(-1)).toEqual({
+    type: "agent.summaries.list.response",
+    payload: { requestId: "summaries" },
+  });
+
+  const paged = await session.listFetchAgentsEntries({
+    type: "fetch_agents_request",
+    requestId: "paged",
+    filter: { includeArchived: true, includeBackground: true },
+  });
+  const ids = listed.map((agent) => agent.id).toSorted();
+  expect(ids).toEqual(["a", "b", "in-ws-active"]);
+  expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
+});
+
 test("a small history page leaves distant archives unprojected", async () => {
   async function firstPageProjectionCount(length: number) {
     const ids = Array.from({ length }, (_, i) => String(i).padStart(4, "0"));

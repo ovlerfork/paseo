@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, AgentSummary } from "@getpaseo/protocol/messages";
 import { render } from "../../output/render.js";
 import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
 
@@ -64,7 +64,15 @@ function createPagingClient() {
       pageInfo: { nextCursor: hasMore ? page[page.length - 1]![key] : null },
     };
   };
-  return { fetchAgents, close: async () => {} };
+  return {
+    fetchAgents,
+    listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => {
+      onAgents(daemonAgents.slice(0, 2));
+      onAgents(daemonAgents.slice(2));
+    },
+    getLastServerInfoMessage: (): { features?: { agentSummaries?: boolean } } | null => null,
+    close: async () => {},
+  };
 }
 
 describe("buildAgentLsFetchOptions", () => {
@@ -217,5 +225,60 @@ describe("runLsCommand", () => {
 
     const ordinary = await listAgents({ daemonTarget, global: true }, connect);
     expect(render(ordinary, { noColor: true })).not.toMatch(/BACKGROUND|ARCHIVED/);
+  });
+
+  it("lists the same from summaries as from pages, and pages for a daemon without them", async () => {
+    const used: string[] = [];
+    const connect = (agentSummaries: boolean) => async () => {
+      const client = createPagingClient();
+      return {
+        ...client,
+        fetchAgents: async (options?: Parameters<typeof client.fetchAgents>[0]) => {
+          used.push("pages");
+          return client.fetchAgents(options);
+        },
+        listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => {
+          used.push("summaries");
+          await client.listAgentSummaries(onAgents);
+        },
+        getLastServerInfoMessage: () => ({ features: { agentSummaries } }),
+      };
+    };
+    const listed = async (agentSummaries: boolean, options = {}) => {
+      used.length = 0;
+      const result = await listAgents(
+        { daemonTarget, all: true, ...options },
+        connect(agentSummaries),
+      );
+      return { from: [...new Set(used)], rows: JSON.parse(render(result, { format: "json" })) };
+    };
+
+    const old = await listed(false);
+    expect(old.from).toEqual(["pages"]);
+    const { from, rows } = await listed(true);
+    expect(from).toEqual(["summaries"]);
+    // The fake moves agent 1 while it serves pages.
+    old.rows[2].updatedAt = rows[2].updatedAt;
+    expect(rows).toEqual(old.rows);
+
+    expect((await listed(true, { label: ["bot=worker"] })).from).toEqual(["pages"]);
+    expect((await listed(true, { thinking: "high" })).from).toEqual(["pages"]);
+  });
+
+  it("orders agents of one moment by id, whatever order they arrive in", async () => {
+    const client = createPagingClient();
+    const agents: AgentSummary[] = [];
+    await client.listAgentSummaries((batch) => agents.push(...batch));
+    for (const agent of agents) agent.createdAt = "2026-10-01T00:00:00.000Z";
+    const names = async (ordered: AgentSummary[]) => {
+      const result = await listAgents({ daemonTarget, all: true }, async () => ({
+        ...client,
+        listAgentSummaries: async (onAgents: (agents: AgentSummary[]) => void) => onAgents(ordered),
+        getLastServerInfoMessage: () => ({ features: { agentSummaries: true } }),
+      }));
+      return result.data.map((item) => item.name);
+    };
+    expect(await names(agents)).toEqual(["agent 1", "agent 2", "agent 3"]);
+    expect(await names(agents.toReversed())).toEqual(["agent 1", "agent 2", "agent 3"]);
   });
 });

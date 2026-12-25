@@ -90,6 +90,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     return this.table.count();
   }
 
+  async listProjectIds(): Promise<Map<string, string | null>> {
+    await this.initialize();
+    return this.table.readProjectIds();
+  }
+
   async listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]> {
     await this.initialize();
     return this.table.readArchived(query);

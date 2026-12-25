@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -23,6 +24,11 @@ import {
   type AgentOrderBatch,
   type AgentOrderQuery,
 } from "./agent-storage-table.js";
+import {
+  readArchivedAgentSummaries,
+  type AgentSummaryBatch,
+  type AgentSummaryQuery,
+} from "./agent-summary-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
   type AgentCapabilityFlags,
@@ -34,6 +40,9 @@ import { AGENT_MODE_OBJECT_SCHEMA } from "./provider-catalog-cache.js";
 import { AgentOwnerSchema, type DaemonAgentOwner } from "./agent-owner.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
+
+/** Archived records tried between two turns of the event loop. */
+const ARCHIVED_CHECK_BATCH_SIZE = 50;
 
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
@@ -341,6 +350,9 @@ export class AgentStorage {
   /** Unarchived records. */
   private readonly active = new Map<string, StoredAgentRecord>();
   private readonly activeIdsByWorkspace = new Map<string, Set<string>>();
+  /** Archived records no reader gets. Complete once `archivedCheck` is through. */
+  private readonly unreadableArchivedIds = new Set<string>();
+  private archivedCheck: Promise<void> | null = null;
   private readonly database: DaemonDatabase;
   private table: AgentStorageTable | null = null;
   private loadPromise: Promise<AgentStorageTable> | null = null;
@@ -399,6 +411,52 @@ export class AgentStorage {
   async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
     const table = await this.load();
     return table.readOrdered(query);
+  }
+
+  /**
+   * The agents after `after` in id order that are not internal and have a workspace, `limit`
+   * archived ones and the unarchived ones between them. One reading serves both, so an agent
+   * archived or restored between two batches is still met once.
+   */
+  async listSummaryBatch(query: AgentSummaryQuery): Promise<AgentSummaryBatch> {
+    await this.checkArchivedRecords();
+    const { archived, next } = readArchivedAgentSummaries(this.database, query);
+    const active = Array.from(this.active.values()).filter(
+      (record) =>
+        !record.internal &&
+        record.workspaceId &&
+        record.id > query.after &&
+        (next === null || record.id <= next),
+    );
+    return {
+      archived: archived.filter((row) => !this.unreadableArchivedIds.has(row.id)),
+      active,
+      next,
+    };
+  }
+
+  /**
+   * Finds the archived records that do not fit the schema. Every other reader skips them, but a
+   * summary comes without its record. Trying them all takes a second or two for ten thousand
+   * agents, a few milliseconds at a time, so the daemon does it once after it starts, and
+   * `writeRecord` keeps the result up to date.
+   */
+  checkArchivedRecords(): Promise<void> {
+    this.archivedCheck ??= this.findUnreadableArchived().catch((error: unknown) => {
+      this.archivedCheck = null;
+      throw error;
+    });
+    return this.archivedCheck;
+  }
+
+  private async findUnreadableArchived(): Promise<void> {
+    const table = await this.load();
+    for (let after: string | null = ""; after !== null; ) {
+      const { unreadableIds, next } = table.checkArchived(after, ARCHIVED_CHECK_BATCH_SIZE);
+      for (const id of unreadableIds) this.unreadableArchivedIds.add(id);
+      after = next;
+      await yieldToEventLoop();
+    }
   }
 
   /** Archived records that still say a turn was under way, for startup to close. */
@@ -539,8 +597,11 @@ export class AgentStorage {
     // editing its record from editing the stored one. A record no read could parse, say from a
     // provider's stray value, is kept as written rather than failing the write.
     const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
-    const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
+    const readable = STORED_AGENT_SCHEMA.safeParse(copy).data;
+    const next = readable ?? copy;
     if (!table.writeIfChanged(next)) return;
+    if (readable) this.unreadableArchivedIds.delete(next.id);
+    else if (next.archivedAt) this.unreadableArchivedIds.add(next.id);
     this.cacheRecord(next);
     this.emitRecordChange({ previous, next });
   }
