@@ -4,7 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { AgentSummarySchema, type AgentSummary } from "@getpaseo/protocol/messages";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+import {
+  AgentSummarySchema,
+  type AgentSummariesFilter,
+  type AgentSummary,
+} from "@getpaseo/protocol/messages";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
@@ -599,6 +604,8 @@ async function seedHistory() {
 
 async function historyDirectory(input: {
   live: StoredAgentRecord[];
+  /** By the ID of a live agent. */
+  pendingPermissions?: Record<string, AgentPermissionRequest[]>;
   storage?: ConstructorParameters<typeof AgentDirectory>[0]["storage"];
 }) {
   const workspaces = [workspace("open", false), workspace("hidden", true)];
@@ -619,8 +626,10 @@ async function historyDirectory(input: {
     workspaces: {
       get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
     },
-    projectLive: async (agent) =>
-      projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
+    projectLive: async (agent) => ({
+      ...projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
+      pendingPermissions: input.pendingPermissions?.[agent.id] ?? [],
+    }),
     projectStored: (record, providers) =>
       projectTestStoredAgent(record, { validProviders: providers }),
     isProviderVisible: (provider) => provider !== "hidden-provider",
@@ -742,6 +751,20 @@ const withDefaults = (agent: AgentSummary): AgentSummary => ({
   background: agent.background ?? false,
 });
 
+async function listSummaries(
+  history: AgentDirectory,
+  workspaceIds: string[],
+  filter?: AgentSummariesFilter,
+): Promise<AgentSummary[]> {
+  const listed: AgentSummary[] = [];
+  for await (const batch of history.summaries(new Set(workspaceIds), filter)) {
+    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
+  }
+  return listed;
+}
+
+const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
+
 test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
   const { records, live } = await seedHistory();
   const thinking = (configured: string | null, runtime?: string | null) => ({
@@ -772,10 +795,7 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
   await storage.upsert({ ...running, title: "Stored title", archivedAt: NOW });
   const history = await historyDirectory({ live });
 
-  const listed = [];
-  for await (const batch of history.summaries(new Set(["open", "hidden"]))) {
-    listed.push(...AgentSummarySchema.array().parse(JSON.parse(stringifyWithJsonText(batch))));
-  }
+  const listed = await listSummaries(history, ["open", "hidden"]);
 
   const candidates = await history.listCandidates({
     includeArchived: true,
@@ -784,13 +804,85 @@ test("summaries hold what the snapshots of the whole directory say, each agent o
   const expected = candidates
     .filter((row) => row.workspaceId)
     .map((row) => withDefaults(toAgentSummary(row.snapshot())));
-  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
   expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
   expect(listed.length).toBeGreaterThan(1000);
   const find = (id: string) => listed.find((agent) => agent.id === id);
   expect(find("variant-1")?.effectiveThinkingOptionId).toBe("low");
   expect(find("variant-2")?.effectiveThinkingOptionId).toBeNull();
   expect(find(running.id)?.title).toBe(running.title);
+});
+
+test("summaries by pending permission hold every waiting agent with its requests in order", async () => {
+  const request = (id: string): AgentPermissionRequest => ({
+    id,
+    provider: "codex",
+    name: "Write",
+    kind: "tool",
+  });
+  const agent = (id: string, fields: Partial<StoredAgentRecord> = {}): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: home,
+    workspaceId: "open",
+    createdAt: NOW,
+    updatedAt: NOW,
+    lastStatus: "running",
+    labels: {},
+    ...fields,
+  });
+  const history = await historyDirectory({
+    live: [
+      agent("several"),
+      agent("archived", { archivedAt: NOW }),
+      agent("background-agent", { background: true }),
+      agent("in-hidden-workspace", { workspaceId: "hidden" }),
+      agent("internal-agent", { internal: true }),
+      agent("elsewhere", { workspaceId: "unlisted" }),
+      agent("not-waiting"),
+    ],
+    pendingPermissions: {
+      several: [request("z"), request("a")],
+      archived: [request("b")],
+      "background-agent": [request("c")],
+      "in-hidden-workspace": [request("d")],
+      "internal-agent": [request("e")],
+      elsewhere: [request("f")],
+    },
+  });
+
+  const listed = await listSummaries(history, ["open", "hidden"], { pendingPermissions: true });
+
+  expect(listed.map(({ id, pendingPermissions }) => [id, pendingPermissions])).toEqual([
+    ["several", [request("z"), request("a")]],
+    ["archived", [request("b")]],
+    ["background-agent", [request("c")]],
+    ["in-hidden-workspace", [request("d")]],
+  ]);
+});
+
+test("summaries by directory hold what the directory without background agents has there", async () => {
+  const { records, live } = await seedHistory();
+  const topic = join(home, "topic");
+  for (const [index, record] of records.entries()) {
+    if (index % 5 > 1) continue;
+    // A live agent is the same object, so it moves along.
+    record.cwd = index % 5 === 0 ? topic : join(topic, "nested");
+    await storage.upsert(record);
+  }
+  const history = await historyDirectory({ live });
+
+  const listed = await listSummaries(history, ["open"], { cwds: [topic], excludeBackground: true });
+
+  const candidates = await history.listCandidates({ includeArchived: true });
+  const expected = candidates
+    .map((row) => row.snapshot())
+    .filter((agent) => agent.workspaceId && agent.cwd === topic)
+    .map((agent) => withDefaults(toAgentSummary(agent)));
+  expect(listed.map(withDefaults).toSorted(byId)).toEqual(expected.toSorted(byId));
+  // Archived, stored and live ones are all among them.
+  expect(listed.filter((agent) => agent.archivedAt).length).toBeGreaterThan(50);
+  expect(listed.filter((agent) => !agent.archivedAt).length).toBeGreaterThan(100);
+  expect(listed.map((agent) => agent.id)).toContain(live[0]!.id);
 });
 
 test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
