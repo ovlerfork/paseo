@@ -240,8 +240,8 @@ if ! grep -Fqx '          NODE_OPTIONS: --max-old-space-size=4096' <<<"${macos_j
   printf 'macOS desktop build must raise the observed V8 old-space ceiling\n' >&2
   exit 1
 fi
-if ! grep -Fqx '    runs-on: ubuntu-24.04' <<<"$(sed -n '/^  build-macos:/,/^  build-macos-dmg:/p' "${workflow_file}")"; then
-  printf 'the macOS app and its updater feed must be built without a macOS runner\n' >&2
+if grep -E '^    runs-on:.*macos' "$(dirname "${workflow_file}")"/*.yml >&2; then
+  printf 'no job may wait for a macOS runner\n' >&2
   exit 1
 fi
 assert_prepare_contains '      macos_dmg_needed: ${{ steps.release_status.outputs.macos_dmg_needed }}'

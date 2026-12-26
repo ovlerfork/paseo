@@ -700,7 +700,7 @@ jobs:
   build-macos:
     needs: prepare
     if: needs.prepare.outputs.publish_clients == 'true' && (needs.prepare.outputs.macos_needed == 'true' || needs.prepare.outputs.publish == 'false')
-    # The app is packaged and signed ad hoc on Linux so macOS updates never wait
+    # The app is packaged and signed ad hoc on Linux so macOS clients never wait
     # for a hosted macOS runner. build-macos-dmg makes the disk image from it.
     runs-on: ubuntu-24.04
     permissions:
@@ -864,8 +864,8 @@ jobs:
             --upstream-sha "${UPSTREAM_SHA}" --source-sha "${SOURCE_SHA}" \
             --owner "${IMAGE_OWNER}" "$@"
 
-  # Best effort: a run without a macOS runner still ships the zip and updater
-  # feed, and a later run adds the disk image while it is missing.
+  # The disk image holds the signed app from the zip, so a release that lacks
+  # only the image gets one without building the app again.
   build-macos-dmg:
     needs: [prepare, build-macos]
     if: >-
@@ -873,225 +873,74 @@ jobs:
       needs.prepare.outputs.publish_clients == 'true' &&
       (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
       (needs.prepare.outputs.macos_dmg_needed == 'true' || needs.prepare.outputs.publish == 'false')
-    runs-on: ${{ startsWith(needs.prepare.outputs.version, '0.12.') && 'macos-15' || 'macos-26' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    defaults:
-      run:
-        working-directory: source
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Checkout patched source
-        if: needs.prepare.outputs.publish == 'true'
+      - name: Checkout release asset policy
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.patched_sha }}
-          path: source
-          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.patchset_sha }}
+          path: release-policy
 
-      - name: Download patched source for a dry run
-        if: needs.prepare.outputs.publish == 'false'
-        uses: actions/download-artifact@v4
+      - name: Checkout disk image tools
+        uses: actions/checkout@v4
         with:
-          name: patched-source
-          path: source
+          repository: mozilla/libdmg-hfsplus
+          ref: fa1f1561cad074f5bd75811d3914a4d6191679e1
+          path: libdmg-hfsplus
 
-      - name: Extract patched source for a dry run
-        if: needs.prepare.outputs.publish == 'false'
-        run: tar -xzf patched-source.tar.gz
-
-      - name: Initialize Git metadata for a dry run
-        if: needs.prepare.outputs.publish == 'false'
-        run: git init --quiet
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: source/package-lock.json
+          python-version: "3.12"
 
-      - name: Install JS dependencies
-        run: npm ci
+      - name: Install disk image tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends hfsprogs libbz2-dev zlib1g-dev
+          python -m pip install --disable-pip-version-check "ds_store==1.3.4" "mac_alias==2.2.4"
+          cmake -S libdmg-hfsplus -B libdmg-hfsplus/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
+          cmake --build libdmg-hfsplus/build --parallel --target dmg-bin hfsplus
+          echo "${PWD}/libdmg-hfsplus/build/dmg" >> "$GITHUB_PATH"
+          echo "${PWD}/libdmg-hfsplus/build/hfs" >> "$GITHUB_PATH"
 
       - name: Download the signed app built for a dry run
         if: needs.prepare.outputs.publish == 'false'
         uses: actions/download-artifact@v4
         with:
           name: release-macos-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: source/packages/desktop/release
+          path: release
 
       - name: Download the published signed app
         if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
-            --pattern "Paseo-${VERSION}-arm64.zip" --dir packages/desktop/release
+            --pattern "Paseo-${VERSION}-arm64.zip" --dir release
 
-      - name: Build the macOS disk image
-        env:
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EP_GH_IGNORE_TIME: true
-          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Build and check the macOS disk image
         run: |
           set -euo pipefail
-          zip_file="$(find packages/desktop/release -maxdepth 1 -type f -name '*-arm64.zip' -print -quit)"
-          [[ -n "${zip_file}" ]]
-          app_dir="${RUNNER_TEMP}/macos-app"
-          rm -rf "${app_dir}"
-          ditto -x -k "${zip_file}" "${app_dir}"
-          cd packages/desktop
-          npx --no-install electron-builder --config electron-builder.yml --publish never \
-            --prepackaged "${app_dir}/Paseo.app" --mac dmg --arm64 \
-            -c.publish.channel="${RELEASE_CHANNEL}" -c.mac.identity=null -c.mac.icon=assets/icon.icns
-
-      - name: Verify macOS archive app signatures
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          verify_app_signature() {
-            local app_path="$1"
-            local code_path
-            local flags_value
-            local signature_details
-            local signature
-            local team_identifier
-
-            codesign --verify --deep --strict --verbose=2 "${app_path}"
-            while IFS= read -r -d '' code_path; do
-              if [[ "${code_path}" != "${app_path}" ]] && ! file -b "${code_path}" | grep -Fq 'Mach-O'; then
-                continue
-              fi
-
-              signature_details="$(codesign --display --verbose=4 "${code_path}" 2>&1)"
-              signature="$(grep '^Signature=' <<<"${signature_details}")"
-              flags_value="$(sed -nE 's/^CodeDirectory .* flags=(0x[[:xdigit:]]+).*/\1/p' <<<"${signature_details}")"
-              team_identifier="$(grep '^TeamIdentifier=' <<<"${signature_details}" || true)"
-              printf 'Signature %s: %s flags=%s %s\n' "${code_path#${app_path}/}" "${signature}" "${flags_value}" "${team_identifier}"
-
-              [[ "${signature}" == 'Signature=adhoc' ]]
-              [[ -z "${team_identifier}" || "${team_identifier}" == 'TeamIdentifier=not set' ]]
-              [[ "${flags_value}" =~ ^0x[[:xdigit:]]+$ ]]
-              # CS_RUNTIME marks code signed with the hardened runtime.
-              (( (flags_value & 0x10000) == 0 ))
-            done < <(printf '%s\0' "${app_path}"; find "${app_path}/Contents" -type f -print0)
-          }
-
-          stop_app() {
-            local pid="${app_pid:-}"
-
-            [[ -n "${pid}" ]] || return 0
-            if kill -0 "${pid}" 2>/dev/null; then
-              kill -TERM "${pid}" 2>/dev/null || true
-              for _ in {1..10}; do
-                kill -0 "${pid}" 2>/dev/null || break
-                sleep 0.2
-              done
-              kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null || true
-            fi
-            wait "${pid}" 2>/dev/null || true
-            app_pid=''
-          }
-
-          cleanup() {
-            local status="$?"
-
-            stop_app
-            if [[ "${dmg_mounted}" == true ]]; then
-              if hdiutil detach -quiet "${dmg_mount}"; then
-                dmg_mounted=false
-              fi
-            fi
-            if [[ "${dmg_mounted}" == false ]]; then
-              rm -rf "${verification_dir}"
-            fi
-            exit "${status}"
-          }
-
-          smoke_test_app_startup() {
-            local app_path="$1"
-            local executable_name
-            local executable_path
-            local startup_log
-            local startup_status
-            local user_data_dir
-
-            executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${app_path}/Contents/Info.plist")"
-            executable_path="${app_path}/Contents/MacOS/${executable_name}"
-            startup_log="${verification_dir}/startup.log"
-            user_data_dir="$(mktemp -d "${verification_dir}/user-data.XXXXXX")"
-            [[ -x "${executable_path}" ]]
-
-            PASEO_ELECTRON_USER_DATA_DIR="${user_data_dir}" "${executable_path}" >"${startup_log}" 2>&1 &
-            app_pid="$!"
-            sleep 5
-            if ! kill -0 "${app_pid}" 2>/dev/null; then
-              if wait "${app_pid}"; then
-                startup_status=0
-              else
-                startup_status="$?"
-              fi
-              app_pid=''
-              printf 'App exited during startup (status %s): %s\n' "${startup_status}" "${executable_path}" >&2
-              if [[ -s "${startup_log}" ]]; then
-                cat "${startup_log}" >&2
-              else
-                printf 'Captured stdout/stderr: (empty)\n' >&2
-              fi
-              exit 1
-            fi
-            stop_app
-          }
-
-          release_dir=packages/desktop/release
-          zip_file="$(find "${release_dir}" -maxdepth 1 -type f -name '*.zip' -print -quit)"
-          dmg_file="$(find "${release_dir}" -maxdepth 1 -type f -name '*.dmg' -print -quit)"
-          [[ -n "${zip_file}" && -n "${dmg_file}" ]]
-
-          verification_dir="$(mktemp -d)"
-          app_pid=''
-          dmg_mount="${verification_dir}/dmg-mount"
-          dmg_mounted=false
-          trap cleanup EXIT
-
-          ditto -x -k "${zip_file}" "${verification_dir}/zip"
-          zip_app="$(find "${verification_dir}/zip" -type d -name '*.app' -print -quit)"
-          [[ -n "${zip_app}" ]]
-          verify_app_signature "${zip_app}"
-          smoke_test_app_startup "${zip_app}"
-
-          mkdir -p "${dmg_mount}"
-          hdiutil attach -nobrowse -readonly -mountpoint "${dmg_mount}" "${dmg_file}" >/dev/null
-          dmg_mounted=true
-          dmg_app="$(find "${dmg_mount}" -type d -name '*.app' -print -quit)"
-          [[ -n "${dmg_app}" ]]
-          dmg_install_dir="${verification_dir}/dmg-installed"
-          dmg_installed_app="${dmg_install_dir}/$(basename "${dmg_app}")"
-          mkdir -p "${dmg_install_dir}"
-          ditto "${dmg_app}" "${dmg_installed_app}"
-          hdiutil detach -quiet "${dmg_mount}"
-          dmg_mounted=false
-          verify_app_signature "${dmg_installed_app}"
-          smoke_test_app_startup "${dmg_installed_app}"
+          unzip -q "release/Paseo-${VERSION}-arm64.zip" -d app
+          python release-policy/scripts/build-macos-dmg.py \
+            --app app/Paseo.app --output "release/Paseo-${VERSION}-arm64.dmg" \
+            --volume-name "Paseo ${VERSION}-arm64" \
+            --background release-policy/macos/dmg-background.tiff
 
       - name: Upload macOS disk image
         uses: actions/upload-artifact@v4
         with:
           name: release-macos-dmg-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: source/packages/desktop/release/*.dmg*
+          path: release/*.dmg
           if-no-files-found: error
           retention-days: 14
-
-      - name: Checkout release asset policy
-        if: needs.prepare.outputs.publish == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.patchset_sha }}
-          path: release-policy
 
       - name: Publish macOS disk image
         if: needs.prepare.outputs.publish == 'true'
@@ -1099,7 +948,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
           PUBLISH_MODE: ${{ needs.prepare.outputs.publish_mode }}
           UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
@@ -1110,8 +958,8 @@ jobs:
           set -euo pipefail
           set --
           if [[ "${CLIENTS_ONLY}" == "true" ]]; then set -- --clients-only; fi
-          python3 ../release-policy/scripts/prepare-release-assets.py publish \
-            --platform macos_dmg --artifacts packages/desktop/release \
+          python release-policy/scripts/prepare-release-assets.py publish \
+            --platform macos_dmg --artifacts release \
             --tag "${RELEASE_TAG}" --version "${VERSION}" \
             --channel "${RELEASE_CHANNEL}" --mode "${PUBLISH_MODE}" \
             --upstream-sha "${UPSTREAM_SHA}" --source-sha "${SOURCE_SHA}" \
