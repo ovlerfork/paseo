@@ -37,10 +37,10 @@ index 82ea2153d..b1714e14c 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 8a8a1f069..cdada0d2a 100644
+index 065b838be..b733c3e6d 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
-@@ -113,6 +113,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
+@@ -184,6 +184,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
    muted?: boolean;
    selectable?: boolean;
    streaming?: boolean;
@@ -49,7 +49,7 @@ index 8a8a1f069..cdada0d2a 100644
    agentCommands?: boolean;
    /**
     * Which link and image destinations are allowed.
-@@ -257,6 +259,7 @@ const MarkdownPart = memo(function MarkdownPart({
+@@ -342,6 +344,7 @@ const MarkdownPart = memo(function MarkdownPart({
    selectable = true,
    streaming = false,
    preStabilized = false,
@@ -58,24 +58,32 @@ index 8a8a1f069..cdada0d2a 100644
    destinations = "host",
    forgeShorthand = true,
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index a117f50ee..9fc2743f5 100644
+index 1e8df02bf..acc5c44a7 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
-@@ -239,6 +239,9 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
+@@ -268,6 +268,9 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
+     event.preventDefault();
+     event.stopPropagation();
+   });
++  const handleAuxClick = useStableEvent((event: MouseEvent<HTMLAnchorElement>) => {
++    if (event.button === 1) anchorProps.onClick?.(event);
++  });
+   if (resolvedHref === undefined) {
+     return <InertWebLink anchorProps={anchorProps}>{children}</InertWebLink>;
+   }
+@@ -276,6 +279,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
        {...copyAnchorProps}
+       {...pressableProps}
        href={resolvedHref}
-       style={anchorStyle}
-+      onAuxClick={(event) => {
-+        if (event.button === 1) anchorProps.onClick?.(event);
-+      }}
-       onMouseEnter={handleMouseEnter}
-       onMouseLeave={handleMouseLeave}
++      onAuxClick={handleAuxClick}
        onContextMenu={handleContextMenu}
+     >
+       {children}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index c2a0b4bec..bcfab65c5 100644
+index b4b5d7797..816b120fa 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
-@@ -2,6 +2,11 @@ import { AppearanceText } from "@/appearance/text";
+@@ -3,6 +3,11 @@ import { AppearanceText } from "@/appearance/text";
  import { useDisclosureHold } from "@/agent-stream/disclosure";
  import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
  import { useStableEvent } from "@/hooks/use-stable-event";
@@ -87,7 +95,7 @@ index c2a0b4bec..bcfab65c5 100644
  import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
  import { TurnMetricsButton } from "@/components/turn-metrics";
  import { CompactMessageAttachments } from "@/components/message-attachments";
-@@ -1023,6 +1028,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1046,6 +1051,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -108,7 +116,7 @@ index c2a0b4bec..bcfab65c5 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1073,6 +1092,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1096,6 +1115,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -117,7 +125,7 @@ index c2a0b4bec..bcfab65c5 100644
          occurrenceKey={occurrenceKey}
          itemTimestampMs={phase === "complete" ? timestamp : undefined}
 diff --git a/packages/app/src/hooks/use-settings/storage.test.ts b/packages/app/src/hooks/use-settings/storage.test.ts
-index 55b728a1b..2ef7cb28b 100644
+index 90fb0a6dc..bc03ca163 100644
 --- a/packages/app/src/hooks/use-settings/storage.test.ts
 +++ b/packages/app/src/hooks/use-settings/storage.test.ts
 @@ -101,6 +101,24 @@ describe("loadAppSettingsFromStorage", () => {
@@ -146,10 +154,10 @@ index 55b728a1b..2ef7cb28b 100644
      const stored = {
        theme: "dark",
 diff --git a/packages/app/src/hooks/use-settings/storage.ts b/packages/app/src/hooks/use-settings/storage.ts
-index 58a2cf9d3..20ca18c3f 100644
+index a1609f7a5..8fb48c4e5 100644
 --- a/packages/app/src/hooks/use-settings/storage.ts
 +++ b/packages/app/src/hooks/use-settings/storage.ts
-@@ -102,6 +102,7 @@ export interface AppSettings {
+@@ -105,6 +105,7 @@ export interface AppSettings {
    language: AppLanguage;
    sendBehavior: SendBehavior;
    serviceUrlBehavior: ServiceUrlBehavior;
@@ -157,7 +165,7 @@ index 58a2cf9d3..20ca18c3f 100644
    terminalScrollbackLines: number;
    uiFontFamily: string; // "" = platform default UI stack
    monoFontFamily: string; // "" = platform default mono stack
-@@ -167,6 +168,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
+@@ -171,6 +172,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
    language: "system",
    sendBehavior: "steer",
    serviceUrlBehavior: "ask",
@@ -165,7 +173,7 @@ index 58a2cf9d3..20ca18c3f 100644
    terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
    uiFontFamily: "",
    monoFontFamily: "",
-@@ -252,6 +254,7 @@ const StoredAppSettingsSchema = z
+@@ -257,6 +259,7 @@ const StoredAppSettingsSchema = z
        .catch("system"),
      sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
      serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
@@ -174,10 +182,10 @@ index 58a2cf9d3..20ca18c3f 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index edf03f232..8a641b547 100644
+index 1946c72b6..a7817250f 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -3054,6 +3054,11 @@ export const en = {
+@@ -3111,6 +3111,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -190,10 +198,10 @@ index edf03f232..8a641b547 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index a34a53381..940661023 100644
+index 88cce5065..aeae5fa4f 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -3111,6 +3111,11 @@ export const fr: TranslationResources = {
+@@ -3177,6 +3177,11 @@ export const fr: TranslationResources = {
            side: "Sur le côté",
            explorer: "Barre latérale de l’explorateur",
          },
@@ -206,10 +214,10 @@ index a34a53381..940661023 100644
            explorerFiles: {
              label: "Clic sur un fichier dans la barre latérale de l’explorateur",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 0ecffa55d..5e78a7ecc 100644
+index 36824b125..4c1763360 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -3055,6 +3055,7 @@ export const ko: TranslationResources = {
+@@ -3111,6 +3111,7 @@ export const ko: TranslationResources = {
            side: "사이드 패널",
            explorer: "탐색기 사이드바",
          },
@@ -218,10 +226,10 @@ index 0ecffa55d..5e78a7ecc 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index 6cce6bbc3..7edd313c2 100644
+index ac98453cd..212cdb0a3 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -3088,6 +3088,11 @@ export const ru: TranslationResources = {
+@@ -3147,6 +3147,11 @@ export const ru: TranslationResources = {
            side: "В боковой панели",
            explorer: "В панели проводника",
          },
@@ -234,10 +242,10 @@ index 6cce6bbc3..7edd313c2 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 927c34014..1107d2e05 100644
+index ec82b1f02..e18ee0366 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -3003,6 +3003,11 @@ export const zhCN: TranslationResources = {
+@@ -3063,6 +3063,11 @@ export const zhCN: TranslationResources = {
            side: "侧边面板",
            explorer: "资源管理器侧边栏",
          },
@@ -307,14 +315,14 @@ index fddc3e1f4..2b75cfbea 100644
      </SettingsSection>
    );
 diff --git a/packages/app/src/screens/workspace/markdown-links.tsx b/packages/app/src/screens/workspace/markdown-links.tsx
-index 4b0d91f6b..296821f35 100644
+index 48b2f0010..ad064b13a 100644
 --- a/packages/app/src/screens/workspace/markdown-links.tsx
 +++ b/packages/app/src/screens/workspace/markdown-links.tsx
-@@ -87,6 +87,7 @@ export function WorkspaceMarkdownLinks({
+@@ -119,6 +119,7 @@ export function WorkspaceLinkEnvironment({
        onOpenWorkspaceFile={onOpenWorkspaceFile}
-       onOpenBrowserUrl={commands.create.browserUrl}
+       onOpenBrowserUrl={onOpenBrowserUrl}
        toast={toast}
-+      onOpenUrlInBrowserTab={commands.create.browserUrl}
++      onOpenUrlInBrowserTab={onOpenBrowserUrl}
      >
        <ForgeShorthandProvider
          forge={descriptor?.forge}

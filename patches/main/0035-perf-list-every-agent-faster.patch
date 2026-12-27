@@ -24,7 +24,7 @@ The request, its answer and the output stay the same, so older clients
 and daemons work with newer ones.
 
 diff --git a/docs/data-model.md b/docs/data-model.md
-index 9d9116225..3dfa7d376 100644
+index da9f78644..21be5554e 100644
 --- a/docs/data-model.md
 +++ b/docs/data-model.md
 @@ -190,6 +190,17 @@ Agent history reads agents in order from columns alone and reads a record only w
@@ -188,7 +188,7 @@ index 4ec69efc1..a21b5f3ac 100644
  }
  
 diff --git a/packages/client/src/device-auth.test.ts b/packages/client/src/device-auth.test.ts
-index 851832835..ed4b6a633 100644
+index 98dde0a6d..a469054d9 100644
 --- a/packages/client/src/device-auth.test.ts
 +++ b/packages/client/src/device-auth.test.ts
 @@ -2,7 +2,13 @@ import { ed25519 } from "@noble/curves/ed25519.js";
@@ -420,7 +420,7 @@ index 33f9589d5..882691b00 100644
    id: string;
    status: AgentSnapshotPayload["status"];
 diff --git a/packages/server/src/server/agent/agent-storage.ts b/packages/server/src/server/agent/agent-storage.ts
-index f111618f8..0d73c808e 100644
+index d88b7fd6e..17b9caea6 100644
 --- a/packages/server/src/server/agent/agent-storage.ts
 +++ b/packages/server/src/server/agent/agent-storage.ts
 @@ -25,6 +25,7 @@ import {
@@ -797,7 +797,7 @@ index 4afc31cc6..cc8a78870 100644
    };
  }
 diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
-index de8672b43..6813234f9 100644
+index b53407650..7f9f20212 100644
 --- a/packages/server/src/server/agent/directory.test.ts
 +++ b/packages/server/src/server/agent/directory.test.ts
 @@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
@@ -939,7 +939,7 @@ index 1a9254d8e..730798c49 100644
  
    private async loadStored(
 diff --git a/packages/server/src/server/authorization/session-scope.test.ts b/packages/server/src/server/authorization/session-scope.test.ts
-index f9379b409..35240f107 100644
+index eff9fd283..331771ff1 100644
 --- a/packages/server/src/server/authorization/session-scope.test.ts
 +++ b/packages/server/src/server/authorization/session-scope.test.ts
 @@ -5,6 +5,8 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -1028,18 +1028,18 @@ index 000000000..62c7c480c
 +  return json;
 +}
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 993c810a4..de4696ea4 100644
+index 6a35df0dc..3d8a4fc45 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
 @@ -91,6 +91,7 @@ import {
-   ArchivedWorkspaceHead,
+   LiveHeartbeatCollection,
    serializeAgentStreamEvent,
    type AgentSnapshotPayload,
 +  type AgentSummary,
    type AgentAttachment,
    type FirstAgentContext,
    type QueuedProviderSwitch,
-@@ -9057,7 +9058,9 @@ export class Session {
+@@ -9107,7 +9108,9 @@ export class Session {
      const { requestId } = request;
      try {
        const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
@@ -1051,7 +1051,7 @@ index 993c810a4..de4696ea4 100644
        }
        this.emit({ type: "agent.summaries.list.response", payload: { requestId } });
 diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
-index 1ef0281a7..be3ed86ea 100644
+index c6332f03f..b2dc59b22 100644
 --- a/packages/server/src/server/session.workspaces.test.ts
 +++ b/packages/server/src/server/session.workspaces.test.ts
 @@ -48,6 +48,8 @@ import type {
@@ -1063,7 +1063,7 @@ index 1ef0281a7..be3ed86ea 100644
  import type { TerminalManager } from "../terminal/terminal-manager.js";
  import { createTerminalManager } from "../terminal/terminal-manager.js";
  import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
-@@ -3593,7 +3595,9 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+@@ -3603,7 +3605,9 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
  
    await session.handleMessage({ type: "agent.summaries.list.request", requestId: "summaries" });
    const listed = emitted.flatMap((message) =>
@@ -1075,7 +1075,7 @@ index 1ef0281a7..be3ed86ea 100644
    expect(emitted.at(-1)).toEqual({
      type: "agent.summaries.list.response",
 diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
-index 7c6887f11..5f5db03a3 100644
+index 83de2a30e..2e45188e0 100644
 --- a/packages/server/src/server/session/session-scope-guard.ts
 +++ b/packages/server/src/server/session/session-scope-guard.ts
 @@ -1,6 +1,7 @@
@@ -1087,7 +1087,7 @@ index 7c6887f11..5f5db03a3 100644
  import {
    normalizeScopePath,
    type ProjectScopeTarget,
-@@ -893,15 +894,19 @@ const OUTBOUND_FILTERS: {
+@@ -894,15 +895,19 @@ const OUTBOUND_FILTERS: {
    "agent.skills.save_selection.response": "unrestricted",
    "agent.skills.uninstall.response": "unrestricted",
    "agent.summaries.list.response": "unrestricted",
@@ -1117,10 +1117,10 @@ index 7c6887f11..5f5db03a3 100644
    "agent.timeline.list_prompts.response": "unrestricted",
    "agent.timeline.replacement": filterByAgentId,
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 39a0e5bf2..4ffdfc42c 100644
+index e98452057..131d06802 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -127,6 +127,7 @@ import {
+@@ -132,6 +132,7 @@ import {
    type SessionRuntimeMetrics,
  } from "./session.js";
  import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
@@ -1128,7 +1128,7 @@ index 39a0e5bf2..4ffdfc42c 100644
  import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
  import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
  import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
-@@ -2015,7 +2016,7 @@ export class VoiceAssistantWebSocketServer {
+@@ -2007,7 +2008,7 @@ export class VoiceAssistantWebSocketServer {
  
      let payload: string;
      try {
@@ -1136,8 +1136,8 @@ index 39a0e5bf2..4ffdfc42c 100644
 +      payload = stringifyWithJsonText(message);
      } catch (err) {
        this.logger.warn({ err }, "ws_serialize_failed");
-       return null;
-@@ -2060,10 +2061,11 @@ export class VoiceAssistantWebSocketServer {
+       this.answerUnserializableReply(writableSockets, message, err);
+@@ -2077,10 +2078,11 @@ export class VoiceAssistantWebSocketServer {
          onProtocolError: () => {
            ws.close(1002, "Invalid frame transport");
          },

@@ -5,10 +5,10 @@ Subject: [PATCH] feat: switch workspace tabs with the mouse wheel
 
 
 diff --git a/packages/app/src/screens/workspace/tabs/tab-strip.tsx b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
-index 026b00b49f..df56146181 100644
+index 8eea24479..2568ff8d9 100644
 --- a/packages/app/src/screens/workspace/tabs/tab-strip.tsx
 +++ b/packages/app/src/screens/workspace/tabs/tab-strip.tsx
-@@ -47,6 +47,10 @@ import {
+@@ -64,6 +64,10 @@ import {
    WorkspaceTabIcon,
    type WorkspaceTabPresentation,
  } from "@/screens/workspace/workspace-tab-presentation";
@@ -19,8 +19,8 @@ index 026b00b49f..df56146181 100644
  import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
  import { getCloseButtonTestId } from "@/screens/workspace/workspace-tab-menu";
  import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-@@ -778,6 +782,34 @@ export function TabStrip({
-     [allowShrink],
+@@ -869,6 +873,34 @@ export function TabStrip({
+     [allowShrink, layout.maxTabWidth],
    );
  
 +  const tabWheelStateRef = useRef(createTabWheelState());
@@ -54,7 +54,7 @@ index 026b00b49f..df56146181 100644
    const onSidebar = rail === "sidebar";
  
    const renderTab = useCallback(
-@@ -867,7 +899,7 @@ export function TabStrip({
+@@ -948,7 +980,7 @@ export function TabStrip({
        onPointerLeave={clearPointer}
      >
        <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
@@ -62,13 +62,13 @@ index 026b00b49f..df56146181 100644
 +      <View style={styles.tabsScrollContainer} {...tabsWheelProps}>
          {layout.requiresHorizontalScrollFallback ? (
            <OverflowTabScrollView scroll={tabsScroll} rail={rail}>
-             {tabItems}
+             <SortableList
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
 new file mode 100644
-index 0000000000..60b3cf1607
+index 000000000..5fbd3ec8c
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.browser.test.tsx
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,168 @@
 +import { PortalProvider } from "@gorhom/portal";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 +import React, { act, useState } from "react";
@@ -77,6 +77,7 @@ index 0000000000..60b3cf1607
 +import { afterEach, describe, expect, it, vi } from "vitest";
 +import { page, userEvent } from "vitest/browser";
 +import { CoreActionsProvider } from "@/core-actions";
++import { DragProvider } from "@/dnd";
 +import { i18n } from "@/i18n/i18next";
 +import { TabStrip } from "@/screens/workspace/tabs/tab-strip";
 +import {
@@ -121,7 +122,9 @@ index 0000000000..60b3cf1607
 +        <I18nextProvider i18n={i18n}>
 +          <CoreActionsProvider>
 +            <PortalProvider>
-+              <Strip onSelect={onSelect} />
++              <DragProvider>
++                <Strip onSelect={onSelect} />
++              </DragProvider>
 +            </PortalProvider>
 +          </CoreActionsProvider>
 +        </I18nextProvider>
@@ -236,7 +239,7 @@ index 0000000000..60b3cf1607
 +});
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 new file mode 100644
-index 0000000000..ccd229848d
+index 000000000..ccd229848
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.test.ts
 @@ -0,0 +1,81 @@
@@ -323,7 +326,7 @@ index 0000000000..ccd229848d
 +});
 diff --git a/packages/app/src/screens/workspace/workspace-tab-wheel.ts b/packages/app/src/screens/workspace/workspace-tab-wheel.ts
 new file mode 100644
-index 0000000000..d572b8c4e7
+index 000000000..d572b8c4e
 --- /dev/null
 +++ b/packages/app/src/screens/workspace/workspace-tab-wheel.ts
 @@ -0,0 +1,47 @@
@@ -375,7 +378,7 @@ index 0000000000..d572b8c4e7
 +  return tabIds[nextIndex] ?? null;
 +}
 diff --git a/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx b/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
-index 779d72117d..d1651e482e 100644
+index 779d72117..d1651e482 100644
 --- a/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
 +++ b/packages/app/src/screens/workspace/workspace-tabs-scroll.browser.test.tsx
 @@ -26,30 +26,6 @@ function createScrollableStrip(): HTMLDivElement {
@@ -472,7 +475,7 @@ index 779d72117d..d1651e482e 100644
 -  });
  });
 diff --git a/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts b/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
-index ed3e6589fd..cc268cbae5 100644
+index ed3e6589f..cc268cbae 100644
 --- a/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
 +++ b/packages/app/src/screens/workspace/workspace-tabs-scroll.web.ts
 @@ -1,13 +1,10 @@

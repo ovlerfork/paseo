@@ -20,7 +20,7 @@ without it would ignore the filter, so the CLI reads pages from it as
 before. A request without a filter is answered as before.
 
 diff --git a/docs/data-model.md b/docs/data-model.md
-index 3dfa7d376..d845483e1 100644
+index 21be5554e..9897088de 100644
 --- a/docs/data-model.md
 +++ b/docs/data-model.md
 @@ -192,9 +192,10 @@ MCP `list_agents` with archived agents included, still read every record.
@@ -41,7 +41,8 @@ diff --git a/packages/cli/src/commands/agent-directory.test.ts b/packages/cli/sr
 index e355499db..908bd3d1e 100644
 --- a/packages/cli/src/commands/agent-directory.test.ts
 +++ b/packages/cli/src/commands/agent-directory.test.ts
-@@ -2,3 +2,7 @@ import { Command } from "commander";
+@@ -1,14 +1,25 @@
+ import { Command } from "commander";
  import { expect, it } from "vitest";
 -import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 +import type {
@@ -50,7 +51,10 @@ index e355499db..908bd3d1e 100644
 +  AgentSummary,
 +} from "@getpaseo/protocol/messages";
  import type { AgentLookupClient } from "../utils/agent-directory.js";
-@@ -9,4 +13,11 @@ import { listWorktrees } from "./worktree/ls.js";
+ import { runDeleteCommand } from "./agent/delete.js";
+ import { stopAgents } from "./agent/stop.js";
+ import { listWorktrees } from "./worktree/ls.js";
+ 
  const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 -function directory() {
 +function directory({
@@ -63,11 +67,19 @@ index e355499db..908bd3d1e 100644
    const cancelled: string[] = [];
 +  const requests: unknown[] = [];
    const defaults = {
-@@ -67,2 +78,3 @@ function directory() {
+     provider: "codex",
+     title: null,
+@@ -65,6 +76,7 @@ function directory() {
+       return agent ? { agent } : null;
+     },
      async fetchAgents({ filter, page } = {}) {
 +      requests.push("page");
        const visible = agents.filter(
-@@ -81,4 +93,13 @@ function directory() {
+         (a) =>
+           (filter?.includeArchived || !a.archivedAt) &&
+@@ -79,15 +91,24 @@ function directory() {
+   };
+   return {
      cancelled,
 +    requests,
      connect: async () => ({
@@ -81,12 +93,19 @@ index e355499db..908bd3d1e 100644
 +        for (const agent of agents) if (filter?.cwds?.includes(agent.cwd)) onAgents([agent]);
 +      },
        async close() {},
-@@ -89,3 +110,3 @@ function directory() {
+       async cancelAgent(id: string) {
+         cancelled.push(id);
+       },
+       async getPaseoWorktreeList() {
          return {
 -          worktrees: ["topic", "other", "old"].map((branchName) => ({
 +          worktrees: worktrees.map((branchName) => ({
              branchName,
-@@ -122,9 +143,33 @@ it("leaves an idle agent alone by ID", async () => {
+             worktreePath: "/" + branchName,
+           })),
+@@ -120,11 +141,35 @@ it("leaves an idle agent alone by ID", async () => {
+   expect(cancelled).toEqual([]);
+   expect(result.data).toEqual({ stoppedCount: 0, agentIds: [] });
  });
 -it("lists archived agents and preserves update and ID order on shared paths", async () => {
 -  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, directory().connect);
@@ -446,10 +465,10 @@ index 8a0578b92..13320f797 100644
    if (matches.length > 1) {
      throw new Error(
 diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
-index a293004fd..2f14df0a3 100644
+index 156523a6f..e2869b3f5 100644
 --- a/packages/client/src/daemon-client-core.ts
 +++ b/packages/client/src/daemon-client-core.ts
-@@ -49,6 +49,7 @@ import {
+@@ -66,6 +66,7 @@ import {
  } from "./connection/index.js";
  import { CreationClient } from "./creation/index.js";
  import type {
@@ -457,7 +476,7 @@ index a293004fd..2f14df0a3 100644
    AgentSummary,
    CreationSnapshot,
    QueuedAgentMessagePayload,
-@@ -8158,9 +8159,13 @@ export class DaemonClientCore {
+@@ -8517,9 +8518,13 @@ export class DaemonClientCore {
  
    /**
     * Hands every agent to `onAgents` in batches as they arrive, archived and background ones
@@ -473,7 +492,7 @@ index a293004fd..2f14df0a3 100644
      const requestId = this.createRequestId();
      const unsubscribe = this.subscribeRawMessages((message) => {
        if (
-@@ -8173,7 +8178,11 @@ export class DaemonClientCore {
+@@ -8532,7 +8537,11 @@ export class DaemonClientCore {
      try {
        await this.sendRequest({
          requestId,
@@ -487,10 +506,10 @@ index a293004fd..2f14df0a3 100644
            message.type === "agent.summaries.list.response" &&
            message.payload.requestId === requestId
 diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
-index 320199b90..b939be896 100644
+index 2a82a7187..788b02ca7 100644
 --- a/packages/client/src/daemon-client.test.ts
 +++ b/packages/client/src/daemon-client.test.ts
-@@ -10238,13 +10238,18 @@ test("hands over the agent summaries of its own request until the response", asy
+@@ -10772,13 +10772,18 @@ test("hands over the agent summaries of its own request until the response", asy
    });
    clients.push(client);
    const connected = client.connect();
@@ -514,10 +533,10 @@ index 320199b90..b939be896 100644
      id,
      provider: "codex",
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index a183d37a1..cc6b01c19 100644
+index 7d3ca0d83..0f4abea74 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
-@@ -1254,6 +1254,8 @@ export const AgentSummarySchema = z.object({
+@@ -1256,6 +1256,8 @@ export const AgentSummarySchema = z.object({
    archivedAt: z.string().nullable().optional(),
    background: z.boolean().optional(),
    labels: z.record(z.string(), z.string()),
@@ -526,7 +545,7 @@ index a183d37a1..cc6b01c19 100644
  });
  
  export type AgentSummary = z.infer<typeof AgentSummarySchema>;
-@@ -2390,10 +2392,23 @@ export const ProviderUsageListRequestMessageSchema = z.object({
+@@ -2392,10 +2394,23 @@ export const ProviderUsageListRequestMessageSchema = z.object({
    requestId: z.string(),
  });
  
@@ -550,7 +569,7 @@ index a183d37a1..cc6b01c19 100644
  });
  
  export const UsageListReportsRequestMessageSchema = z.object({
-@@ -4928,6 +4943,8 @@ export const ServerInfoStatusPayloadSchema = z
+@@ -4958,6 +4973,8 @@ export const ServerInfoStatusPayloadSchema = z
          projectGroups: z.boolean().optional(),
          // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
          agentSummaries: z.boolean().optional(),
@@ -560,7 +579,7 @@ index a183d37a1..cc6b01c19 100644
          worktreeRestore: z.boolean().optional(),
          // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
 diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
-index 6813234f9..59c31639a 100644
+index 7f9f20212..097840f8f 100644
 --- a/packages/server/src/server/agent/directory.test.ts
 +++ b/packages/server/src/server/agent/directory.test.ts
 @@ -4,7 +4,12 @@ import { homedir, tmpdir } from "node:os";
@@ -789,10 +808,10 @@ index 730798c49..f4d5b662e 100644
        await yieldToEventLoop();
      } while (after);
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 30fb9f246..66dc6af9f 100644
+index 3d8a4fc45..82825d14c 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -9041,9 +9041,11 @@ export class Session {
+@@ -9087,9 +9087,11 @@ export class Session {
    }
  
    /** Workspaces whose project exists, and projectless ones for a client that knows them. */
@@ -806,7 +825,7 @@ index 30fb9f246..66dc6af9f 100644
        this.projectRegistry.list(),
      ]);
      const projectIds = new Set(projects.map((project) => project.projectId));
-@@ -9059,9 +9061,12 @@ export class Session {
+@@ -9105,9 +9107,12 @@ export class Session {
    private async handleListAgentSummaries(
      request: Extract<SessionInboundMessage, { type: "agent.summaries.list.request" }>,
    ): Promise<void> {
@@ -822,10 +841,10 @@ index 30fb9f246..66dc6af9f 100644
          // The type of a message has no place for text; it is read as the array it stands for.
          const agents = batch as AgentSummary[];
 diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
-index be3ed86ea..d6cc04ef4 100644
+index b2dc59b22..2540f8f8d 100644
 --- a/packages/server/src/server/session.workspaces.test.ts
 +++ b/packages/server/src/server/session.workspaces.test.ts
-@@ -3502,7 +3502,7 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
+@@ -3512,7 +3512,7 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
  /** A session over real agent storage, for history: the database answers its reads. */
  function databaseAgentSession(
    registeredProviders: string[],
@@ -834,7 +853,7 @@ index be3ed86ea..d6cc04ef4 100644
  ) {
    const agentStorage = new AgentStorage(
      path.join(tmpdir(), `agent-history-${randomUUID()}`),
-@@ -3614,6 +3614,91 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
+@@ -3624,6 +3624,91 @@ test("agent.summaries.list lists the agents fetch_agents pages through, without
    expect(agentIdsFromEntries(paged.entries).toSorted()).toEqual(ids);
  });
  
@@ -973,10 +992,10 @@ index 7a8b12c1c..be739972b 100644
    async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
      return queryListed(this, (table) => table.readArchived(query));
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index adc84b5a0..64b4b4642 100644
+index 131d06802..90e07ce02 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -3788,6 +3788,8 @@ export class VoiceAssistantWebSocketServer {
+@@ -3795,6 +3795,8 @@ export class VoiceAssistantWebSocketServer {
          projectGroups: true,
          // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
          agentSummaries: true,
