@@ -4,11 +4,11 @@ Date: Thu, 10 Sep 2026 22:22:41 +0000
 Subject: [PATCH] fix(docker): add oh-my-pi omp Docker mod
 
 
-diff --git a/docs/docker.md b/docs/docker.md
-index f74a19056..194773242 100644
---- a/docs/docker.md
-+++ b/docs/docker.md
-@@ -115,9 +115,9 @@ requires a key.
+diff --git a/docker/fork-image.md b/docker/fork-image.md
+index ce28ab13b..292b03188 100644
+--- a/docker/fork-image.md
++++ b/docker/fork-image.md
+@@ -70,9 +70,9 @@ The image defaults:
  
  ## Installing Agents
  
@@ -21,7 +21,7 @@ index f74a19056..194773242 100644
  
  Use Docker Mods to install agent CLIs at container startup:
  
-@@ -147,12 +147,17 @@ Available mod tags:
+@@ -102,12 +102,17 @@ Available mod tags:
  | `copilot`     | `@github/copilot`                 | `copilot`  |
  | `opencode`    | `opencode-ai`                     | `opencode` |
  | `pi`          | `@earendil-works/pi-coding-agent` | `pi`       |

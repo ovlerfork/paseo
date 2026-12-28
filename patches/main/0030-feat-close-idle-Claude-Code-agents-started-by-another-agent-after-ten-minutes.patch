@@ -11,38 +11,25 @@ what its provider holds only in the running process, such as the output of a
 finished background command in Codex.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index 4ff51d69e..b5cff188d 100644
+index 8f593518b..eeae6ecb1 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
-@@ -50,8 +50,10 @@ Reload releases the old runtime before resuming its durable session: an idle pro
- still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
- replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
+@@ -5,8 +5,8 @@ Cross-cutting invariants for agent state, recovery, residency, parentage, settle
+ ## Recovery, residency, and cancellation
  
--Settled resumable runtimes (`idle` or `error`) without pending work are collected after one hour
--without activity, checked once a minute. Collection releases the process and preserves the agent's
-+Settled resumable runtimes (`idle` or `error`) without pending work are collected after an idle
-+period without activity, checked once a minute: 10 minutes for a Claude Code agent (the built-in
-+`claude` provider) that another agent started (it has a `parentAgentId`), one hour for the rest.
-+Collection releases the process and preserves the agent's
- persisted record, error attention and details, timeline, relationships, and resumable provider
- session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in host
- config to disable automatic collection. The host setting applies immediately; config-file edits apply
-@@ -65,8 +67,8 @@ A settled managed child can still own background work.
+ - **Restart recovery:** Off by default (`agents.resumeOnStartup`). Selects `running`-only candidates before anything repairs persisted status. Continuation is best-effort (a crash between saving intent and dispatching can lose or repeat a turn). Disabling recovery consumes pending intent; re-enabling does not revive old work.
+-- **Idle runtime cleanup:** `closed` means resumable without a live runtime, not archived or deleted. Reload closes the old runtime before resuming because an idle provider can hold an exclusive writer lock; close failure retains the runtime and blocks replacement.
+-- **Provider veto rules:** Optional `canStopRuntime()` can only veto collection (errors and timeouts keep ownership); returning `true` cannot override daemon blockers. A fresh idle hour starts once protected work ends, with no deadline overriding a veto.
++- **Idle runtime cleanup:** `closed` means resumable without a live runtime, not archived or deleted. The idle period is 10 minutes for an agent of the built-in `claude` provider with a `parentAgentId` and one hour for every other agent. Reload closes the old runtime before resuming because an idle provider can hold an exclusive writer lock; close failure retains the runtime and blocks replacement.
++- **Provider veto rules:** Optional `canStopRuntime()` can only veto collection (errors and timeouts keep ownership); returning `true` cannot override daemon blockers. A fresh idle period starts once protected work ends, with no deadline overriding a veto.
+ - **Cancellation contract:** `AgentSession` interrupt is idempotent and resolves only when the prior foreground turn can no longer run. If interruption rejects or times out, keep the active turn; accepting new work after an ambiguous interrupt creates a split-brain session.
+ - **Process ownership on connect:** Provider `connect()` must dispose any process it spawned if initialization, resume, or hydration fails before registration with `AgentManager`.
  
- The daemon baseline always applies. An optional provider `canStopRuntime()` adds a veto: false,
- errors and timeouts retain ownership, while true cannot override daemon blockers. Without a provider
--check, the baseline decides collection after the same one-hour idle period. Once protected work
--finishes, a fresh idle hour starts. There is no deadline that overrides a veto.
-+check, the baseline decides collection after the same idle period. Once protected work
-+finishes, a fresh idle period starts. There is no deadline that overrides a veto.
- 
- The `idle-runtime-cleanup/` module owns the clocks, eligibility policy and sweep lifetime.
- AgentManager supplies captured runtime capabilities and owns atomic revalidation and shutdown.
 diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
-index 4b655b729..86dae5781 100644
+index 97e0ba905..c996e2e4d 100644
 --- a/packages/app/src/i18n/resources/ar.ts
 +++ b/packages/app/src/i18n/resources/ar.ts
-@@ -3845,7 +3845,7 @@ export const ar: TranslationResources = {
+@@ -4094,7 +4094,7 @@ export const ar: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "تحرير الوكلاء الخاملين",
@@ -52,10 +39,10 @@ index 4b655b729..86dae5781 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index d39ee3bd3..7548a0876 100644
+index e57acf9d2..ca065b794 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -3941,7 +3941,7 @@ export const en = {
+@@ -4153,7 +4153,7 @@ export const en = {
          },
          idleRuntimeCleanup: {
            title: "Release idle agents",
@@ -65,10 +52,10 @@ index d39ee3bd3..7548a0876 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
-index 03e80a746..5ac2917d5 100644
+index 26f035db7..12244cebd 100644
 --- a/packages/app/src/i18n/resources/es.ts
 +++ b/packages/app/src/i18n/resources/es.ts
-@@ -3852,7 +3852,7 @@ export const es: TranslationResources = {
+@@ -4054,7 +4054,7 @@ export const es: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "Liberar agentes inactivos",
@@ -78,10 +65,10 @@ index 03e80a746..5ac2917d5 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 582c5e889..9941998a0 100644
+index 29685878c..c39d926e7 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -3930,7 +3930,7 @@ export const fr: TranslationResources = {
+@@ -4139,7 +4139,7 @@ export const fr: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "Libérer les agents inactifs",
@@ -91,10 +78,10 @@ index 582c5e889..9941998a0 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
-index 7004eb39a..7a41fd4cc 100644
+index cfdbf99aa..756ef31c9 100644
 --- a/packages/app/src/i18n/resources/ja.ts
 +++ b/packages/app/src/i18n/resources/ja.ts
-@@ -3815,7 +3815,7 @@ export const ja: TranslationResources = {
+@@ -4031,7 +4031,7 @@ export const ja: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "アイドル状態のエージェントを解放",
@@ -104,10 +91,10 @@ index 7004eb39a..7a41fd4cc 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index d6c75bf1b..9280aa886 100644
+index 4648db1fd..936808ec4 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -3861,7 +3861,7 @@ export const ko: TranslationResources = {
+@@ -4070,7 +4070,7 @@ export const ko: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "유휴 에이전트 해제",
@@ -117,10 +104,10 @@ index d6c75bf1b..9280aa886 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
-index 7f03ead8b..9b6f6a757 100644
+index d6155b772..cc24b1a51 100644
 --- a/packages/app/src/i18n/resources/pt-BR.ts
 +++ b/packages/app/src/i18n/resources/pt-BR.ts
-@@ -3834,7 +3834,7 @@ export const ptBR: TranslationResources = {
+@@ -4034,7 +4034,7 @@ export const ptBR: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "Liberar agentes ociosos",
@@ -130,10 +117,10 @@ index 7f03ead8b..9b6f6a757 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index a345b18b1..e271d98a1 100644
+index d4c7516df..bb48c2944 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -3900,7 +3900,7 @@ export const ru: TranslationResources = {
+@@ -4127,7 +4127,7 @@ export const ru: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "Освобождать неактивных агентов",
@@ -143,10 +130,10 @@ index a345b18b1..e271d98a1 100644
          },
        },
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index a55bdee4b..ece7b7150 100644
+index da5d8da1e..a9fbf48e7 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -3790,7 +3790,7 @@ export const zhCN: TranslationResources = {
+@@ -4009,7 +4009,7 @@ export const zhCN: TranslationResources = {
          },
          idleRuntimeCleanup: {
            title: "释放空闲智能体",

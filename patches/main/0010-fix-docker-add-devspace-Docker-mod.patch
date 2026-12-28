@@ -4,11 +4,11 @@ Date: Mon, 14 Sep 2026 14:57:13 +0000
 Subject: [PATCH] fix(docker): add devspace Docker mod
 
 
-diff --git a/docs/docker.md b/docs/docker.md
-index 15e80b995..36226d817 100644
---- a/docs/docker.md
-+++ b/docs/docker.md
-@@ -166,6 +166,27 @@ and the base image already ships Node, pnpm, and uv, so they need no mod.
+diff --git a/docker/fork-image.md b/docker/fork-image.md
+index 8b0526f6a..d72d92181 100644
+--- a/docker/fork-image.md
++++ b/docker/fork-image.md
+@@ -121,6 +121,27 @@ and the base image already ships Node, pnpm, and uv, so they need no mod.
  `amp-acp` is only the ACP adapter; the mod also installs the Amp CLI, and the
  user still has to run `amp login` inside the container.
  

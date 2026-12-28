@@ -6,10 +6,10 @@ Subject: [PATCH] Configure sidebar expansion around task activity
 Collapse idle sidebar sections and expand running task branches by default. Keep a manual fold until the branch's activity changes, and keep the branch being viewed open until navigation moves elsewhere, including while the sidebar is hidden. Expansion settings persist and are edited from the Workspaces header context menu.
 
 diff --git a/packages/app/src/components/sidebar/phone/index.browser.test.tsx b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
-index 60667cab5..c5b30315a 100644
+index 481da3c45..e0d7b9ba0 100644
 --- a/packages/app/src/components/sidebar/phone/index.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/phone/index.browser.test.tsx
-@@ -45,6 +45,8 @@ import { WindowLayoutContext } from "@/window-layout/context";
+@@ -46,6 +46,8 @@ import { WindowLayoutContext } from "@/window-layout/context";
  import { usePanelStore } from "@/stores/panel-store";
  import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
  import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -18,7 +18,7 @@ index 60667cab5..c5b30315a 100644
  import { useSidebarViewStore } from "@/stores/sidebar-view-store";
  import { seedSessionWorkspaces } from "@/test/seed-session";
  import { useUsageSummaryLines } from "@/usage/summary-lines";
-@@ -98,6 +100,10 @@ beforeEach(() => {
+@@ -99,6 +101,10 @@ beforeEach(() => {
    vi.stubGlobal("React", React);
    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
    pointerControl = createControllablePointerSource();
@@ -31,10 +31,10 @@ index 60667cab5..c5b30315a 100644
  const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 diff --git a/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
 new file mode 100644
-index 000000000..b31e55a86
+index 000000000..21f63baca
 --- /dev/null
 +++ b/packages/app/src/components/sidebar/sidebar-expansion-menu.test.tsx
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +/** @vitest-environment jsdom */
 +import React from "react";
 +import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -51,7 +51,8 @@ index 000000000..b31e55a86
 +    removeItem: vi.fn(),
 +  },
 +}));
-+vi.mock("react-i18next", () => ({
++vi.mock("react-i18next", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("react-i18next")>()),
 +  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 +}));
 +vi.mock("@/actions", () => ({
@@ -210,10 +211,10 @@ index 000000000..dc5a2903d
 +  );
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
-index 830e0a304..c579003f6 100644
+index 3e847f825..84bcd8f12 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/mobile-cleanup.browser.test.tsx
-@@ -19,6 +19,8 @@ import { CompactViewportContext } from "@/shell-layout/viewport-context";
+@@ -20,6 +20,8 @@ import { CompactViewportContext } from "@/shell-layout/viewport-context";
  import { ViewportProvider } from "@/shell-layout/viewport-provider";
  import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
  import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -222,7 +223,7 @@ index 830e0a304..c579003f6 100644
  import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
  import { useSidebarViewStore } from "@/stores/sidebar-view-store";
  import { seedRuntimeWorkspaces } from "@/test/seed-session";
-@@ -36,6 +38,10 @@ beforeAll(async () => {
+@@ -37,6 +39,10 @@ beforeAll(async () => {
  beforeEach(() => {
    vi.stubGlobal("React", React);
    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -639,10 +640,10 @@ index 000000000..c8b195d71
 +  return null;
 +}
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
-index 4f2d07478..f76ca5447 100644
+index c6d20865d..22af973ea 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/sidebar-header.tsx
-@@ -23,6 +23,7 @@ import {
+@@ -22,6 +22,7 @@ import {
    SidebarInlineChevron,
    sidebarGroupStyles,
  } from "@/components/sidebar/sidebar-group-header";
@@ -650,7 +651,7 @@ index 4f2d07478..f76ca5447 100644
  import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
  import {
    getSidebarBackdropStyle,
-@@ -205,7 +206,7 @@ function SectionLevelHeader({
+@@ -204,7 +205,7 @@ function SectionLevelHeader({
      onToggleFold(header.fold);
    }, [header.fold, onToggleFold]);
  
@@ -659,7 +660,7 @@ index 4f2d07478..f76ca5447 100644
      <SidebarSectionHeader
        title={header.title}
        collapsed={header.collapsed}
-@@ -218,6 +219,11 @@ function SectionLevelHeader({
+@@ -217,6 +218,11 @@ function SectionLevelHeader({
        testID={header.testID}
      />
    );
@@ -672,10 +673,10 @@ index 4f2d07478..f76ca5447 100644
  
  function GroupLevelHeader({
 diff --git a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
-index 29aa46065..ff332e6dc 100644
+index 75aba4107..458e75362 100644
 --- a/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
 +++ b/packages/app/src/components/sidebar/workspaces/internal/switch-regression.browser.test.tsx
-@@ -52,6 +52,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
+@@ -54,6 +54,8 @@ import { useSidebarSelectionStore } from "@/sidebar-selection";
  import type { MobilePanelSelection } from "@/stores/panel-store";
  import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
  import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -684,7 +685,7 @@ index 29aa46065..ff332e6dc 100644
  import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
  import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
  import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
-@@ -69,6 +71,10 @@ beforeAll(async () => {
+@@ -72,6 +74,10 @@ beforeAll(async () => {
  beforeEach(() => {
    vi.stubGlobal("React", React);
    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -695,10 +696,10 @@ index 29aa46065..ff332e6dc 100644
  });
  
  const SERVER_A = "srv-switch-a";
-@@ -1113,13 +1119,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+@@ -1121,13 +1127,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
      await page.viewport(390, 844);
      const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
-     seedHosts(input.hosts, { groupMode: input.groupMode });
+     await seedHosts(input.hosts, { groupMode: input.groupMode });
 -    if (input.collapsedProjectKeys) {
 -      act(() => {
 -        useSidebarCollapsedSectionsStore.setState({
@@ -709,7 +710,7 @@ index 29aa46065..ff332e6dc 100644
  
      let setActive!: (active: boolean) => void;
      let visualRenders = 0;
-@@ -1184,6 +1183,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
+@@ -1192,6 +1191,14 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
      await expect
        .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
        .not.toBeNull();

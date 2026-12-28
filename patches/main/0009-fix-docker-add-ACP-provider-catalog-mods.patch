@@ -4,11 +4,11 @@ Date: Thu, 10 Sep 2026 22:33:56 +0000
 Subject: [PATCH] fix(docker): add ACP provider catalog mods
 
 
-diff --git a/docs/docker.md b/docs/docker.md
-index 194773242..15e80b995 100644
---- a/docs/docker.md
-+++ b/docs/docker.md
-@@ -138,7 +138,7 @@ daemon. A configured mod failure stops startup by default so missing agent CLIs
+diff --git a/docker/fork-image.md b/docker/fork-image.md
+index 292b03188..8b0526f6a 100644
+--- a/docker/fork-image.md
++++ b/docker/fork-image.md
+@@ -93,7 +93,7 @@ daemon. A configured mod failure stops startup by default so missing agent CLIs
  do not go unnoticed. Set `DOCKER_MODS_STRICT=false` to log mod failures and keep
  starting the daemon.
  
@@ -17,7 +17,7 @@ index 194773242..15e80b995 100644
  
  | Mod tag       | Package                           | Binary     |
  | ------------- | --------------------------------- | ---------- |
-@@ -149,6 +149,23 @@ Available mod tags:
+@@ -104,6 +104,23 @@ Available mod tags:
  | `pi`          | `@earendil-works/pi-coding-agent` | `pi`       |
  | `omp`         | `@oh-my-pi/pi-coding-agent`       | `omp`      |
  

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 13:12:06 +0000
+Date: Thu, 24 Dec 2026 13:06:44 +0000
 Subject: [PATCH] feat: tell a Codex agent about background output it did not
  read
 
@@ -34,28 +34,20 @@ or the turn that took the message back, and get the replies of all turns
 they have not heard about, but not those they have.
 
 diff --git a/docs/agent-lifecycle.md b/docs/agent-lifecycle.md
-index 380e14c65..e3a45dabf 100644
+index eeae6ecb1..a2010db5d 100644
 --- a/docs/agent-lifecycle.md
 +++ b/docs/agent-lifecycle.md
-@@ -82,6 +82,8 @@ Provider checks follow the signals their runtimes expose:
-   demonstrate support by emitting one. Unknown versions stay resident until then.
- - Codex queries background terminals for loaded threads, including native children, and protects
-   pending provider requests. App servers without the terminal-list RPC stay resident.
-+  Output and replies the agent has not received do not keep a session open; the agent gets
-+  [a message](#unread-background-results) about them.
- - OpenCode checks active executions and descendants. V1 checks PTYs; v2 also checks shell and
-   inbox inventories. The shared server remains leased while a session vetoes collection. V2 lets
-   another session's execution veto only when releasing the lease would stop the server; the shared
-@@ -109,6 +111,59 @@ work is gone. Report that exit as a turn failure so the agent lands in `error` w
- Claude and OMP report exits between turns. OMP relaunches from its session file on the next prompt;
- the unfinished turn is lost.
+@@ -10,6 +10,60 @@ Cross-cutting invariants for agent state, recovery, residency, parentage, settle
+ - **Cancellation contract:** `AgentSession` interrupt is idempotent and resolves only when the prior foreground turn can no longer run. If interruption rejects or times out, keep the active turn; accepting new work after an ambiguous interrupt creates a split-brain session.
+ - **Process ownership on connect:** Provider `connect()` must dispose any process it spawned if initialization, resume, or hydration fails before registration with `AgentManager`.
  
-+### Unread background results
++## Unread background results
 +
 +Two results of background work can stay in the Codex process without the agent knowing: the output of
 +a command that ended, and a sub-agent's reply that arrived after the parent's last model request. The
 +daemon sends the agent one message about them. For a command it gives the session id, exit code and
 +command line, without the output. For a sub-agent it contains the reply, up to 10,000 characters.
++Unread results do not keep the session open.
 +
 +`providers/codex/unread-results.ts` decides what is unread:
 +
@@ -103,37 +95,22 @@ index 380e14c65..e3a45dabf 100644
 +  is, nothing is sent about the results that had to be looked up, and the daemon logs why. Results that
 +  arrived after a completed turn are still announced.
 +
- ### Cancellation
+ ## Relationships
  
- Provider interruption is idempotent at the `AgentSession` boundary. It resolves when the prior
-@@ -467,7 +522,8 @@ child's lifecycle, because the track is where a failed child stays visible.
- 
- The queue track is the list above the composer of the messages the host holds for the open agent
- (`packages/app/src/composer/queue/`). One list covers every sender, in the order the host sends
--them: your queued prompts, agent messages, finish notifications, and change-request updates.
-+them: your queued prompts, agent messages, finish notifications, change-request updates, and messages
-+about unread background results.
- 
- The host owns the [queue](#relationships). `packages/app/src/agent-queue/` reads it as the open
- agent's `agent.queue` synced collection through `packages/app/src/sync/`, subscribed while the
+ - **Tab vs archive split:** Closing a root-agent tab archives globally. Closing a subagent tab is layout-only (clears that client's `paseo.open-agent-tab.<client-id>` label). Parent archive detaches instead of cascading any child in another workspace or with any `true` open-tab label.
 diff --git a/docs/timeline-sync.md b/docs/timeline-sync.md
-index 1ea56f871..711075b09 100644
+index a87cc9dd1..b6b5149bd 100644
 --- a/docs/timeline-sync.md
 +++ b/docs/timeline-sync.md
-@@ -412,9 +412,10 @@ The daemon decides whether a delivery is a message or a tool call, and clients r
- - A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
-   wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
- - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
--  `agent_closed`), schedule fires (`heartbeat`), and change-request updates
--  are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and
--  the icon. Clients render the heading from the tool name, so no notification event reaches them.
-+  `agent_closed`), schedule fires (`heartbeat`), change-request updates, and messages about unread
-+  background results (`unread_command_output`) are plain tool calls. `plain_text` detail carries the
-+  sender in `label`, the body in `text`, and the icon. Clients render the heading from the tool name,
-+  so no notification event reaches them.
+@@ -35,7 +35,7 @@ History is stored in `paseo.db` ([data-model.md](data-model.md#daemon-database))
+ - **Canonical identity:** Accepted human prompts carrying `clientMessageId` record that exact ID as the immutable wire `messageId`. The daemon stamps `author` from the session account, never the request.
+ - **Liveness carry-over:** `nextTurnPending: true` keeps turn liveness active across queued follow-up drain until the claim releases.
+ - **Trailing message markers:** Delivered text starts at character 0 (preserving slash commands), unescaped, with a trailing `<paseo-message ... length="N"/>` marker bounded from the end. Legacy leading `<paseo-system>` envelopes remain behind `COMPAT(leadingPaseoSystemEnvelope)`.
+-- **Message vs tool call:** Peer messages (`agent_message`) and notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`, `heartbeat`, change-request updates) are tool calls, never `user_message.author`. Register new turn-triggering tool names in `isTimelineTurnTrigger`.
++- **Message vs tool call:** Peer messages (`agent_message`) and notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`, `heartbeat`, change-request updates, `unread_command_output`) are tool calls, never `user_message.author`. Register new turn-triggering tool names in `isTimelineTurnTrigger`.
  
- `isTimelineTurnTrigger` (`packages/protocol/src/timeline-turn.ts`) lists the delivered tool names that
- start a turn. Add a name there when the daemon projects a new delivery. Rows that older daemons stored
+ ## Selective delivery
+ 
 diff --git a/packages/app/src/composer/queue/track.tsx b/packages/app/src/composer/queue/track.tsx
 index 0a2ae80ce..f1e5d62a6 100644
 --- a/packages/app/src/composer/queue/track.tsx
@@ -226,10 +203,10 @@ index 82def66fe..e7ecd2800 100644
      return { icon: "agent", label: t("composer.queue.sentBy", { title }), preview };
    }
 diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
-index 3a2019033..0c42fd375 100644
+index b66542ce8..fc091eb75 100644
 --- a/packages/app/src/i18n/resources/ar.ts
 +++ b/packages/app/src/i18n/resources/ar.ts
-@@ -272,6 +272,7 @@ export const ar: TranslationResources = {
+@@ -281,6 +281,7 @@ export const ar: TranslationResources = {
        agentClosed: "أُغلق {{title}}",
        changeRequestUpdate: "تحديث PR",
        changeRequestUpdate_mr: "تحديث MR",
@@ -238,10 +215,10 @@ index 3a2019033..0c42fd375 100644
        attachmentCount_one: "المرفقات: {{count}}",
        attachmentCount_zero: "المرفقات: {{count}}",
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index a2a7c499f..e5bd8cb70 100644
+index c5d783e14..689294589 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -270,6 +270,7 @@ export const en = {
+@@ -279,6 +279,7 @@ export const en = {
        agentClosed: "{{title}} closed",
        changeRequestUpdate: "PR update",
        changeRequestUpdate_mr: "MR update",
@@ -250,10 +227,10 @@ index a2a7c499f..e5bd8cb70 100644
        attachmentCount_one: "{{count}} attachment",
        attachmentCount_other: "{{count}} attachments",
 diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
-index 401a31967..c0f3b15f8 100644
+index 4b668f7bb..ce4cade62 100644
 --- a/packages/app/src/i18n/resources/es.ts
 +++ b/packages/app/src/i18n/resources/es.ts
-@@ -273,6 +273,7 @@ export const es: TranslationResources = {
+@@ -282,6 +282,7 @@ export const es: TranslationResources = {
        agentClosed: "{{title}} se cerró",
        changeRequestUpdate: "Actualización de PR",
        changeRequestUpdate_mr: "Actualización de MR",
@@ -262,10 +239,10 @@ index 401a31967..c0f3b15f8 100644
        attachmentCount_one: "{{count}} adjunto",
        attachmentCount_other: "{{count}} adjuntos",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index b9307df17..c7213af92 100644
+index 811ee2628..e2646312d 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -274,6 +274,7 @@ export const fr: TranslationResources = {
+@@ -283,6 +283,7 @@ export const fr: TranslationResources = {
        agentClosed: "{{title}} s'est fermé",
        changeRequestUpdate: "Mise à jour de PR",
        changeRequestUpdate_mr: "Mise à jour de MR",
@@ -274,10 +251,10 @@ index b9307df17..c7213af92 100644
        attachmentCount_one: "{{count}} pièce jointe",
        attachmentCount_other: "{{count}} pièces jointes",
 diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
-index 52219995f..ce00ec28a 100644
+index f76ed046a..c3beb6efa 100644
 --- a/packages/app/src/i18n/resources/ja.ts
 +++ b/packages/app/src/i18n/resources/ja.ts
-@@ -273,6 +273,7 @@ export const ja: TranslationResources = {
+@@ -282,6 +282,7 @@ export const ja: TranslationResources = {
        agentClosed: "{{title}} が終了",
        changeRequestUpdate: "PR の更新",
        changeRequestUpdate_mr: "MR の更新",
@@ -286,10 +263,10 @@ index 52219995f..ce00ec28a 100644
        attachmentCount_one: "添付 {{count}} 件",
        attachmentCount_other: "添付 {{count}} 件",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 73cf6eb28..be75cdc2c 100644
+index e61e7f0d1..0483d28a7 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -272,6 +272,7 @@ export const ko: TranslationResources = {
+@@ -281,6 +281,7 @@ export const ko: TranslationResources = {
        agentClosed: "{{title}} 종료됨",
        changeRequestUpdate: "PR 업데이트",
        changeRequestUpdate_mr: "MR 업데이트",
@@ -298,10 +275,10 @@ index 73cf6eb28..be75cdc2c 100644
        attachmentCount_one: "첨부 파일 {{count}}개",
        attachmentCount_other: "첨부 파일 {{count}}개",
 diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
-index b9c985f4a..e55a5a006 100644
+index 75f43d0f2..f58abd95e 100644
 --- a/packages/app/src/i18n/resources/pt-BR.ts
 +++ b/packages/app/src/i18n/resources/pt-BR.ts
-@@ -273,6 +273,7 @@ export const ptBR: TranslationResources = {
+@@ -282,6 +282,7 @@ export const ptBR: TranslationResources = {
        agentClosed: "{{title}} foi encerrado",
        changeRequestUpdate: "Atualização de PR",
        changeRequestUpdate_mr: "Atualização de MR",
@@ -310,10 +287,10 @@ index b9c985f4a..e55a5a006 100644
        attachmentCount_one: "{{count}} anexo",
        attachmentCount_other: "{{count}} anexos",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index 7a1f54681..cd6f3d8ca 100644
+index 293a667a7..e0f15a302 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -273,6 +273,7 @@ export const ru: TranslationResources = {
+@@ -282,6 +282,7 @@ export const ru: TranslationResources = {
        agentClosed: "{{title}}: закрыт",
        changeRequestUpdate: "Обновление PR",
        changeRequestUpdate_mr: "Обновление MR",
@@ -322,10 +299,10 @@ index 7a1f54681..cd6f3d8ca 100644
        attachmentCount_one: "Вложений: {{count}}",
        attachmentCount_few: "Вложений: {{count}}",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index e56c705ae..8ca248ff0 100644
+index 75ce83e95..6cf13e1c1 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -272,6 +272,7 @@ export const zhCN: TranslationResources = {
+@@ -281,6 +281,7 @@ export const zhCN: TranslationResources = {
        agentClosed: "{{title}} 已关闭",
        changeRequestUpdate: "PR 更新",
        changeRequestUpdate_mr: "MR 更新",
@@ -334,10 +311,10 @@ index e56c705ae..8ca248ff0 100644
        attachmentCount_one: "{{count}} 个附件",
        attachmentCount_other: "{{count}} 个附件",
 diff --git a/packages/app/src/timeline/session-stream-reducers.ts b/packages/app/src/timeline/session-stream-reducers.ts
-index e2d3ae931..dea7e5222 100644
+index 66ddd346b..5e80e4855 100644
 --- a/packages/app/src/timeline/session-stream-reducers.ts
 +++ b/packages/app/src/timeline/session-stream-reducers.ts
-@@ -2110,7 +2110,11 @@ interface StreamStatePatch {
+@@ -1321,7 +1321,11 @@ interface StreamStatePatch {
    taskSnapshot?: TodoEntry[];
  }
  
@@ -351,10 +328,10 @@ index e2d3ae931..dea7e5222 100644
  function extractDeliveredQueueMessageIds(events: readonly AgentStreamReducerEvent[]): string[] {
    const ids: string[] = [];
 diff --git a/packages/app/src/timeline/viewed-timeline-sync.ts b/packages/app/src/timeline/viewed-timeline-sync.ts
-index 8a06bb07b..3875a6ac3 100644
+index 916525094..ec314188b 100644
 --- a/packages/app/src/timeline/viewed-timeline-sync.ts
 +++ b/packages/app/src/timeline/viewed-timeline-sync.ts
-@@ -737,7 +737,8 @@ function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]):
+@@ -801,7 +801,8 @@ function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]):
    if (event.item.type === "tool_call") {
      return (
        event.item.callId.startsWith("paseo-agent-message:") ||
@@ -400,10 +377,10 @@ index 765222f77..14ce0d8eb 100644
        expect(QueuedMessageSenderSchema.parse(sender)).toEqual(sender);
      }
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index 777902ceb..94e11a125 100644
+index 6c4f89120..6cd66dbda 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
-@@ -2439,6 +2439,7 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
+@@ -2545,6 +2545,7 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
      kind: z.literal("change_request_update"),
      url: z.string(),
    }),
@@ -427,7 +404,7 @@ index 14109e3ed..88247456f 100644
    // Schedules and heartbeats
    create_schedule: {
 diff --git a/packages/protocol/src/timeline-turn.test.ts b/packages/protocol/src/timeline-turn.test.ts
-index a00053b0e..583b10753 100644
+index a71ab742d..5177b1d68 100644
 --- a/packages/protocol/src/timeline-turn.test.ts
 +++ b/packages/protocol/src/timeline-turn.test.ts
 @@ -9,6 +9,7 @@ describe("timeline turn triggers", () => {
@@ -439,10 +416,10 @@ index a00053b0e..583b10753 100644
      expect(isTimelineTurnTrigger({ type: "tool_call", name })).toBe(true);
    });
 diff --git a/packages/protocol/src/timeline-turn.ts b/packages/protocol/src/timeline-turn.ts
-index e2ef30443..d9c38a053 100644
+index 96a84d97a..62144d664 100644
 --- a/packages/protocol/src/timeline-turn.ts
 +++ b/packages/protocol/src/timeline-turn.ts
-@@ -20,6 +20,7 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
+@@ -31,6 +31,7 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
    "agent_errored",
    "agent_needs_permission",
    "agent_closed",
@@ -472,10 +449,10 @@ index 56e5c3d8d..cbe29ab7f 100644
      return {
        displayName: "Terminal",
 diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
-index 90d0e425d..1255e0d08 100644
+index f95cedc82..34c7abca7 100644
 --- a/packages/server/src/server/agent/agent-manager.ts
 +++ b/packages/server/src/server/agent/agent-manager.ts
-@@ -155,6 +155,7 @@ import {
+@@ -180,6 +180,7 @@ import {
    projectAgentMessages,
    type AgentPromptSource,
  } from "./agent-messages/index.js";
@@ -483,7 +460,7 @@ index 90d0e425d..1255e0d08 100644
  import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
  import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
  import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
-@@ -1394,6 +1395,8 @@ export class AgentManager {
+@@ -1636,6 +1637,8 @@ export class AgentManager {
    private readonly runningProviderSubagents = new Map<string, Set<string>>();
    private readonly backgroundWork = new AgentBackgroundWorkStore();
    private awaitedAgents?: AwaitedAgents;
@@ -492,7 +469,7 @@ index 90d0e425d..1255e0d08 100644
    private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
    private readonly sessionEventTails = new Map<string, Promise<void>>();
    private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
-@@ -2496,7 +2499,52 @@ export class AgentManager {
+@@ -2927,7 +2930,52 @@ export class AgentManager {
  
    /** The live session started work that will start another turn by itself. */
    hasPendingWakeup(agentId: string): boolean {
@@ -546,7 +523,7 @@ index 90d0e425d..1255e0d08 100644
    }
  
    private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
-@@ -5672,6 +5720,7 @@ export class AgentManager {
+@@ -6259,6 +6307,7 @@ export class AgentManager {
          return;
        }
        const { turnId, effectivePrompt } = startedTurn;
@@ -554,17 +531,17 @@ index 90d0e425d..1255e0d08 100644
  
        agent.pendingTurnClaim = null;
        const turnStartedAt = new Date();
-@@ -5910,6 +5959,9 @@ export class AgentManager {
-   }
- 
-   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
+@@ -6512,6 +6561,9 @@ export class AgentManager {
+     startedAt: Date,
+     caller?: DaemonCaller,
+   ): void {
 +    if (agent.lastSettledTurnId) {
 +      this.runs.noteFollowUpTurn(agent.id, turnId, agent.lastSettledTurnId);
 +    }
      agent.activeTurnId = turnId;
      agent.activeTurnStartedAt = startedAt;
-   }
-@@ -6949,12 +7001,31 @@ export class AgentManager {
+     agent.turnCallers.set(turnId, caller ?? SYSTEM_PLUGIN_CALLER);
+@@ -7627,12 +7679,31 @@ export class AgentManager {
      }
    }
  
@@ -598,7 +575,7 @@ index 90d0e425d..1255e0d08 100644
    }
  
    private getLastAssistantMessageFromTimeline(
-@@ -7898,6 +7969,12 @@ export class AgentManager {
+@@ -8581,6 +8652,12 @@ export class AgentManager {
        this.publishBackgroundWork(agent.id, items);
        return;
      }
@@ -611,9 +588,9 @@ index 90d0e425d..1255e0d08 100644
      // Resolve notice membership before selecting the foreground run's waiters.
      if (event.type === "timeline" && event.item.type === "notification") {
        event = attachManagedTurnIdentity(agent, event, false).event;
-@@ -8129,6 +8206,14 @@ export class AgentManager {
-     });
- 
+@@ -8866,6 +8943,14 @@ export class AgentManager {
+       streamCaller,
+     } = params;
      let wakeQueuedFollowUp = false;
 +    if (
 +      event.type === "turn_completed" &&
@@ -627,10 +604,10 @@ index 90d0e425d..1255e0d08 100644
        wakeQueuedFollowUp = this.finalizeStreamTurn({
          agent,
 diff --git a/packages/server/src/server/agent/agent-messages/delivery.ts b/packages/server/src/server/agent/agent-messages/delivery.ts
-index 1b5f25ed3..86648f93f 100644
+index f2188c4d5..f071f8332 100644
 --- a/packages/server/src/server/agent/agent-messages/delivery.ts
 +++ b/packages/server/src/server/agent/agent-messages/delivery.ts
-@@ -276,7 +276,10 @@ export interface AgentMessageDelivery {
+@@ -369,7 +369,10 @@ export interface AgentMessageDelivery {
    /** Message IDs whose durable clear failed and still require startup purge. */
    unclearedMessageIds(recipientId: string): string[];
    /** Remove matching messages that the queue still owns before dispatcher handoff. */
@@ -642,7 +619,7 @@ index 1b5f25ed3..86648f93f 100644
    /** The recipient's saved queue changed. */
    onChange(listener: (recipientId: string) => void): () => void;
    /** A message was admitted to a recipient's queue. */
-@@ -1694,7 +1697,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
+@@ -2044,7 +2047,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
      },
      withdrawPending(recipientId, matches) {
        const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
@@ -700,10 +677,10 @@ index b149d7b86..6fac78641 100644
  
  // COMPAT(leadingPaseoSystemEnvelope): transcripts written before trailing markers.
 diff --git a/packages/server/src/server/agent/agent-messages/envelope.ts b/packages/server/src/server/agent/agent-messages/envelope.ts
-index f1113bbf5..1bf4d0fb6 100644
+index 074942f57..d1e1b1597 100644
 --- a/packages/server/src/server/agent/agent-messages/envelope.ts
 +++ b/packages/server/src/server/agent/agent-messages/envelope.ts
-@@ -25,16 +25,19 @@ const agentNotificationSourceSchema = z.object({
+@@ -27,16 +27,19 @@ const agentNotificationSourceSchema = z.object({
    title: z.string().min(1).optional(),
    event: z.enum(["finished", "errored", "permission-required", "closed"]),
  });
@@ -723,7 +700,7 @@ index f1113bbf5..1bf4d0fb6 100644
    z.object({ kind: z.literal("schedule") }),
  ]);
  export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
-@@ -218,12 +221,8 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
+@@ -220,12 +223,8 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
    return parseMarkedMessages(text) ?? parseLegacyEnvelopes(text);
  }
  
@@ -738,7 +715,7 @@ index f1113bbf5..1bf4d0fb6 100644
    let text: string;
    if (typeof prompt === "string") {
      text = prompt;
-@@ -236,8 +235,17 @@ export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set
+@@ -238,8 +237,17 @@ export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set
      }
      text = parts.join("\n");
    }
@@ -758,7 +735,7 @@ index f1113bbf5..1bf4d0fb6 100644
    const sources = new Set<string>();
    for (const message of messages) {
      if (message.source?.kind !== "agent-notification") return null;
-@@ -251,6 +259,12 @@ export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
+@@ -253,6 +261,12 @@ export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
    return getNotificationOnlySourceAgentIds(prompt) !== null;
  }
  
@@ -771,30 +748,22 @@ index f1113bbf5..1bf4d0fb6 100644
  export function parseAgentMessage(text: string): AgentMessage | null {
    const messages = parseAgentMessages(text);
    return messages?.length === 1 ? messages[0]! : null;
-@@ -316,13 +330,14 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
+@@ -349,6 +363,7 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
+ const DELIVERY_CALL_PREFIX = {
+   agentMessage: "paseo-agent-message:",
+   changeRequest: "paseo-change-request:",
++  unreadOutput: "paseo-unread-output:",
+ } as const;
+ const DELIVERY_CALL_PREFIXES = Object.values(DELIVERY_CALL_PREFIX);
  
- const AGENT_MESSAGE_CALL = "paseo-agent-message:";
- const CHANGE_REQUEST_CALL = "paseo-change-request:";
-+const UNREAD_OUTPUT_CALL = "paseo-unread-output:";
- 
- /** The delivery ids a timeline item stands for, as the projection below names them. */
- export function projectedMessageIds(item: AgentTimelineItem): string[] {
-   if (item.type === "user_message")
-     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
-   if (item.type !== "tool_call") return [];
--  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
-+  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL, UNREAD_OUTPUT_CALL]
-     .filter((prefix) => item.callId.startsWith(prefix))
-     .map((prefix) => item.callId.slice(prefix.length));
- }
-@@ -358,6 +373,15 @@ function projectAgentMessage(
+@@ -401,6 +416,15 @@ function projectAgentMessage(
          error: null,
          detail: { type: "plain_text", label: source.url, text: message.text },
        };
 +    case "unread-command-output":
 +      return {
 +        type: "tool_call",
-+        callId: `${UNREAD_OUTPUT_CALL}${message.id}`,
++        callId: `${DELIVERY_CALL_PREFIX.unreadOutput}${message.id}`,
 +        name: "unread_command_output",
 +        status: "completed",
 +        error: null,
@@ -804,7 +773,7 @@ index f1113bbf5..1bf4d0fb6 100644
        return {
          type: "tool_call",
 diff --git a/packages/server/src/server/agent/agent-messages/index.ts b/packages/server/src/server/agent/agent-messages/index.ts
-index 14a793e53..a6d332aa2 100644
+index 8c5a97932..c614ad9fe 100644
 --- a/packages/server/src/server/agent/agent-messages/index.ts
 +++ b/packages/server/src/server/agent/agent-messages/index.ts
 @@ -2,6 +2,7 @@ export {
@@ -816,10 +785,10 @@ index 14a793e53..a6d332aa2 100644
    parseAgentMessages,
    prepareAgentMessage,
 diff --git a/packages/server/src/server/agent/agent-prompt.ts b/packages/server/src/server/agent/agent-prompt.ts
-index 21968d4e5..a20bb76eb 100644
+index c308c7330..697c6fba1 100644
 --- a/packages/server/src/server/agent/agent-prompt.ts
 +++ b/packages/server/src/server/agent/agent-prompt.ts
-@@ -480,7 +480,7 @@ async function resolvePromptSource(
+@@ -531,7 +531,7 @@ async function resolvePromptSource(
    manager: Pick<AgentManager, "getAgent">,
    storage: AgentStorage,
  ): Promise<AgentPromptSource | undefined> {
@@ -829,7 +798,7 @@ index 21968d4e5..a20bb76eb 100644
    return title ? { ...source, title } : source;
  }
 diff --git a/packages/server/src/server/agent/agent-run-state.ts b/packages/server/src/server/agent/agent-run-state.ts
-index e24e51cfe..c357b9603 100644
+index 209955be5..2de86e3c5 100644
 --- a/packages/server/src/server/agent/agent-run-state.ts
 +++ b/packages/server/src/server/agent/agent-run-state.ts
 @@ -61,9 +61,17 @@ export interface ForegroundRunAgentState {
@@ -885,10 +854,10 @@ index e24e51cfe..c357b9603 100644
  
    private rememberNotificationOnlyTurn(
 diff --git a/packages/server/src/server/agent/agent-sdk-types.ts b/packages/server/src/server/agent/agent-sdk-types.ts
-index e1aa67ca5..f8b7e757d 100644
+index 1a8e5bbbf..f456e4c7c 100644
 --- a/packages/server/src/server/agent/agent-sdk-types.ts
 +++ b/packages/server/src/server/agent/agent-sdk-types.ts
-@@ -555,6 +555,14 @@ export type AgentStreamEvent =
+@@ -275,6 +275,14 @@ export type AgentStreamEvent =
        windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
        balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
        planLabel?: string;
@@ -903,7 +872,7 @@ index e1aa67ca5..f8b7e757d 100644
      };
  
  export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
-@@ -854,6 +862,12 @@ export interface ProviderUsageEnvironment {
+@@ -573,6 +581,12 @@ export interface ProviderUsageEnvironment {
    launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
  }
  
@@ -916,7 +885,7 @@ index e1aa67ca5..f8b7e757d 100644
  export interface AgentSession {
    /** Persist the session's current handle immediately after an interactive resume. */
    readonly persistenceUpdatedOnResume?: boolean;
-@@ -912,6 +926,16 @@ export interface AgentSession {
+@@ -635,6 +649,16 @@ export interface AgentSession {
     * background task that reports back when it ends. Recurring triggers do not count.
     */
    hasPendingWakeup?(): boolean;
@@ -934,47 +903,34 @@ index e1aa67ca5..f8b7e757d 100644
    close(): Promise<void>;
    listCommands?(): Promise<AgentSlashCommand[]>;
 diff --git a/packages/server/src/server/agent/agent-subscriptions/index.ts b/packages/server/src/server/agent/agent-subscriptions/index.ts
-index 98fc115a8..f14d60abc 100644
+index 0ab5b5096..40b82f6ac 100644
 --- a/packages/server/src/server/agent/agent-subscriptions/index.ts
 +++ b/packages/server/src/server/agent/agent-subscriptions/index.ts
-@@ -60,6 +60,8 @@ export interface SubscriptionObservation {
-     subscription: AgentSubscription,
-     signal: AbortSignal,
-     reportTracker?: SubscriptionReportTracker,
-+    /** The last turn the subscriber has heard about. */
-+    heardTurnId?: () => string | null,
-   ): Promise<SubscriptionObservationSession>;
-   /**
-    * True when the local agent has real root work of its own (active turn not triggered solely by
-@@ -640,7 +642,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies):
- 
-     async function nextEvent(): Promise<SubscriptionObservationEvent | "recheck" | undefined> {
-       try {
--        observation ??= await deps.open(watch.record, signal, watch.reportTracker);
-+        observation ??= await deps.open(
-+          watch.record,
-+          signal,
-+          watch.reportTracker,
-+          () => watch.record.lastNotifiedTurnId,
-+        );
-         if (watch.recheckPending) {
-           watch.recheckPending = false;
-           return "recheck";
+@@ -644,7 +644,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies):
+         if (attempt > 0) await delay(signal, attempt - 1);
+         signal.throwIfAborted();
+         try {
+-          return (await observation?.readTurnReply(turnId)) ?? null;
++          const heardTurnId = watch.record.lastNotifiedTurnId;
++          return (await observation?.readTurnReply(turnId, heardTurnId)) ?? null;
+         } catch (error) {
+           deps.logger.warn(
+             { err: error, subscriptionId: watch.record.id, turnId },
 diff --git a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
-index 7e1280d46..0e2df7aa8 100644
+index f8f78930a..5cfac024c 100644
 --- a/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 +++ b/packages/server/src/server/agent/agent-subscriptions/integration.test.ts
-@@ -19,7 +19,9 @@ import type {
+@@ -20,7 +20,9 @@ import type {
    AgentSession,
    AgentSessionConfig,
    AgentStreamEvent,
 +  UnreadOutputNotice,
  } from "../agent-sdk-types.js";
 +import { createUnreadOutputHandler } from "../unread-output.js";
- import { AgentStorage } from "../agent-storage.js";
+ import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
  import { createAgentCommand } from "../create-agent/create.js";
  import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
-@@ -75,6 +77,11 @@ class ControllableSession implements AgentSession {
+@@ -76,6 +78,11 @@ class ControllableSession implements AgentSession {
    readonly turns: TurnRecord[] = [];
    readonly steers: string[] = [];
    pendingWakeup = false;
@@ -986,7 +942,7 @@ index 7e1280d46..0e2df7aa8 100644
    canSteer: boolean;
    readonly provider: string;
    readonly config: AgentSessionConfig;
-@@ -99,6 +106,33 @@ class ControllableSession implements AgentSession {
+@@ -100,6 +107,33 @@ class ControllableSession implements AgentSession {
      return this.pendingWakeup;
    }
  
@@ -1020,7 +976,7 @@ index 7e1280d46..0e2df7aa8 100644
    subscribe(callback: (event: AgentStreamEvent) => void): () => void {
      this.subscribers.add(callback);
      return () => this.subscribers.delete(callback);
-@@ -338,6 +372,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+@@ -346,6 +380,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
        ...observation,
      });
      manager.setAwaitedAgents(subscriptions);
@@ -1030,7 +986,7 @@ index 7e1280d46..0e2df7aa8 100644
      await delivery.start(
        options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
      );
-@@ -972,6 +1009,277 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
+@@ -980,6 +1017,277 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
      }
    });
  
@@ -1305,91 +1261,60 @@ index 7e1280d46..0e2df7aa8 100644
 +    },
 +  );
 +
-   test("queued finish notice does not count as local root work for its sender across SQLite daemon restart", async () => {
-     const home = await mkdtemp(join(tmpdir(), "subs-sqlite-restart-"));
+   test("an agent still waiting for its restart resume has local root work", async () => {
+     const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
      homes.push(home);
 diff --git a/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts b/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
-index 0329fcaf7..0e98e7f7d 100644
+index 922fd6522..1d453caea 100644
 --- a/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
 +++ b/packages/server/src/server/agent/agent-subscriptions/internal/observation-stream.ts
-@@ -186,6 +186,7 @@ export async function openSubscriptionObservation(input: {
-   signal: AbortSignal;
-   reportTracker?: ObservationReportTracker;
-   holdPermissionNotices?: () => boolean;
-+  heardTurnId?: () => string | null;
-   readInitial?: (signal: AbortSignal) => Promise<SubscriptionObservationEvent | null>;
- }): Promise<SubscriptionObservationSession> {
-   const { resolver, record, signal, reportTracker, holdPermissionNotices, readInitial } = input;
-@@ -219,6 +220,7 @@ export async function openSubscriptionObservation(input: {
-             }),
-           lifetime,
-           (error) => buffer.fail(error),
-+          input.heardTurnId,
-         );
-         opened();
- 
-diff --git a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
-index 32f3583ae..53275974d 100644
---- a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
-+++ b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
-@@ -77,14 +77,18 @@ export function createSubscriptionObservation(input: {
-           error: live.lastError ?? null,
-         };
-       },
--      async observe(agentId, handler, signal, onError) {
-+      async observe(agentId, handler, signal, onError, heardTurnId) {
-         await input.waitForResume(agentId, signal);
-         const stored = await agentStorage.get(agentId);
-         let updates = Promise.resolve();
-         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
-           updates = updates
-             .then(async () =>
--              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
-+              handler(
-+                snapshot,
-+                event,
-+                await agentManager.getLastAssistantMessage(agentId, undefined, heardTurnId?.()),
-+              ),
-             )
-             .catch(onError);
-         };
-@@ -227,13 +231,14 @@ export function createSubscriptionObservation(input: {
-   }
+@@ -192,7 +192,7 @@ export async function openSubscriptionObservation(input: {
  
    return {
--    open: (record, signal, reportTracker) =>
-+    open: (record, signal, reportTracker, heardTurnId) =>
-       openSubscriptionObservation({
-         resolver,
-         record,
-         signal,
-         reportTracker,
-         holdPermissionNotices: input.holdPermissionNotices,
-+        heardTurnId,
-         readInitial:
-           record.targetServerId === null
-             ? (lifetime) => readInitialLocal(record.targetAgentId, lifetime)
+     next: () => buffer.next(),
+-    readTurnReply: (turnId) => observed.readTurnReply(turnId),
++    readTurnReply: (turnId, heardTurnId) => observed.readTurnReply(turnId, heardTurnId),
+     async close() {
+       controller.abort();
+       buffer.dispose();
+diff --git a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
+index 581bb4ebb..fa1f01432 100644
+--- a/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
++++ b/packages/server/src/server/agent/agent-subscriptions/internal/observation.ts
+@@ -85,7 +85,8 @@ export function createSubscriptionObservation(input: {
+         signal.addEventListener("abort", stop, { once: true });
+         return {
+           current: readCurrent(),
+-          readTurnReply: (turnId) => agentManager.getLastAssistantMessage(agentId, turnId),
++          readTurnReply: (turnId, heardTurnId) =>
++            agentManager.getLastAssistantMessage(agentId, turnId, heardTurnId),
+           release: async () => {
+             signal.removeEventListener("abort", stop);
+             unsubscribe();
 diff --git a/packages/server/src/server/agent/host-operations/index.ts b/packages/server/src/server/agent/host-operations/index.ts
-index 570b740a9..e9d3633bc 100644
+index d35daac6c..23f818ed0 100644
 --- a/packages/server/src/server/agent/host-operations/index.ts
 +++ b/packages/server/src/server/agent/host-operations/index.ts
-@@ -102,6 +102,11 @@ export interface HostObservation {
-     ) => void,
-     signal: AbortSignal,
-     onError: (error: unknown) => void,
-+    /**
-+     * The last turn the observer has heard about. `lastMessage` can start with the replies of
-+     * earlier turns whose report was held, but only of those after this one.
-+     */
-+    heardTurnId?: () => string | null,
-   ): Promise<() => Promise<void>>;
+@@ -114,8 +114,12 @@ export interface AgentObservation {
+    * not started counts as running. Every frame given to the handler is newer.
+    */
+   current: ObservedAgent | null;
+-  /** The agent's last message in that turn, or its latest message when no turn is given. */
+-  readTurnReply(turnId?: string): Promise<string | null>;
++  /**
++   * The agent's last message in that turn, or its latest message when no turn is given. It can
++   * start with the replies of earlier turns whose report was held, but only of those after
++   * `heardTurnId`.
++   */
++  readTurnReply(turnId?: string, heardTurnId?: string | null): Promise<string | null>;
+   release(): Promise<void>;
  }
- export interface ToolHosts {
+ export interface HostObservation {
 diff --git a/packages/server/src/server/agent/provider-registry.ts b/packages/server/src/server/agent/provider-registry.ts
-index 735812876..d75c77b5c 100644
+index c31eaf434..1bdaa66dc 100644
 --- a/packages/server/src/server/agent/provider-registry.ts
 +++ b/packages/server/src/server/agent/provider-registry.ts
-@@ -476,6 +476,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
+@@ -558,6 +558,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
      close: () => inner.close(),
      canStopRuntime: inner.canStopRuntime?.bind(inner),
      hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
@@ -1399,7 +1324,7 @@ index 735812876..d75c77b5c 100644
      setModel: inner.setModel?.bind(inner),
      setThinkingOption: inner.setThinkingOption?.bind(inner),
 diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
-index 53e081512..915c30a7d 100644
+index fa2246888..a3645fe99 100644
 --- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 +++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 @@ -3,7 +3,9 @@ import { readCodexModelPages } from "./codex-model-pages.js";
@@ -1413,15 +1338,15 @@ index 53e081512..915c30a7d 100644
  import {
    type CodexPromptInput,
    type CodexSkillPromptBlock,
-@@ -44,6 +46,7 @@ import {
-   type AgentStreamEvent,
+@@ -48,6 +50,7 @@ import {
+   type TurnTerminalEvent,
    type AgentTimelineItem,
    type ToolCallTimelineItem,
 +  type UnreadOutputNotice,
    type AgentUsage,
    type FetchCatalogOptions,
    type ImportableProviderSession,
-@@ -4022,6 +4025,11 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4105,6 +4108,11 @@ export class CodexAppServerAgentSession implements AgentSession {
    } | null = null;
    private client: CodexAppServerClient | null = null;
    private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
@@ -1433,7 +1358,7 @@ index 53e081512..915c30a7d 100644
    private threadRollbackAvailable = true;
    private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
    private startupEvents: AgentStreamEvent[] | null = null;
-@@ -4429,6 +4437,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4511,6 +4519,7 @@ export class CodexAppServerAgentSession implements AgentSession {
      this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1441,7 +1366,7 @@ index 53e081512..915c30a7d 100644
      this.terminalProcessIdsByTurnId.clear();
      this.currentThreadId = this.savedCurrentThreadId();
    }
-@@ -4437,6 +4446,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4519,6 +4528,7 @@ export class CodexAppServerAgentSession implements AgentSession {
      this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1449,7 +1374,7 @@ index 53e081512..915c30a7d 100644
      const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
      this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
      if (hasActiveRootTurn) {
-@@ -4893,6 +4903,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4975,6 +4985,7 @@ export class CodexAppServerAgentSession implements AgentSession {
          this.rememberResolvedSandboxPolicy(response);
          this.rememberRestoredCollaborationMode(response);
          this.applyImportedThreadSettings(response);
@@ -1457,7 +1382,7 @@ index 53e081512..915c30a7d 100644
        }
      } catch (error) {
        const threadId = this.currentThreadId;
-@@ -4909,6 +4920,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4991,6 +5002,7 @@ export class CodexAppServerAgentSession implements AgentSession {
          this.rememberResolvedSandboxPolicy(response);
          this.rememberRestoredCollaborationMode(response);
          this.applyImportedThreadSettings(response);
@@ -1465,7 +1390,7 @@ index 53e081512..915c30a7d 100644
          this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
        } else {
          this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
-@@ -5263,12 +5275,17 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5349,12 +5361,17 @@ export class CodexAppServerAgentSession implements AgentSession {
          hasDeveloperInstructions: turnStart.hasDeveloperInstructions,
          hasCodexConfig: turnStart.hasCodexConfig,
        });
@@ -1480,10 +1405,10 @@ index 53e081512..915c30a7d 100644
 +        isNotice: isUnreadCommandOutputPrompt(prompt),
 +        rolloutSize,
 +      });
-       const turnStartResponse = await this.client.request(
+       const turnStartResponse = await client.request(
          "turn/start",
          turnStart.params,
-@@ -5396,6 +5413,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5482,6 +5499,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
        : null;
      if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
@@ -1491,7 +1416,7 @@ index 53e081512..915c30a7d 100644
      try {
        const response = await admission.client.request(
          "turn/steer",
-@@ -6262,11 +6280,59 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6352,11 +6370,59 @@ export class CodexAppServerAgentSession implements AgentSession {
    private settleInterruptedTurn(): void {
      this.clearPendingPermissions();
      this.completePendingRootCompactions();
@@ -1553,7 +1478,7 @@ index 53e081512..915c30a7d 100644
    }
  
    async canStopRuntime(): Promise<boolean> {
-@@ -6386,14 +6452,18 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6474,14 +6540,18 @@ export class CodexAppServerAgentSession implements AgentSession {
      const logContext = { agentId: this.agentId, provider: CODEX_PROVIDER, threadId, turnId };
      await Promise.all(
        processIds.map(async (processId) => {
@@ -1573,7 +1498,7 @@ index 53e081512..915c30a7d 100644
              "provider.codex.interrupt.terminal_terminated",
            );
          } catch (error) {
-@@ -6401,6 +6471,8 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6489,6 +6559,8 @@ export class CodexAppServerAgentSession implements AgentSession {
              { ...logContext, processId, err: error },
              "provider.codex.interrupt.terminal_terminate_failed",
            );
@@ -1582,7 +1507,7 @@ index 53e081512..915c30a7d 100644
          }
        }),
      );
-@@ -6472,6 +6544,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6560,6 +6632,7 @@ export class CodexAppServerAgentSession implements AgentSession {
    private async disposeClient(): Promise<void> {
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1590,7 +1515,7 @@ index 53e081512..915c30a7d 100644
      const client = this.client;
      this.connectionState = "disconnected";
      this.currentTurnId = null;
-@@ -6731,6 +6804,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6819,6 +6892,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        this.cachedRuntimeInfo = null;
      }
      this.currentThreadId = threadId;
@@ -1598,7 +1523,7 @@ index 53e081512..915c30a7d 100644
      this.instructionSnapshot.recordNewThread(threadId);
    }
  
-@@ -6904,6 +6978,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6992,6 +7066,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        this.handleHookCompletedNotification(parsed);
        return;
      }
@@ -1606,7 +1531,7 @@ index 53e081512..915c30a7d 100644
      const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
      if (route.kind === "pending_sub_agent") {
        this.bufferPendingSubAgentNotification(route.threadId, parsed);
-@@ -6930,6 +7005,48 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -7018,6 +7093,48 @@ export class CodexAppServerAgentSession implements AgentSession {
      await this.dispatchParsedNotification(parsed);
    }
  
@@ -3112,18 +3037,18 @@ index 000000000..64fe53dcd
 +  };
 +}
 diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
-index 9709c1305..c03bc6e33 100644
+index bf5e8fd5c..32bec73d5 100644
 --- a/packages/server/src/server/bootstrap.ts
 +++ b/packages/server/src/server/bootstrap.ts
-@@ -127,6 +127,7 @@ import {
-   type AgentTimeline,
+@@ -136,6 +136,7 @@ import {
  } from "./agent/timeline/index.js";
  import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+ import { creationStoreSchema } from "./creation/index.js";
 +import { createUnreadOutputHandler } from "./agent/unread-output.js";
- import { AgentStorage } from "./agent/agent-storage.js";
- import { attachAgentStoragePersistence } from "./persistence-hooks.js";
+ import { messageReceiptsSchema } from "./message-receipts/index.js";
+ import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
  import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
-@@ -1677,6 +1678,16 @@ async function assemblePaseoDaemon({
+@@ -1871,6 +1872,16 @@ async function assemblePaseoDaemon({
      },
    });
  

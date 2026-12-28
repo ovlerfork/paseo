@@ -5,7 +5,7 @@ Subject: [PATCH] fix(docker): run mod start hooks
 
 
 diff --git a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
-index 7866a730f..b75e777a1 100644
+index 799bf0a0b..2c25d2029 100644
 --- a/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 +++ b/docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint
 @@ -91,6 +91,23 @@ apply_docker_mods() {
@@ -32,7 +32,7 @@ index 7866a730f..b75e777a1 100644
  start_sshd() {
    case "${PASEO_SSH_ENABLED:-false}" in
      true | 1 | yes) ;;
-@@ -132,6 +149,7 @@ start_sshd() {
+@@ -148,6 +165,7 @@ start_sshd() {
  }
  
  apply_docker_mods
@@ -40,11 +40,11 @@ index 7866a730f..b75e777a1 100644
  start_sshd
  
  if [[ "$#" -gt 0 ]]; then
-diff --git a/docs/docker.md b/docs/docker.md
-index 36226d817..0ad81a7a6 100644
---- a/docs/docker.md
-+++ b/docs/docker.md
-@@ -138,6 +138,13 @@ daemon. A configured mod failure stops startup by default so missing agent CLIs
+diff --git a/docker/fork-image.md b/docker/fork-image.md
+index d72d92181..10288a08a 100644
+--- a/docker/fork-image.md
++++ b/docker/fork-image.md
+@@ -93,6 +93,13 @@ daemon. A configured mod failure stops startup by default so missing agent CLIs
  do not go unnoticed. Set `DOCKER_MODS_STRICT=false` to log mod failures and keep
  starting the daemon.
  
@@ -58,7 +58,7 @@ index 36226d817..0ad81a7a6 100644
  Native provider mods:
  
  | Mod tag       | Package                           | Binary     |
-@@ -175,15 +182,20 @@ DevSpace installs as a tool mod rather than as an agent provider:
+@@ -130,15 +137,20 @@ DevSpace installs as a tool mod rather than as an agent provider:
  It serves a self-hosted MCP endpoint that exposes the container workspace to MCP
  clients such as ChatGPT. DevSpace keeps durable settings and auth in
  `~/.devspace`, inside the persistent `/home/paseo` volume, so the owner password

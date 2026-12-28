@@ -5,10 +5,10 @@ Subject: [PATCH] fix(docker): expose mod binaries to SSH shells
 
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index a29470899e..442e8306e1 100644
+index 3b3fa5afa..e8d6c39b3 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -249,7 +249,10 @@ RUN set -eux; \
+@@ -250,7 +250,10 @@ RUN set -eux; \
      fi
  
  COPY docker/base/rootfs/ /
@@ -22,7 +22,7 @@ index a29470899e..442e8306e1 100644
  
 diff --git a/docker/base/rootfs/etc/profile.d/paseo-path.sh b/docker/base/rootfs/etc/profile.d/paseo-path.sh
 new file mode 100644
-index 0000000000..4d2343d809
+index 000000000..4d2343d80
 --- /dev/null
 +++ b/docker/base/rootfs/etc/profile.d/paseo-path.sh
 @@ -0,0 +1,10 @@
@@ -36,11 +36,11 @@ index 0000000000..4d2343d809
 +  *) PATH="/usr/local/share/pnpm/bin:/usr/local/share/pnpm:${PATH}" ;;
 +esac
 +export PATH
-diff --git a/docs/docker.md b/docs/docker.md
-index 5315be3f4b..5419fe54ed 100644
---- a/docs/docker.md
-+++ b/docs/docker.md
-@@ -145,6 +145,11 @@ alongside the daemon without blocking it. A start hook should exec a
+diff --git a/docker/fork-image.md b/docker/fork-image.md
+index 10288a08a..2d93bf5dc 100644
+--- a/docker/fork-image.md
++++ b/docker/fork-image.md
+@@ -100,6 +100,11 @@ alongside the daemon without blocking it. A start hook should exec a
  long-running process and exit 0 when the service is not configured or not
  wanted; a failing start hook is logged and does not stop the daemon.
  

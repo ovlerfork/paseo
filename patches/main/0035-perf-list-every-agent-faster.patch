@@ -24,13 +24,15 @@ The request, its answer and the output stay the same, so older clients
 and daemons work with newer ones.
 
 diff --git a/docs/data-model.md b/docs/data-model.md
-index da9f78644..21be5554e 100644
+index 5403adf11..82dcf6c78 100644
 --- a/docs/data-model.md
 +++ b/docs/data-model.md
-@@ -190,6 +190,17 @@ Agent history reads agents in order from columns alone and reads a record only w
- page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
- MCP `list_agents` with archived agents included, still read every record.
+@@ -32,6 +32,19 @@ Undelivered per-recipient messages persist in `paseo.db` as JSON strings so NUL
  
+ Durable subscriber-to-target edges in `paseo.db` are unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy `finish-subscriptions.json` migrates once and renames to `.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+ 
++### Agent summaries index
++
 +A listing of all agents (`agent.summaries.list.request`, which `paseo ls -a` sends) reads no archived
 +record. The index `idx_agents_archived_summary_json` holds each archived agent as the JSON of an
 +`AgentSummary`, and the daemon passes that text on without parsing it. When `AgentSummary` or a rule
@@ -42,9 +44,9 @@ index da9f78644..21be5554e 100644
 +time, and keeps the ids of those that do not fit out of the listing. A listing asked for before the
 +check is done waits for it.
 +
- ### Import from JSON
+ ## Daemon config and compound commits
  
- The first start with this table imports `$PASEO_HOME/agents/**/*.json` in batches, then renames the
+ - **`config.json` strict parsing:** `PersistedConfigSchema` parses strictly, so older daemons drop unknown fields on write. Gate new config UI on `server_info.features.*`.
 diff --git a/packages/cli/src/commands/agent/ls.ts b/packages/cli/src/commands/agent/ls.ts
 index ac86f6ee3..57c369f43 100644
 --- a/packages/cli/src/commands/agent/ls.ts
@@ -939,7 +941,7 @@ index 1a9254d8e..730798c49 100644
  
    private async loadStored(
 diff --git a/packages/server/src/server/authorization/session-scope.test.ts b/packages/server/src/server/authorization/session-scope.test.ts
-index eff9fd283..331771ff1 100644
+index cc0014e1b..a6f2f3c50 100644
 --- a/packages/server/src/server/authorization/session-scope.test.ts
 +++ b/packages/server/src/server/authorization/session-scope.test.ts
 @@ -5,6 +5,8 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -951,7 +953,7 @@ index eff9fd283..331771ff1 100644
  import { runAccessAdmission } from "../plugins/access-policy.js";
  import {
    checkInboundScope,
-@@ -248,6 +250,13 @@ test("a scoped session is told only of its own agents in a listing", async () =>
+@@ -249,6 +251,13 @@ test("a scoped session is told only of its own agents in a listing", async () =>
      ...update,
      payload: { requestId: "r", agents: [mine] },
    });
@@ -1028,10 +1030,10 @@ index 000000000..62c7c480c
 +  return json;
 +}
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 6a35df0dc..3d8a4fc45 100644
+index 863de4e17..7d9a2ecda 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -91,6 +91,7 @@ import {
+@@ -92,6 +92,7 @@ import {
    LiveHeartbeatCollection,
    serializeAgentStreamEvent,
    type AgentSnapshotPayload,
@@ -1039,7 +1041,7 @@ index 6a35df0dc..3d8a4fc45 100644
    type AgentAttachment,
    type FirstAgentContext,
    type QueuedProviderSwitch,
-@@ -9107,7 +9108,9 @@ export class Session {
+@@ -8496,7 +8497,9 @@ export class Session {
      const { requestId } = request;
      try {
        const batches = this.agentDirectory.summaries(await this.listWorkspaceIdsWithProject());
@@ -1051,10 +1053,10 @@ index 6a35df0dc..3d8a4fc45 100644
        }
        this.emit({ type: "agent.summaries.list.response", payload: { requestId } });
 diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
-index c6332f03f..b2dc59b22 100644
+index 7d9cadbb9..f49f8531a 100644
 --- a/packages/server/src/server/session.workspaces.test.ts
 +++ b/packages/server/src/server/session.workspaces.test.ts
-@@ -48,6 +48,8 @@ import type {
+@@ -49,6 +49,8 @@ import type {
    SessionInboundMessage,
    SessionOutboundMessage,
  } from "@getpaseo/protocol/messages";
@@ -1075,19 +1077,20 @@ index c6332f03f..b2dc59b22 100644
    expect(emitted.at(-1)).toEqual({
      type: "agent.summaries.list.response",
 diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
-index 83de2a30e..2e45188e0 100644
+index 2ce422aaa..c764c67a5 100644
 --- a/packages/server/src/server/session/session-scope-guard.ts
 +++ b/packages/server/src/server/session/session-scope-guard.ts
-@@ -1,6 +1,7 @@
+@@ -1,7 +1,8 @@
  import nodePath from "node:path";
  import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
+ import type { PluginNotificationOpenTarget } from "@getpaseo/protocol/messages";
 -import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 +import { JsonText } from "../json-text.js";
 +import type { AgentSummary, SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
  import {
    normalizeScopePath,
    type ProjectScopeTarget,
-@@ -894,15 +895,19 @@ const OUTBOUND_FILTERS: {
+@@ -941,15 +942,19 @@ const OUTBOUND_FILTERS: {
    "agent.skills.save_selection.response": "unrestricted",
    "agent.skills.uninstall.response": "unrestricted",
    "agent.summaries.list.response": "unrestricted",
@@ -1117,10 +1120,10 @@ index 83de2a30e..2e45188e0 100644
    "agent.timeline.list_prompts.response": "unrestricted",
    "agent.timeline.replacement": filterByAgentId,
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index e98452057..131d06802 100644
+index f5a867173..92777a2da 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -132,6 +132,7 @@ import {
+@@ -130,6 +130,7 @@ import {
    type SessionRuntimeMetrics,
  } from "./session.js";
  import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
@@ -1128,7 +1131,7 @@ index e98452057..131d06802 100644
  import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
  import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
  import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
-@@ -2007,7 +2008,7 @@ export class VoiceAssistantWebSocketServer {
+@@ -2008,7 +2009,7 @@ export class VoiceAssistantWebSocketServer {
  
      let payload: string;
      try {
@@ -1137,7 +1140,7 @@ index e98452057..131d06802 100644
      } catch (err) {
        this.logger.warn({ err }, "ws_serialize_failed");
        this.answerUnserializableReply(writableSockets, message, err);
-@@ -2077,10 +2078,11 @@ export class VoiceAssistantWebSocketServer {
+@@ -2078,10 +2079,11 @@ export class VoiceAssistantWebSocketServer {
          onProtocolError: () => {
            ws.close(1002, "Invalid frame transport");
          },

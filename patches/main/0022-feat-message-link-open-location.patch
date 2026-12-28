@@ -37,28 +37,60 @@ index 82ea2153d..b1714e14c 100644
      () => ({ configRef, getDirectorySuggestions }),
      [getDirectorySuggestions],
 diff --git a/packages/app/src/components/markdown/renderer.tsx b/packages/app/src/components/markdown/renderer.tsx
-index 065b838be..b733c3e6d 100644
+index 9e467f487..8e27066cd 100644
 --- a/packages/app/src/components/markdown/renderer.tsx
 +++ b/packages/app/src/components/markdown/renderer.tsx
-@@ -184,6 +184,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
-   muted?: boolean;
+@@ -194,6 +194,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
    selectable?: boolean;
+   /** Whether `text` may still grow, because more arrives or paced text is not all shown. */
    streaming?: boolean;
 +  /** Opens a pressed link that does not point at a workspace file, in place of the default. */
 +  onLinkPress?: (url: string) => unknown;
    agentCommands?: boolean;
    /**
     * Which link and image destinations are allowed.
-@@ -342,6 +344,7 @@ const MarkdownPart = memo(function MarkdownPart({
-   selectable = true,
+@@ -397,6 +399,7 @@ interface MarkdownPartBodyProps {
+   activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
+   activeMatchers: MarkdownMatchers | undefined;
+   environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
++  onLinkPress?: (url: string) => unknown;
+   onImagePress?: (event: { url: string }) => void;
+ }
+ 
+@@ -415,6 +418,7 @@ function MarkdownPartBody({
+   activeForgeShorthand,
+   activeMatchers,
+   environment,
++  onLinkPress,
+   onImagePress,
+ }: MarkdownPartBodyProps) {
+   const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = source;
+@@ -589,6 +593,7 @@ const MarkdownPart = memo(function MarkdownPart({
    streaming = false,
+   messagePhase,
    preStabilized = false,
 +  onLinkPress,
    agentCommands: _agentCommands,
    destinations = "host",
    forgeShorthand = true,
+@@ -649,6 +654,7 @@ const MarkdownPart = memo(function MarkdownPart({
+         activeForgeShorthand={activeForgeShorthand}
+         activeMatchers={activeMatchers}
+         environment={environment}
++        onLinkPress={onLinkPress}
+       />
+     );
+   }
+@@ -672,6 +678,7 @@ const MarkdownPart = memo(function MarkdownPart({
+       activeForgeShorthand={activeForgeShorthand}
+       activeMatchers={activeMatchers}
+       environment={environment}
++      onLinkPress={onLinkPress}
+     />
+   );
+ });
 diff --git a/packages/app/src/components/markdown/renderers.web.tsx b/packages/app/src/components/markdown/renderers.web.tsx
-index 1e8df02bf..acc5c44a7 100644
+index 5c7d27e2d..52ec641c4 100644
 --- a/packages/app/src/components/markdown/renderers.web.tsx
 +++ b/packages/app/src/components/markdown/renderers.web.tsx
 @@ -268,6 +268,9 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
@@ -80,7 +112,7 @@ index 1e8df02bf..acc5c44a7 100644
      >
        {children}
 diff --git a/packages/app/src/components/message.tsx b/packages/app/src/components/message.tsx
-index b4b5d7797..816b120fa 100644
+index 79b9ee538..87ee6ac2e 100644
 --- a/packages/app/src/components/message.tsx
 +++ b/packages/app/src/components/message.tsx
 @@ -3,6 +3,11 @@ import { AppearanceText } from "@/appearance/text";
@@ -95,7 +127,7 @@ index b4b5d7797..816b120fa 100644
  import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
  import { TurnMetricsButton } from "@/components/turn-metrics";
  import { CompactMessageAttachments } from "@/components/message-attachments";
-@@ -1046,6 +1051,20 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1138,6 +1143,20 @@ export const AssistantMessage = memo(function AssistantMessage({
    phase,
  }: AssistantMessageProps) {
    const { t } = useTranslation();
@@ -116,7 +148,7 @@ index b4b5d7797..816b120fa 100644
    const renderedMessage = useMemo(
      () =>
        renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
-@@ -1096,6 +1115,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+@@ -1188,6 +1207,7 @@ export const AssistantMessage = memo(function AssistantMessage({
          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
          client={client}
          workspaceRoot={workspaceRoot}
@@ -182,10 +214,10 @@ index a1609f7a5..8fb48c4e5 100644
        MIN_TERMINAL_SCROLLBACK_LINES,
        MAX_TERMINAL_SCROLLBACK_LINES,
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index 1946c72b6..a7817250f 100644
+index 0fc0ed0d8..e57acf9d2 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -3111,6 +3111,11 @@ export const en = {
+@@ -3233,6 +3233,11 @@ export const en = {
            side: "On the side",
            explorer: "Explorer sidebar",
          },
@@ -198,10 +230,10 @@ index 1946c72b6..a7817250f 100644
            explorerFiles: {
              label: "Clicking a file in the Explorer sidebar",
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index 88cce5065..aeae5fa4f 100644
+index 4bd812555..29685878c 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -3177,6 +3177,11 @@ export const fr: TranslationResources = {
+@@ -3299,6 +3299,11 @@ export const fr: TranslationResources = {
            side: "Sur le côté",
            explorer: "Barre latérale de l’explorateur",
          },
@@ -214,10 +246,10 @@ index 88cce5065..aeae5fa4f 100644
            explorerFiles: {
              label: "Clic sur un fichier dans la barre latérale de l’explorateur",
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 36824b125..4c1763360 100644
+index a51fe88b0..4648db1fd 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -3111,6 +3111,7 @@ export const ko: TranslationResources = {
+@@ -3242,6 +3242,7 @@ export const ko: TranslationResources = {
            side: "사이드 패널",
            explorer: "탐색기 사이드바",
          },
@@ -226,10 +258,10 @@ index 36824b125..4c1763360 100644
            explorerFiles: {
              label: "탐색기 사이드바에서 파일을 클릭할 때",
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index ac98453cd..212cdb0a3 100644
+index 06cafbe16..d4c7516df 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -3147,6 +3147,11 @@ export const ru: TranslationResources = {
+@@ -3293,6 +3293,11 @@ export const ru: TranslationResources = {
            side: "В боковой панели",
            explorer: "В панели проводника",
          },
@@ -242,10 +274,10 @@ index ac98453cd..212cdb0a3 100644
            explorerFiles: {
              label: "Нажатие на файл в панели проводника",
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index ec82b1f02..e18ee0366 100644
+index 467ac998a..da5d8da1e 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -3063,6 +3063,11 @@ export const zhCN: TranslationResources = {
+@@ -3201,6 +3201,11 @@ export const zhCN: TranslationResources = {
            side: "侧边面板",
            explorer: "资源管理器侧边栏",
          },
