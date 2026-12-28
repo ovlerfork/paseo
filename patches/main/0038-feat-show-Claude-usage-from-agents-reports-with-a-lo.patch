@@ -89,7 +89,7 @@ index c6f0b955d..f3abc0b68 100644
    const session = await createSession();
    const internal: SessionStateInternals = asInternals(session);
 diff --git a/packages/server/src/server/agent/providers/claude/agent.ts b/packages/server/src/server/agent/providers/claude/agent.ts
-index 4631dd48f..d84061a93 100644
+index 4631dd48f..714a73fd7 100644
 --- a/packages/server/src/server/agent/providers/claude/agent.ts
 +++ b/packages/server/src/server/agent/providers/claude/agent.ts
 @@ -80,6 +80,7 @@ import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
@@ -109,13 +109,17 @@ index 4631dd48f..d84061a93 100644
    private readonly resultMeter = new ClaudeResultMeter();
    private compactionMarkerOpen = false;
    private queryRestartNeeded = false;
-@@ -5503,13 +5506,25 @@ class ClaudeAgentSession implements AgentSession {
-    * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
-    * its first API response, so it shows usage as the turn starts. That is the only usage a turn
-    * reports: asking the usage API at each turn end spends the login's rate limit on it.
-+   *
-+   * Claude Code sends the event only when a limit's values differ from the last response's, so a
-+   * turn that ends without one confirms the values of the last event.
+@@ -5500,16 +5503,26 @@ class ClaudeAgentSession implements AgentSession {
+   }
+ 
+   /**
+-   * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
+-   * its first API response, so it shows usage as the turn starts. That is the only usage a turn
+-   * reports: asking the usage API at each turn end spends the login's rate limit on it.
++   * Claude Code sends a `rate_limit_event` with the account's utilization after an API response
++   * whose values differ from the last one's, so usage can show as the turn starts. A turn that ends
++   * without a new event confirms the values of the last one, and reports them again. The usage API
++   * is not asked: doing so at each turn end spends the login's rate limit on it.
     */
    private observeRateLimitUsage(message: SDKMessage): void {
 -    if (message.type !== "rate_limit_event") return;
@@ -468,20 +472,19 @@ index 1214ba41a..e47b86742 100644
    const root = await mkdtemp(path.join(os.tmpdir(), "usage-chrome-flag-"));
 diff --git a/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts
 new file mode 100644
-index 000000000..95f45cb7a
+index 000000000..e0b823972
 --- /dev/null
 +++ b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts
-@@ -0,0 +1,184 @@
-+import { readFile } from "node:fs/promises";
+@@ -0,0 +1,218 @@
++import { readFile, writeFile } from "node:fs/promises";
 +import path from "node:path";
 +import type { UsageReport, UsageWindow } from "@getpaseo/plugin/server/usage";
-+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
++import type { UsageProblem, UsageReportEntry } from "@getpaseo/protocol/messages";
 +import { afterEach, beforeEach, expect, test } from "vitest";
 +import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 +import { ClaudeAgentReports } from "./claude-agent-reports.js";
 +import { UsageSourceRegistry } from "./index.js";
 +
-+const CREDENTIALS = "/work/.claude/.credentials.json";
 +const NONE_YET: UsageReport = {
 +  status: "unavailable",
 +  problem: { kind: "no_quota", detail: "No agent has reported usage" },
@@ -489,10 +492,12 @@ index 000000000..95f45cb7a
 +
 +let directory: string;
 +let file: string;
++let credentials: string;
 +
 +beforeEach(async () => {
 +  directory = await createTempDir("claude-agent-reports-");
 +  file = path.join(directory, "reports.json");
++  credentials = path.join(directory, ".credentials.json");
 +});
 +afterEach(() => removeTempDir(directory));
 +
@@ -522,7 +527,7 @@ index 000000000..95f45cb7a
 +    id: "claude",
 +    label: "Claude",
 +    discover: async () => [
-+      { key: state.accountKey, input: { route: { store: "claude", path: CREDENTIALS } } },
++      { key: state.accountKey, input: { route: { store: "claude", path: credentials } } },
 +    ],
 +    fetch: async () => {
 +      state.fetches += 1;
@@ -574,9 +579,42 @@ index 000000000..95f45cb7a
 +  const observedAt = at(5);
 +  await report(window("weekly", 6));
 +  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
-+    [CREDENTIALS]: { observedAt, windows: [window("weekly", 6)] },
++    [credentials]: { observedAt, windows: [window("weekly", 6)] },
 +  });
 +  expect(state.fetches).toBe(0);
++});
++
++test("a report that arrives after a later one does not replace it in the file", async () => {
++  const reports = new ClaudeAgentReports(file);
++  const login = { route: { store: "claude", path: credentials } };
++  const later = { observedAt: "2027-01-01T00:00:02.000Z", windows: [window("weekly", 9)] };
++  await reports.record([login], later.observedAt, later.windows);
++  await reports.record([login], "2027-01-01T00:00:00.000Z", [window("weekly", 6)]);
++  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ [credentials]: later });
++});
++
++test.each<UsageProblem>([
++  { kind: "expired", expiresAt: "2027-01-01T00:00:00.000Z" },
++  { kind: "rejected", status: 401 },
++])("a report replaces a cached $kind login only once there is a token", async (problem) => {
++  const { state, registry, report, at } = setup();
++  state.report = { status: "available", windows: [window("weekly", 5)] };
++  await registry.listReports();
++  at(1);
++  state.report = { status: "unavailable", problem };
++  await registry.listReports({ forceRefresh: true });
++  at(2);
++  await report(window("weekly", 6));
++  expect((await registry.listReports())[0]?.report).toEqual(state.report);
++
++  await writeFile(path.join(directory, ".long-lived-token"), "made-up");
++  const observedAt = at(3);
++  await report(window("weekly", 7));
++  const [entry] = await registry.listReports();
++  expect(entry).toMatchObject({ successfulAt: observedAt, report: { observedAt } });
++  expect(entry?.report).toMatchObject({ windows: [window("weekly", 7)] });
++  expect(entry).not.toHaveProperty("lastSuccessful");
++  expect(state.fetches).toBe(2);
 +});
 +
 +test("a report outlives a fetch that was already under way", async () => {
@@ -658,11 +696,12 @@ index 000000000..95f45cb7a
 +});
 diff --git a/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts
 new file mode 100644
-index 000000000..a4333397a
+index 000000000..7d6192f90
 --- /dev/null
 +++ b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,73 @@
 +import { promises as fs } from "node:fs";
++import path from "node:path";
 +import type { UsageWindow } from "@getpaseo/plugin/server/usage";
 +import { z } from "zod";
 +import { CLAUDE_USAGE_SOURCE_ID } from "../../agent/providers/claude/rate-limit-usage.js";
@@ -688,20 +727,35 @@ index 000000000..a4333397a
 +
 +  constructor(private readonly file: string) {}
 +
-+  /** Replaces the report of each login that is a credential file. */
++  /** Replaces the report of each login that is a credential file, unless a later one is stored. */
 +  record(logins: readonly unknown[], observedAt: string, windows: UsageWindow[]): Promise<void> {
-+    const paths = logins.flatMap((login) => {
-+      const parsed = LoginInputSchema.safeParse(login);
-+      return parsed.success ? [parsed.data.route.path] : [];
-+    });
++    const files = credentialFiles(logins);
 +    const write = this.queue.then(async () => {
 +      this.reports ??= await this.load();
-+      for (const path of paths) this.reports[path] = { observedAt, windows };
-+      if (paths.length > 0) await writeJsonFileAtomic(this.file, this.reports);
++      for (const file of files) {
++        const stored = this.reports[file];
++        if (!stored || stored.observedAt <= observedAt)
++          this.reports[file] = { observedAt, windows };
++      }
++      if (files.length > 0) await writeJsonFileAtomic(this.file, this.reports);
 +      return undefined;
 +    });
 +    this.queue = write.catch(() => undefined);
 +    return write;
++  }
++
++  /**
++   * Whether Claude Code signs in with a long-lived token instead of one of these stored logins. As
++   * in the usage source, the token file is never opened.
++   */
++  async replaceLogin(logins: readonly unknown[]): Promise<boolean> {
++    for (const file of credentialFiles(logins)) {
++      const token = await fs
++        .stat(path.join(path.dirname(file), ".long-lived-token"))
++        .catch(() => null);
++      if (token?.isFile() && token.size > 0) return true;
++    }
++    return false;
 +  }
 +
 +  private async load(): Promise<z.infer<typeof ReportsSchema>> {
@@ -712,8 +766,15 @@ index 000000000..a4333397a
 +    }
 +  }
 +}
++
++function credentialFiles(logins: readonly unknown[]): string[] {
++  return logins.flatMap((login) => {
++    const parsed = LoginInputSchema.safeParse(login);
++    return parsed.success ? [parsed.data.route.path] : [];
++  });
++}
 diff --git a/packages/server/src/server/plugins/usage-sources/index.ts b/packages/server/src/server/plugins/usage-sources/index.ts
-index b0bfe348c..74a8d4eaa 100644
+index b0bfe348c..b9905fccb 100644
 --- a/packages/server/src/server/plugins/usage-sources/index.ts
 +++ b/packages/server/src/server/plugins/usage-sources/index.ts
 @@ -20,6 +20,7 @@ import {
@@ -751,14 +812,15 @@ index b0bfe348c..74a8d4eaa 100644
      const reports =
        this.listeners.size > 0 || this.byTarget.size > 0
          ? await this.observedReports(agentId, observation.sourceId)
-@@ -375,6 +383,83 @@ export class UsageSourceRegistry {
+@@ -375,6 +383,87 @@ export class UsageSourceRegistry {
      }
    }
  
 +  /**
 +   * An agent's report is kept whether or not anyone looks at usage, for when the source has no login
 +   * to ask. It then stands on its own: a cached entry that came from agents' reports, or that says
-+   * none has arrived, is replaced. Any other cached report takes the observation as usual, with
++   * none has arrived, is replaced, and so is one that calls the login unusable when a long-lived
++   * token has taken its place since. Any other cached report takes the observation as usual, with
 +   * windows it did not have yet.
 +   */
 +  private async observeAgentReport(
@@ -774,12 +836,15 @@ index b0bfe348c..74a8d4eaa 100644
 +    } catch (error) {
 +      this.logger.warn({ err: error }, "Failed to store the usage an agent reported");
 +    }
-+    for (const [id] of reports) {
++    for (const [id, report] of reports) {
 +      // A fetch under way may have read the previous report, and would replace this one.
 +      await Promise.allSettled(
 +        [...this.pending].filter(([key]) => key.startsWith(`${id}:`)).map(([, fetch]) => fetch),
 +      );
-+      this.mergeObservation(id, observation, at);
++      const loginReplaced = await agentReports.replaceLogin(
++        report.logins.map((login) => login.input),
++      );
++      this.mergeObservation(id, observation, at, loginReplaced);
 +    }
 +  }
 +
@@ -835,13 +900,18 @@ index b0bfe348c..74a8d4eaa 100644
    private hasMergeableCache(sourceId: string): boolean {
      for (const [cacheKey, cached] of this.cache) {
        if (cached.entry.sourceId !== sourceId) continue;
-@@ -435,16 +520,30 @@ export class UsageSourceRegistry {
+@@ -435,16 +524,38 @@ export class UsageSourceRegistry {
      }
    }
  
 -  private mergeObservation(id: string, observation: UsageObservation): void {
 -    const now = this.now();
-+  private mergeObservation(id: string, observation: UsageObservation, now = this.now()): void {
++  private mergeObservation(
++    id: string,
++    observation: UsageObservation,
++    now = this.now(),
++    loginReplaced = false,
++  ): void {
 +    const fromAgents = observation.sourceId === this.agentReports?.sourceId;
 +    const at = new Date(now).toISOString();
      for (const [cacheKey, rawCached] of this.cache) {
@@ -852,8 +922,11 @@ index b0bfe348c..74a8d4eaa 100644
 -        const report = mergeObservedReport(entry.report, observation);
 +      // Another agent's report or a fetch overtook this one.
 +      if (entry.successfulAt !== undefined && entry.successfulAt > at) continue;
-+      if (this.standsOnAgentReports(entry.sourceId, entry.report)) {
-+        const { loginErrors: _loginErrors, ...base } = entry;
++      if (
++        this.standsOnAgentReports(entry.sourceId, entry.report) ||
++        (loginReplaced && entry.report.status === "unavailable")
++      ) {
++        const { loginErrors: _loginErrors, lastSuccessful: _lastSuccessful, ...base } = entry;
 +        const windows = observation.windows.filter(
 +          ({ resetsAt }) => !resetsAt || Date.parse(resetsAt) > now,
 +        );
@@ -871,7 +944,7 @@ index b0bfe348c..74a8d4eaa 100644
          const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
          this.cache.set(cacheKey, { ...cached, entry: next });
          this.successful.set(cacheKey, { fetchedAt: at, report });
-@@ -452,9 +551,8 @@ export class UsageSourceRegistry {
+@@ -452,9 +563,8 @@ export class UsageSourceRegistry {
        } else if (entry.report.status === "error") {
          const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
          if (!prior) continue;
@@ -882,7 +955,7 @@ index b0bfe348c..74a8d4eaa 100644
          const lastSuccessful = { fetchedAt: at, report };
          const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
          this.cache.set(cacheKey, { ...cached, entry: next });
-@@ -1483,7 +1581,7 @@ export class UsageSourceRegistry {
+@@ -1483,7 +1593,7 @@ export class UsageSourceRegistry {
        const fetchedAt = new Date(this.now()).toISOString();
        const outcome = await this.fetchWithFallback(known, discoveredReports);
        const completedMs = this.now();
@@ -891,7 +964,7 @@ index b0bfe348c..74a8d4eaa 100644
        const scheduled =
          known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
        const priorSuccessful = this.successful.get(cacheKey);
-@@ -1523,7 +1621,7 @@ export class UsageSourceRegistry {
+@@ -1523,7 +1633,7 @@ export class UsageSourceRegistry {
          if (entry.report.status === "available") {
            entry.successfulAt = completedAt;
          } else {
@@ -900,7 +973,7 @@ index b0bfe348c..74a8d4eaa 100644
          }
        }
        if (
-@@ -1601,6 +1699,10 @@ export class UsageSourceRegistry {
+@@ -1601,6 +1711,10 @@ export class UsageSourceRegistry {
        const nextCheck = Math.min(retryAt, graceExpiresAt);
        return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
      }
@@ -911,7 +984,7 @@ index b0bfe348c..74a8d4eaa 100644
      if (entry.report.status !== "error") return ttlMs;
      const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
      const backoff = Math.min(ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
-@@ -1787,10 +1889,17 @@ function replacePrefixed<T>(
+@@ -1787,10 +1901,17 @@ function replacePrefixed<T>(
    for (const [key, value] of entries) map.set(key, value);
  }
  
@@ -929,7 +1002,7 @@ index b0bfe348c..74a8d4eaa 100644
  ): Extract<UsageReport, { status: "available" }> | null {
    let matched = false;
    const windows = report.windows.map((window) => {
-@@ -1806,6 +1915,11 @@ function mergeObservedReport(
+@@ -1806,6 +1927,11 @@ function mergeObservedReport(
        tone: update.tone ?? toneFromUsedPct(update.usedPct),
      };
    });
