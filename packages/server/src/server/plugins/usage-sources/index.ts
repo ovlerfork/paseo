@@ -20,6 +20,7 @@ import {
   type UsageProblem,
   type UsageReport,
 } from "@getpaseo/protocol/messages";
+import type { ClaudeAgentReports } from "./claude-agent-reports.js";
 import { selectProviderUsageEnv } from "./provider-env.js";
 
 /** A session scope for a source that may not receive the provider's launch command. */
@@ -237,6 +238,7 @@ export class UsageSourceRegistry {
     private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
     private readonly deadlineMs = 20_000,
     private readonly discoveryTtlMs = 0,
+    private readonly agentReports?: ClaudeAgentReports,
   ) {}
 
   register(source: UsageSource): void {
@@ -359,10 +361,16 @@ export class UsageSourceRegistry {
    * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
    * fetches them. An observation carries data only: it never fetches, so an agent's work never
    * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
-   * With no app listening, only reports a client already listed take the observation.
+   * With no app listening, only reports a client already listed take the observation. What Claude
+   * agents report is kept in any case, see `observeAgentReport`.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
-    if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
+    if (!observationHasData(observation)) return;
+    if (observation.sourceId === this.agentReports?.sourceId) {
+      await this.observeAgentReport(this.agentReports, agentId, observation);
+      return;
+    }
+    if (!this.hasMergeableCache(observation.sourceId)) return;
     const reports =
       this.listeners.size > 0 || this.byTarget.size > 0
         ? await this.observedReports(agentId, observation.sourceId)
@@ -374,6 +382,87 @@ export class UsageSourceRegistry {
       )
         this.mergeObservation(id, observation);
     }
+  }
+
+  /**
+   * An agent's report is kept whether or not anyone looks at usage, for when the source has no login
+   * to ask. It then stands on its own: a cached entry that came from agents' reports, or that says
+   * none has arrived, is replaced, and so is one that calls the login unusable when a long-lived
+   * token has taken its place since. Any other cached report takes the observation as usual, with
+   * windows it did not have yet.
+   */
+  private async observeAgentReport(
+    agentReports: ClaudeAgentReports,
+    agentId: string,
+    observation: UsageObservation,
+  ): Promise<void> {
+    const at = this.now();
+    const reports = await this.reportsOfAgent(agentId, agentReports.sourceId);
+    const logins = reports.flatMap(([, report]) => report.logins.map((login) => login.input));
+    try {
+      await agentReports.record(logins, new Date(at).toISOString(), observation.windows);
+    } catch (error) {
+      this.logger.warn({ err: error }, "Failed to store the usage an agent reported");
+    }
+    for (const [id, report] of reports) {
+      // A fetch under way may have read the previous report, and would replace this one.
+      await Promise.allSettled(
+        [...this.pending].filter(([key]) => key.startsWith(`${id}:`)).map(([, fetch]) => fetch),
+      );
+      const loginReplaced = await agentReports.replaceLogin(
+        report.logins.map((login) => login.input),
+      );
+      this.mergeObservation(id, observation, at, loginReplaced);
+    }
+  }
+
+  private async reportsOfAgent(
+    agentId: string,
+    sourceId: string,
+  ): Promise<Array<[string, KnownReport]>> {
+    const read = async () =>
+      [...(await this.observedReports(agentId, sourceId))].filter(
+        ([, { source }]) => source.id === sourceId && this.sources.get(sourceId) === source,
+      );
+    const reports = await read();
+    const listed = reports.some(([id]) =>
+      [...this.cache.values()].some((cached) => cached.entry.id === id),
+    );
+    if (listed) return reports;
+    // A login that expired or was replaced since the agent started is listed under another id.
+    this.observedAgents.get(agentId)?.delete(sourceId);
+    return read();
+  }
+
+  /** Whether a report holds what agents reported, or says that none has: see `ClaudeAgentReports`. */
+  private standsOnAgentReports(sourceId: string, report: UsageReportEntry["report"]): boolean {
+    if (sourceId !== this.agentReports?.sourceId) return false;
+    return (
+      (report.status === "available" && report.observedAt !== undefined) ||
+      (report.status === "unavailable" && report.problem.kind === "no_quota")
+    );
+  }
+
+  /** The time of a fetched report's values: what agents reported is as old as their report. */
+  private valuesFrom(
+    sourceId: string,
+    report: UsageReportEntry["report"],
+    fetchedMs: number,
+  ): string {
+    const reportedAt =
+      report.status === "available" && this.standsOnAgentReports(sourceId, report)
+        ? report.observedAt
+        : undefined;
+    return reportedAt ?? new Date(fetchedMs).toISOString();
+  }
+
+  /** The earlier values to show beside a report without any; not those of a login no longer used. */
+  private keptBeside(
+    sourceId: string,
+    report: UsageReportEntry["report"],
+    prior: UsageReportEntry["lastSuccessful"],
+  ): UsageReportEntry["lastSuccessful"] {
+    return this.standsOnAgentReports(sourceId, report) ? undefined : prior;
   }
 
   private hasMergeableCache(sourceId: string): boolean {
@@ -436,16 +525,38 @@ export class UsageSourceRegistry {
     }
   }
 
-  private mergeObservation(id: string, observation: UsageObservation): void {
-    const now = this.now();
+  private mergeObservation(
+    id: string,
+    observation: UsageObservation,
+    now = this.now(),
+    loginReplaced = false,
+  ): void {
+    const fromAgents = observation.sourceId === this.agentReports?.sourceId;
+    const at = new Date(now).toISOString();
     for (const [cacheKey, rawCached] of this.cache) {
       if (rawCached.entry.id !== id) continue;
       const cached = this.promoteCachedIfGraceElapsed(cacheKey, rawCached, now);
       const { entry } = cached;
-      if (entry.report.status === "available") {
-        const report = mergeObservedReport(entry.report, observation);
+      // Another agent's report or a fetch overtook this one.
+      if (entry.successfulAt !== undefined && entry.successfulAt > at) continue;
+      if (
+        this.standsOnAgentReports(entry.sourceId, entry.report) ||
+        (loginReplaced && entry.report.status === "unavailable")
+      ) {
+        const { loginErrors: _loginErrors, lastSuccessful: _lastSuccessful, ...base } = entry;
+        const windows = observation.windows.filter(
+          ({ resetsAt }) => !resetsAt || Date.parse(resetsAt) > now,
+        );
+        if (windows.length === 0) continue;
+        const report = { status: "available" as const, observedAt: at, windows };
+        const next: UsageReportEntry = { ...base, fetchedAt: at, successfulAt: at, report };
+        const staleAt = Math.min(cached.staleAt, nextReset(windows, now));
+        this.cache.set(cacheKey, { ...cached, staleAt, entry: next });
+        this.successful.set(cacheKey, { fetchedAt: at, report });
+        this.announce(next);
+      } else if (entry.report.status === "available") {
+        const report = mergeObservedReport(entry.report, observation, fromAgents);
         if (!report) continue;
-        const at = new Date(now).toISOString();
         const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
         this.cache.set(cacheKey, { ...cached, entry: next });
         this.successful.set(cacheKey, { fetchedAt: at, report });
@@ -453,9 +564,8 @@ export class UsageSourceRegistry {
       } else if (entry.report.status === "error") {
         const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
         if (!prior) continue;
-        const report = mergeObservedReport(prior.report, observation);
+        const report = mergeObservedReport(prior.report, observation, fromAgents);
         if (!report) continue;
-        const at = new Date(now).toISOString();
         const lastSuccessful = { fetchedAt: at, report };
         const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
         this.cache.set(cacheKey, { ...cached, entry: next });
@@ -1488,7 +1598,7 @@ export class UsageSourceRegistry {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known, discoveredReports);
       const completedMs = this.now();
-      const completedAt = new Date(completedMs).toISOString();
+      const completedAt = this.valuesFrom(known.source.id, outcome.report, completedMs);
       const scheduled =
         known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
       const priorSuccessful = this.successful.get(cacheKey);
@@ -1528,7 +1638,7 @@ export class UsageSourceRegistry {
         if (entry.report.status === "available") {
           entry.successfulAt = completedAt;
         } else {
-          entry.lastSuccessful = priorSuccessful;
+          entry.lastSuccessful = this.keptBeside(known.source.id, entry.report, priorSuccessful);
         }
       }
       if (
@@ -1605,6 +1715,10 @@ export class UsageSourceRegistry {
         : retryAt;
       const nextCheck = Math.min(retryAt, graceExpiresAt);
       return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
+    }
+    if (entry.report.status === "available" && this.standsOnAgentReports(source.id, entry.report)) {
+      const now = this.now();
+      return Math.min(ttlMs, nextReset(entry.report.windows, now) - now);
     }
     if (entry.report.status !== "error") return ttlMs;
     const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
@@ -1792,10 +1906,17 @@ function replacePrefixed<T>(
   for (const [key, value] of entries) map.set(key, value);
 }
 
+/** When the first of the windows resets, after which its value no longer holds. */
+function nextReset(windows: readonly UsageWindow[], now: number): number {
+  const resets = windows.map(({ resetsAt }) => (resetsAt ? Date.parse(resetsAt) : Number.NaN));
+  return Math.min(...resets.filter((at) => at > now));
+}
+
 /** The report with observed windows/balances/plan merged, or null when nothing matched. */
 function mergeObservedReport(
   report: Extract<UsageReport, { status: "available" }>,
   observation: UsageObservation,
+  addWindows = false,
 ): Extract<UsageReport, { status: "available" }> | null {
   let matched = false;
   const windows = report.windows.map((window) => {
@@ -1811,6 +1932,11 @@ function mergeObservedReport(
       tone: update.tone ?? toneFromUsedPct(update.usedPct),
     };
   });
+  if (addWindows) {
+    const added = observation.windows.filter(({ id }) => !windows.some((known) => known.id === id));
+    if (added.length > 0) matched = true;
+    windows.push(...added);
+  }
   let balances = report.balances;
   if (observation.balances?.length) {
     const next = [...(report.balances ?? [])];
