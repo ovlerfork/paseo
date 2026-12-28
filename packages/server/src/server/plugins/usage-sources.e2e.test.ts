@@ -1479,7 +1479,7 @@ export default function contribute(server) {
     });
 
     await expect
-      .poll(() => pushed)
+      .poll(() => pushed.toSorted((a, b) => a.id.localeCompare(b.id)))
       .toEqual([
         { id: "claude:acct", usedPct: 73, planLabel: undefined, credits: undefined },
         { id: "codex:acct", usedPct: 41, planLabel: "pro", credits: 19.5 },
@@ -1501,6 +1501,81 @@ export default function contribute(server) {
     await feed?.release().catch(() => undefined);
     await client.close();
     await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("with a long-lived Claude token, agents' reports replace the expired login and survive a restart", async () => {
+  for (const name of API_HOST_ENV) vi.stubEnv(name, undefined);
+  const root = await mkdtemp(path.join(os.tmpdir(), "usage-long-lived-token-"));
+  const configDir = path.join(root, "home", ".claude");
+  vi.stubEnv("HOME", path.join(root, "home"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+  vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined);
+  await json(path.join(configDir, ".credentials.json"), {
+    claudeAiOauth: { accessToken: "fixture-expired", expiresAt: 1 },
+  });
+  await writeFile(path.join(configDir, ".long-lived-token"), "fixture-token");
+
+  let emit: (event: AgentStreamEvent) => void = () => {};
+  const claude = createTestAgentClient("claude");
+  const createSession = claude.createSession.bind(claude);
+  claude.createSession = async (...args) => {
+    const session = await createSession(...args);
+    const subscribe = session.subscribe.bind(session);
+    session.subscribe = (listener) => {
+      emit = listener;
+      return subscribe(listener);
+    };
+    session.usageSession = () => ({
+      provider: "claude",
+      env: { HOME: path.join(root, "home") },
+      sessionKey: "launch",
+    });
+    return session;
+  };
+  const start = async () => {
+    const daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: root,
+      workDir: root,
+      cleanup: false,
+      pluginsEnabled: false,
+      agentClients: { claude },
+      builtinPlugins: new BuiltinPluginLoader(undefined, ["claude-usage-source"]),
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const usage = async () => (await client.listUsageReports()).reports;
+    const stop = async () => {
+      await client.close();
+      await daemon.close();
+    };
+    await client.connect();
+    return { client, usage, stop };
+  };
+
+  let running = await start();
+  try {
+    expect(await running.usage()).toMatchObject([
+      { report: { status: "unavailable", problem: { kind: "no_quota" } } },
+    ]);
+    await running.client.createAgent({ provider: "claude", cwd: root });
+    emit({
+      type: "usage_observed",
+      provider: "claude",
+      sourceId: CLAUDE_USAGE_SOURCE_ID,
+      windows: readClaudeRateLimitUsage({ unifiedWindows: { seven_day: { utilization: 0.06 } } })!,
+    });
+    const weekly = { status: "available", windows: [{ id: "weekly", usedPct: 6 }] };
+    await expect.poll(running.usage, { timeout: 10_000 }).toMatchObject([{ report: weekly }]);
+    const [before] = await running.usage();
+
+    await running.stop();
+    running = await start();
+    const [after] = await running.usage();
+    expect(after?.report).toEqual(before?.report);
+    expect(after?.successfulAt).toBe(before?.successfulAt);
+  } finally {
+    await running.stop();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
