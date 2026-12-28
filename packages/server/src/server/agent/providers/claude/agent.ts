@@ -80,6 +80,7 @@ import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
 import { ClaudeTaskState } from "./task-state.js";
 import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-usage.js";
+import type { UsageWindow } from "@getpaseo/plugin/server/usage";
 import {
   ClaudeTaskProtocolSource,
   type ClaudeHookObservationInput,
@@ -2918,6 +2919,8 @@ class ClaudeAgentSession implements AgentSession {
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
+  /** The windows of the last rate-limit event; empty when it carried none. */
+  private rateLimitWindows: UsageWindow[] = [];
   private readonly resultMeter = new ClaudeResultMeter();
   private compactionMarkerOpen = false;
   private queryRestartNeeded = false;
@@ -5499,16 +5502,26 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   /**
-   * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
-   * its first API response, so it shows usage as the turn starts. That is the only usage a turn
-   * reports: asking the usage API at each turn end spends the login's rate limit on it.
+   * Claude Code sends a `rate_limit_event` with the account's utilization after an API response
+   * whose values differ from the last one's, so usage can show as the turn starts. A turn that ends
+   * without a new event confirms the values of the last one, and reports them again. The usage API
+   * is not asked: doing so at each turn end spends the login's rate limit on it.
    */
   private observeRateLimitUsage(message: SDKMessage): void {
-    if (message.type !== "rate_limit_event") return;
-    const windows = readClaudeRateLimitUsage(message.rate_limit_info);
-    if (!windows?.length) return;
+    if (message.type === "rate_limit_event") {
+      this.rateLimitWindows = readClaudeRateLimitUsage(message.rate_limit_info) ?? [];
+    } else if (message.type !== "result" || !message.usage?.output_tokens) {
+      // A result without output, as of a local command, says nothing about the limits.
+      return;
+    }
+    if (this.rateLimitWindows.length === 0) return;
     this.dispatchEvents([
-      { type: "usage_observed", provider: "claude", sourceId: CLAUDE_USAGE_SOURCE_ID, windows },
+      {
+        type: "usage_observed",
+        provider: "claude",
+        sourceId: CLAUDE_USAGE_SOURCE_ID,
+        windows: this.rateLimitWindows,
+      },
     ]);
   }
 
