@@ -1,0 +1,1260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:43:02 +0000
+Subject: [PATCH] feat: show Claude usage from agents' reports with a
+ long-lived token
+
+With a `.long-lived-token` file in the Claude config directory, Claude Code
+signs in with that token and no longer refreshes the stored login. The usage
+API does not accept the token, so the Claude card said that the login had
+expired although every agent worked.
+
+Claude Code reports the account's limits with its responses. The daemon now
+keeps the last report of each login in the usage source's data directory, and
+the Claude source shows it, with the time it was made, when there is a token
+and the stored login is missing, expired or rejected. A window past its reset
+is left out. Until an agent has reported, the card says so. Without a token
+nothing changes for an unusable login.
+
+A report updates the card as soon as it arrives, without a request to the
+usage API. Claude Code sends its event only when a value changed, so the end
+of a turn that asked the model reports the last values again. The event also
+carries weekly limits of single models under opaque ids; the one that is
+derived from `usage_scope:fable` is shown as Fable's, unknown ids are left
+out. Windows that the usage API did not return are added as well.
+
+diff --git a/packages/server/src/server/agent/providers/claude/agent.redesign.test.ts b/packages/server/src/server/agent/providers/claude/agent.redesign.test.ts
+index c6f0b955d..f3abc0b68 100644
+--- a/packages/server/src/server/agent/providers/claude/agent.redesign.test.ts
++++ b/packages/server/src/server/agent/providers/claude/agent.redesign.test.ts
+@@ -1286,7 +1286,7 @@ test("a background subagent's frames never open a turn while the main session is
+   await session.close();
+ });
+ 
+-test("a rate-limit event reports the account's usage, and a turn's result reports nothing", async () => {
++test("a rate-limit event reports the account's usage, and one without values reports nothing", async () => {
+   const session = await createSession();
+   const internal: SessionStateInternals = asInternals(session);
+   const queryMock = createPendingQueryMock();
+@@ -1346,8 +1346,7 @@ test("a rate-limit event reports the account's usage, and a turn's result report
+     },
+   ]);
+ 
+-  // An event without utilization reports nothing, and a result reports nothing: the account's
+-  // usage moves only by what a rate-limit event carries, so a turn end never costs a vendor fetch.
++  // An event without utilization reports nothing, and neither does the turn that ends after it.
+   events.length = 0;
+   await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+   await internal.routeSdkMessageFromPump(rateLimitEvent, queryMock);
+@@ -1358,6 +1357,41 @@ test("a rate-limit event reports the account's usage, and a turn's result report
+   await session.close();
+ });
+ 
++test("a turn that ends without a new rate-limit event confirms the values of the last one", async () => {
++  const session = await createSession();
++  const internal: SessionStateInternals = asInternals(session);
++  const queryMock = createPendingQueryMock();
++  const usage: unknown[] = [];
++  session.subscribe((event) => {
++    if (event.type === "usage_observed") {
++      usage.push(event.windows.map(({ id, usedPct }) => [id, usedPct]));
++    }
++  });
++  const endTurn = async (result: unknown) => {
++    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
++    await internal.routeSdkMessageFromPump(result, queryMock);
++  };
++
++  await internal.routeSdkMessageFromPump(
++    {
++      ...rateLimitEvent,
++      rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: 0.06 } } },
++    },
++    queryMock,
++  );
++  usage.length = 0;
++  // Claude Code sends the event only when a value changed.
++  await endTurn(successResult());
++  await endTurn(successResult());
++  expect(usage).toEqual([[["weekly", 6]], [["weekly", 6]]]);
++
++  // A local command ends a turn without asking the API.
++  await endTurn({ ...successResult(), usage: { ...buildUsage(), output_tokens: 0 } });
++  expect(usage).toHaveLength(2);
++
++  await session.close();
++});
++
+ test("Claude waking up after a helper finishes gets an autonomous turn that its result closes", async () => {
+   const session = await createSession();
+   const internal: SessionStateInternals = asInternals(session);
+diff --git a/packages/server/src/server/agent/providers/claude/agent.ts b/packages/server/src/server/agent/providers/claude/agent.ts
+index 4631dd48f..d84061a93 100644
+--- a/packages/server/src/server/agent/providers/claude/agent.ts
++++ b/packages/server/src/server/agent/providers/claude/agent.ts
+@@ -80,6 +80,7 @@ import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
+ import { readClaudeSubagentHandback } from "./subagent-handback.js";
+ import { ClaudeTaskState } from "./task-state.js";
+ import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-usage.js";
++import type { UsageWindow } from "@getpaseo/plugin/server/usage";
+ import {
+   ClaudeTaskProtocolSource,
+   type ClaudeHookObservationInput,
+@@ -2919,6 +2920,8 @@ class ClaudeAgentSession implements AgentSession {
+   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
+   private lastOptionsModel: string | null = null;
+   private lastRuntimeModel: string | null = null;
++  /** The windows of the last rate-limit event; empty when it carried none. */
++  private rateLimitWindows: UsageWindow[] = [];
+   private readonly resultMeter = new ClaudeResultMeter();
+   private compactionMarkerOpen = false;
+   private queryRestartNeeded = false;
+@@ -5503,13 +5506,25 @@ class ClaudeAgentSession implements AgentSession {
+    * Claude Code sends a `rate_limit_event` with the account's utilization once per query, after
+    * its first API response, so it shows usage as the turn starts. That is the only usage a turn
+    * reports: asking the usage API at each turn end spends the login's rate limit on it.
++   *
++   * Claude Code sends the event only when a limit's values differ from the last response's, so a
++   * turn that ends without one confirms the values of the last event.
+    */
+   private observeRateLimitUsage(message: SDKMessage): void {
+-    if (message.type !== "rate_limit_event") return;
+-    const windows = readClaudeRateLimitUsage(message.rate_limit_info);
+-    if (!windows?.length) return;
++    if (message.type === "rate_limit_event") {
++      this.rateLimitWindows = readClaudeRateLimitUsage(message.rate_limit_info) ?? [];
++    } else if (message.type !== "result" || !message.usage?.output_tokens) {
++      // A result without output, as of a local command, says nothing about the limits.
++      return;
++    }
++    if (this.rateLimitWindows.length === 0) return;
+     this.dispatchEvents([
+-      { type: "usage_observed", provider: "claude", sourceId: CLAUDE_USAGE_SOURCE_ID, windows },
++      {
++        type: "usage_observed",
++        provider: "claude",
++        sourceId: CLAUDE_USAGE_SOURCE_ID,
++        windows: this.rateLimitWindows,
++      },
+     ]);
+   }
+ 
+diff --git a/packages/server/src/server/agent/providers/claude/rate-limit-usage.test.ts b/packages/server/src/server/agent/providers/claude/rate-limit-usage.test.ts
+index c8cc19b5c..0ced36295 100644
+--- a/packages/server/src/server/agent/providers/claude/rate-limit-usage.test.ts
++++ b/packages/server/src/server/agent/providers/claude/rate-limit-usage.test.ts
+@@ -1,3 +1,4 @@
++import { createHash } from "node:crypto";
+ import { expect, test } from "vitest";
+ import { readClaudeRateLimitUsage } from "./rate-limit-usage.js";
+ 
+@@ -78,3 +79,50 @@ test("reads nothing from an event that is not an object", () => {
+   expect(readClaudeRateLimitUsage(null)).toBeNull();
+   expect(readClaudeRateLimitUsage({ status: "allowed" })).toEqual([]);
+ });
++
++const FABLE_SCOPE = createHash("sha256").update("usage_scope:fable").digest("hex").slice(0, 12);
++
++test("names Fable's weekly limit by its scope id and leaves out a limit with an unknown id", () => {
++  // As Claude Code 2.1.358 sent it for an account without a 5-hour limit.
++  const windows = readClaudeRateLimitUsage({
++    status: "allowed",
++    resetsAt: 1799056800,
++    rateLimitType: "seven_day",
++    unifiedWindows: { seven_day: { utilization: 0.06, resetsAt: 1799056800, status: "allowed" } },
++    usageScopes: {
++      others: {
++        [FABLE_SCOPE]: { utilization: 0, resets_at: 1799056800, at_limit: false },
++        aaaaaaaaaaaa: { utilization: 0.5, resets_at: 1799056800, at_limit: false },
++      },
++    },
++  });
++  expect(windows).toEqual([
++    expect.objectContaining({ id: "weekly", usedPct: 6, resetsAt: "2027-01-04T10:00:00.000Z" }),
++    {
++      id: "weekly_model_fable",
++      label: "Weekly \u00b7 Fable",
++      shortLabel: "wk Fable",
++      usedPct: 0,
++      remainingPct: 100,
++      durationSeconds: 604_800,
++      resetsAt: "2027-01-04T10:00:00.000Z",
++      tone: "ok",
++    },
++  ]);
++});
++
++test("reads the model limit that the request itself counted toward", () => {
++  const read = (usageScopes: unknown) =>
++    readClaudeRateLimitUsage({
++      unifiedWindows: { seven_day: { utilization: 0.06 } },
++      usageScopes,
++    })?.map(({ id, usedPct }) => [id, usedPct]);
++  expect(
++    read({ claimed: { usage_scope: FABLE_SCOPE, utilization: 0.12, resets_at: 1799056800 } }),
++  ).toEqual([
++    ["weekly", 6],
++    ["weekly_model_fable", 12],
++  ]);
++  // A reshaped entry must not take the other windows with it.
++  expect(read({ claimed: FABLE_SCOPE, others: [] })).toEqual([["weekly", 6]]);
++});
+diff --git a/packages/server/src/server/agent/providers/claude/rate-limit-usage.ts b/packages/server/src/server/agent/providers/claude/rate-limit-usage.ts
+index 13e6e860d..927d8b685 100644
+--- a/packages/server/src/server/agent/providers/claude/rate-limit-usage.ts
++++ b/packages/server/src/server/agent/providers/claude/rate-limit-usage.ts
+@@ -5,18 +5,47 @@ import {
+ } from "@getpaseo/plugin/server/usage";
+ import { z } from "zod";
+ 
++interface WindowSpec {
++  id: string;
++  label: string;
++  shortLabel: string;
++  summary?: boolean;
++  durationSeconds: number;
++}
++
+ /** The usage source id the built-in `plugins/claude-usage-source` registers. */
+ export const CLAUDE_USAGE_SOURCE_ID = "claude";
+ 
+ // Event window names mapped to the canonical window metadata `plugins/claude-usage-source`
+-// gives the same limits (UNSCOPED_WINDOWS). Model-scoped weekly limits are not in the event, so
+-// they keep the values of the last fetch when merged into a discovered report.
+-const WINDOW_SPECS: Record<
+-  string,
+-  { id: string; label: string; shortLabel: string; durationSeconds: number }
+-> = {
+-  five_hour: { id: "five_hour", label: "Session", shortLabel: "5h", durationSeconds: 5 * 3600 },
+-  seven_day: { id: "weekly", label: "Weekly", shortLabel: "wk", durationSeconds: 7 * 86400 },
++// gives the same limits (UNSCOPED_WINDOWS).
++const WINDOW_SPECS: Record<string, WindowSpec> = {
++  five_hour: {
++    id: "five_hour",
++    label: "Session",
++    shortLabel: "5h",
++    summary: true,
++    durationSeconds: 5 * 3600,
++  },
++  seven_day: {
++    id: "weekly",
++    label: "Weekly",
++    shortLabel: "wk",
++    summary: true,
++    durationSeconds: 7 * 86400,
++  },
++};
++
++// The weekly limits some models have to themselves, which the event names only by an opaque scope
++// id: the first 12 hex digits of the SHA-256 of `usage_scope:<model>`, here `usage_scope:fable`.
++// The window is the one the usage source builds from the API's name for the same limit. A limit
++// with an id not listed here is left out rather than shown under a guessed name.
++const MODEL_SCOPE_SPECS: Record<string, WindowSpec> = {
++  "264d05e766ec": {
++    id: "weekly_model_fable",
++    label: "Weekly \u00b7 Fable",
++    shortLabel: "wk Fable",
++    durationSeconds: 7 * 86400,
++  },
+ };
+ 
+ const RateLimitWindowSchema = z.object({
+@@ -24,13 +53,27 @@ const RateLimitWindowSchema = z.object({
+   resetsAt: z.number().finite().optional(),
+ });
+ 
+-// `unifiedWindows` is not in the SDK's SDKRateLimitInfo type, so it is read leniently: a missing
+-// or reshaped entry falls back to the top-level window the event names.
++const ModelScopeSchema = z.object({
++  utilization: z.number().finite(),
++  resets_at: z.number().finite().optional(),
++});
++
++// `unifiedWindows` and `usageScopes` are not in the SDK's SDKRateLimitInfo type, so they are read
++// leniently: a missing or reshaped `unifiedWindows` entry falls back to the top-level window the
++// event names. In `usageScopes`, `claimed` is the limit the request itself counted toward and
++// `others` holds the rest by scope id.
+ const RateLimitInfoSchema = z.object({
+   rateLimitType: z.string().optional(),
+   utilization: z.number().finite().optional(),
+   resetsAt: z.number().finite().optional(),
+   unifiedWindows: z.record(z.string(), z.unknown()).optional(),
++  usageScopes: z
++    .object({
++      claimed: z.looseObject({ usage_scope: z.string() }).optional().catch(undefined),
++      others: z.record(z.string(), z.unknown()).optional().catch(undefined),
++    })
++    .optional()
++    .catch(undefined),
+ });
+ 
+ /**
+@@ -53,24 +96,29 @@ export function readClaudeRateLimitUsage(info: unknown): UsageWindow[] | null {
+   if (topLevelSpec && utilization !== undefined && !windows.has(topLevelSpec.id)) {
+     windows.set(topLevelSpec.id, observedWindow(topLevelSpec, utilization, resetsAt));
+   }
++  const { claimed, others } = parsed.data.usageScopes ?? {};
++  const scopes = Object.entries(others ?? {});
++  if (claimed) scopes.push([claimed.usage_scope, claimed]);
++  for (const [scope, raw] of scopes) {
++    const spec = MODEL_SCOPE_SPECS[scope];
++    const window = ModelScopeSchema.safeParse(raw);
++    if (!spec || !window.success) continue;
++    windows.set(spec.id, observedWindow(spec, window.data.utilization, window.data.resets_at));
++  }
+   return [...windows.values()];
+ }
+ 
+ // The event reports utilization as a 0-1 fraction and resets in epoch seconds; the usage
+ // endpoint, and so the report, uses percent and ISO timestamps.
+ function observedWindow(
+-  spec: { id: string; label: string; shortLabel: string; durationSeconds: number },
++  spec: WindowSpec,
+   utilization: number,
+   resetsAt: number | undefined,
+ ): UsageWindow {
+   const usedPct = Math.round(utilization * 10_000) / 100;
+   return windowFromUsedPct({
+-    id: spec.id,
+-    label: spec.label,
+-    shortLabel: spec.shortLabel,
+-    summary: true,
++    ...spec,
+     utilizationPct: usedPct,
+-    durationSeconds: spec.durationSeconds,
+     resetsAt: resetsAt === undefined ? null : new Date(resetsAt * 1000).toISOString(),
+     tone: toneFromUsedPct(usedPct),
+   });
+diff --git a/packages/server/src/server/plugins/index.test.ts b/packages/server/src/server/plugins/index.test.ts
+index a9a2f1a8e..c41a4b361 100644
+--- a/packages/server/src/server/plugins/index.test.ts
++++ b/packages/server/src/server/plugins/index.test.ts
+@@ -3108,13 +3108,17 @@ describe("startup fan-out", () => {
+       alpha: agent("alpha-agent", "Alpha"),
+       beta: agent("beta-agent", "Beta"),
+     });
+-    const store = createStore(await createHome(), {
++    const home = await createHome();
++    const store = createStore(home, {
+       alpha: directory("alpha"),
+       beta: directory("beta"),
+     });
+     await store.patch({ pluginsEnabled: false });
+     const service = bindTestSessionHost(
+-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime: gated.runtime }),
++      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
++        dataDirectory: path.join(home, "plugin-data"),
++        runtime: gated.runtime,
++      }),
+     );
+     await service.start();
+     const announced = announcedProviderIds(service);
+diff --git a/packages/server/src/server/plugins/index.ts b/packages/server/src/server/plugins/index.ts
+index 9a53b51f0..8f447a247 100644
+--- a/packages/server/src/server/plugins/index.ts
++++ b/packages/server/src/server/plugins/index.ts
+@@ -50,6 +50,7 @@ import {
+   UsageSourceRegistry,
+   withoutLaunch,
+ } from "./usage-sources/index.js";
++import { ClaudeAgentReports } from "./usage-sources/claude-agent-reports.js";
+ import type { UsageReportEntry } from "@getpaseo/protocol/messages";
+ 
+ const BUILTIN_PROVIDER_ID_SET: ReadonlySet<string> = new Set(BUILTIN_PROVIDER_IDS);
+@@ -189,6 +190,9 @@ export class PluginService {
+       dependencies.usageAgents,
+       undefined,
+       USAGE_DISCOVERY_TTL_MS,
++      new ClaudeAgentReports(
++        path.join(dependencies.dataDirectory, "claude-usage-source", "agent-reports.json"),
++      ),
+     );
+     this.tunnelManager = dependencies.tunnelManager ?? null;
+     this.runtime =
+diff --git a/packages/server/src/server/plugins/usage-sources.e2e.test.ts b/packages/server/src/server/plugins/usage-sources.e2e.test.ts
+index 1214ba41a..e47b86742 100644
+--- a/packages/server/src/server/plugins/usage-sources.e2e.test.ts
++++ b/packages/server/src/server/plugins/usage-sources.e2e.test.ts
+@@ -1479,7 +1479,7 @@ export default function contribute(server) {
+     });
+ 
+     await expect
+-      .poll(() => pushed)
++      .poll(() => pushed.toSorted((a, b) => a.id.localeCompare(b.id)))
+       .toEqual([
+         { id: "claude:acct", usedPct: 73, planLabel: undefined, credits: undefined },
+         { id: "codex:acct", usedPct: 41, planLabel: "pro", credits: 19.5 },
+@@ -1505,6 +1505,81 @@ export default function contribute(server) {
+   }
+ }, 60_000);
+ 
++test("with a long-lived Claude token, agents' reports replace the expired login and survive a restart", async () => {
++  for (const name of API_HOST_ENV) vi.stubEnv(name, undefined);
++  const root = await mkdtemp(path.join(os.tmpdir(), "usage-long-lived-token-"));
++  const configDir = path.join(root, "home", ".claude");
++  vi.stubEnv("HOME", path.join(root, "home"));
++  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
++  vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined);
++  await json(path.join(configDir, ".credentials.json"), {
++    claudeAiOauth: { accessToken: "fixture-expired", expiresAt: 1 },
++  });
++  await writeFile(path.join(configDir, ".long-lived-token"), "fixture-token");
++
++  let emit: (event: AgentStreamEvent) => void = () => {};
++  const claude = createTestAgentClient("claude");
++  const createSession = claude.createSession.bind(claude);
++  claude.createSession = async (...args) => {
++    const session = await createSession(...args);
++    const subscribe = session.subscribe.bind(session);
++    session.subscribe = (listener) => {
++      emit = listener;
++      return subscribe(listener);
++    };
++    session.usageSession = () => ({
++      provider: "claude",
++      env: { HOME: path.join(root, "home") },
++      sessionKey: "launch",
++    });
++    return session;
++  };
++  const start = async () => {
++    const daemon = await createTestPaseoDaemon({
++      paseoHomeRoot: root,
++      workDir: root,
++      cleanup: false,
++      pluginsEnabled: false,
++      agentClients: { claude },
++      builtinPlugins: new BuiltinPluginLoader(undefined, ["claude-usage-source"]),
++    });
++    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
++    const usage = async () => (await client.listUsageReports()).reports;
++    const stop = async () => {
++      await client.close();
++      await daemon.close();
++    };
++    await client.connect();
++    return { client, usage, stop };
++  };
++
++  let running = await start();
++  try {
++    expect(await running.usage()).toMatchObject([
++      { report: { status: "unavailable", problem: { kind: "no_quota" } } },
++    ]);
++    await running.client.createAgent({ provider: "claude", cwd: root });
++    emit({
++      type: "usage_observed",
++      provider: "claude",
++      sourceId: CLAUDE_USAGE_SOURCE_ID,
++      windows: readClaudeRateLimitUsage({ unifiedWindows: { seven_day: { utilization: 0.06 } } })!,
++    });
++    const weekly = { status: "available", windows: [{ id: "weekly", usedPct: 6 }] };
++    await expect.poll(running.usage, { timeout: 10_000 }).toMatchObject([{ report: weekly }]);
++    const [before] = await running.usage();
++
++    await running.stop();
++    running = await start();
++    const [after] = await running.usage();
++    expect(after?.report).toEqual(before?.report);
++    expect(after?.successfulAt).toBe(before?.successfulAt);
++  } finally {
++    await running.stop();
++    await rm(root, { recursive: true, force: true });
++  }
++}, 60_000);
++
+ test("#11529: stock claude and codex with harmless flags keep local usage while isolating flags and wrappers stay suppressed", async () => {
+   for (const name of API_HOST_ENV) vi.stubEnv(name, undefined);
+   const root = await mkdtemp(path.join(os.tmpdir(), "usage-chrome-flag-"));
+diff --git a/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts
+new file mode 100644
+index 000000000..95f45cb7a
+--- /dev/null
++++ b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.test.ts
+@@ -0,0 +1,184 @@
++import { readFile } from "node:fs/promises";
++import path from "node:path";
++import type { UsageReport, UsageWindow } from "@getpaseo/plugin/server/usage";
++import type { UsageReportEntry } from "@getpaseo/protocol/messages";
++import { afterEach, beforeEach, expect, test } from "vitest";
++import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
++import { ClaudeAgentReports } from "./claude-agent-reports.js";
++import { UsageSourceRegistry } from "./index.js";
++
++const CREDENTIALS = "/work/.claude/.credentials.json";
++const NONE_YET: UsageReport = {
++  status: "unavailable",
++  problem: { kind: "no_quota", detail: "No agent has reported usage" },
++};
++
++let directory: string;
++let file: string;
++
++beforeEach(async () => {
++  directory = await createTempDir("claude-agent-reports-");
++  file = path.join(directory, "reports.json");
++});
++afterEach(() => removeTempDir(directory));
++
++function window(id: string, usedPct: number, resetsAt: string | null = null): UsageWindow {
++  return { id, label: id, usedPct, resetsAt };
++}
++
++/** One Claude agent and a Claude source whose login and answers the test sets. */
++function setup() {
++  const state = {
++    now: Date.parse("2027-01-01T00:00:00.000Z"),
++    accountKey: "login",
++    report: NONE_YET as UsageReport | Promise<UsageReport>,
++    fetches: 0,
++  };
++  const session = { provider: "claude", env: { HOME: "/work" }, sessionKey: "launch" };
++  const registry = new UsageSourceRegistry(
++    () => state.now,
++    900_000,
++    undefined,
++    { hasAgent: (id) => id === "agent", usageSession: () => session },
++    undefined,
++    undefined,
++    new ClaudeAgentReports(file),
++  );
++  registry.register({
++    id: "claude",
++    label: "Claude",
++    discover: async () => [
++      { key: state.accountKey, input: { route: { store: "claude", path: CREDENTIALS } } },
++    ],
++    fetch: async () => {
++      state.fetches += 1;
++      return state.report;
++    },
++  });
++  const announced: UsageReportEntry[] = [];
++  registry.subscribe((entry) => announced.push(entry));
++  const report = (...windows: UsageWindow[]) =>
++    registry.observeUsage("agent", { sourceId: "claude", windows });
++  const at = (minutes: number) => {
++    state.now = Date.parse("2027-01-01T00:00:00.000Z") + minutes * 60_000;
++    return new Date(state.now).toISOString();
++  };
++  return { state, registry, announced, report, at };
++}
++
++test("each agent report replaces what agents reported before, with its time and without a fetch", async () => {
++  const { state, registry, announced, report, at } = setup();
++  expect((await registry.listReports())[0]?.report).toEqual(NONE_YET);
++
++  const first = at(1);
++  await report(window("weekly", 6));
++  expect(announced.at(-1)).toMatchObject({ id: "claude:login", successfulAt: first });
++  expect(announced.at(-1)).not.toHaveProperty("loginErrors");
++  expect(announced.at(-1)?.report).toEqual({
++    status: "available",
++    observedAt: first,
++    windows: [window("weekly", 6)],
++  });
++
++  const second = at(2);
++  await report(window("five_hour", 1), window("weekly", 7));
++  const [listed] = await registry.listReports();
++  expect(listed).toMatchObject({ successfulAt: second });
++  expect(listed?.report).toMatchObject({ windows: [{ usedPct: 1 }, { usedPct: 7 }] });
++
++  // A limit the account no longer has goes away, and one that has reset is not shown.
++  at(3);
++  await report(window("weekly", 7), window("five_hour", 1, "2027-01-01T00:02:30.000Z"));
++  expect((await registry.listReports())[0]?.report).toMatchObject({
++    windows: [window("weekly", 7)],
++  });
++  expect(state.fetches).toBe(1);
++});
++
++test("a report is stored by credential file even when usage was never listed", async () => {
++  const { state, report, at } = setup();
++  const observedAt = at(5);
++  await report(window("weekly", 6));
++  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
++    [CREDENTIALS]: { observedAt, windows: [window("weekly", 6)] },
++  });
++  expect(state.fetches).toBe(0);
++});
++
++test("a report outlives a fetch that was already under way", async () => {
++  const { state, registry, report, at } = setup();
++  let answer: (report: UsageReport) => void = () => {};
++  state.report = new Promise((resolve) => (answer = resolve));
++  const listing = registry.listReports();
++  await expect.poll(() => state.fetches, { timeout: 10_000 }).toBe(1);
++  const observedAt = at(1);
++  const reporting = report(window("weekly", 6));
++  answer(NONE_YET);
++  await Promise.all([listing, reporting]);
++  expect((await registry.listReports())[0]).toMatchObject({
++    successfulAt: observedAt,
++    report: { windows: [{ usedPct: 6 }] },
++  });
++});
++
++test("a report reaches the entry the login moved to when it expired", async () => {
++  const { state, registry, report, at } = setup();
++  state.accountKey = "account";
++  state.report = { status: "available", windows: [window("weekly", 5)] };
++  await registry.listReports();
++  await report(window("weekly", 6));
++
++  state.accountKey = "login";
++  state.report = NONE_YET;
++  at(1);
++  await registry.listReports();
++  const observedAt = at(2);
++  await report(window("weekly", 7));
++  expect(await registry.listReports()).toMatchObject([
++    { id: "claude:login", successfulAt: observedAt, report: { windows: [{ usedPct: 7 }] } },
++  ]);
++});
++
++test("a fetched agent report shows its own time and is read again when a window resets", async () => {
++  const { state, registry, at } = setup();
++  const observedAt = new Date(state.now).toISOString();
++  state.report = {
++    status: "available",
++    observedAt,
++    windows: [window("five_hour", 1, "2027-01-01T00:12:00.000Z"), window("weekly", 6)],
++  };
++  at(10);
++  expect((await registry.listReports())[0]?.successfulAt).toBe(observedAt);
++  at(11);
++  await registry.listReports();
++  expect(state.fetches).toBe(1);
++  at(12);
++  state.report = NONE_YET;
++  const [entry] = await registry.listReports();
++  expect(state.fetches).toBe(2);
++  // The values that no longer hold are not offered as the last successful ones.
++  expect(entry?.report).toEqual(NONE_YET);
++  expect(entry?.lastSuccessful).toBeUndefined();
++});
++
++test("a report of the usage API takes new windows and keeps what agents do not report", async () => {
++  const { state, registry, report, at } = setup();
++  state.report = {
++    status: "available",
++    planLabel: "Max",
++    windows: [window("weekly", 5), window("weekly_model_other", 3)],
++  };
++  await registry.listReports();
++  const observedAt = at(1);
++  await report(window("weekly", 6), window("weekly_model_fable", 1));
++  const [entry] = await registry.listReports();
++  expect(entry).toMatchObject({ successfulAt: observedAt, report: { planLabel: "Max" } });
++  expect(entry?.report).toMatchObject({
++    windows: [
++      { id: "weekly", usedPct: 6 },
++      { id: "weekly_model_other", usedPct: 3 },
++      { id: "weekly_model_fable", usedPct: 1 },
++    ],
++  });
++  expect(state.fetches).toBe(1);
++});
+diff --git a/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts
+new file mode 100644
+index 000000000..a4333397a
+--- /dev/null
++++ b/packages/server/src/server/plugins/usage-sources/claude-agent-reports.ts
+@@ -0,0 +1,50 @@
++import { promises as fs } from "node:fs";
++import type { UsageWindow } from "@getpaseo/plugin/server/usage";
++import { z } from "zod";
++import { CLAUDE_USAGE_SOURCE_ID } from "../../agent/providers/claude/rate-limit-usage.js";
++import { writeJsonFileAtomic } from "../../atomic-file.js";
++
++const ReportsSchema = z.record(
++  z.string(),
++  z.object({ observedAt: z.string(), windows: z.array(z.custom<UsageWindow>()) }),
++);
++
++const LoginInputSchema = z.object({
++  route: z.object({ store: z.literal("claude"), path: z.string() }),
++});
++
++/**
++ * Keeps the usage Claude agents last reported, by the credential file of the login they run under,
++ * in a file that `plugins/claude-usage-source` reads when that login cannot be asked itself.
++ */
++export class ClaudeAgentReports {
++  readonly sourceId = CLAUDE_USAGE_SOURCE_ID;
++  private reports: z.infer<typeof ReportsSchema> | undefined;
++  private queue: Promise<void> = Promise.resolve();
++
++  constructor(private readonly file: string) {}
++
++  /** Replaces the report of each login that is a credential file. */
++  record(logins: readonly unknown[], observedAt: string, windows: UsageWindow[]): Promise<void> {
++    const paths = logins.flatMap((login) => {
++      const parsed = LoginInputSchema.safeParse(login);
++      return parsed.success ? [parsed.data.route.path] : [];
++    });
++    const write = this.queue.then(async () => {
++      this.reports ??= await this.load();
++      for (const path of paths) this.reports[path] = { observedAt, windows };
++      if (paths.length > 0) await writeJsonFileAtomic(this.file, this.reports);
++      return undefined;
++    });
++    this.queue = write.catch(() => undefined);
++    return write;
++  }
++
++  private async load(): Promise<z.infer<typeof ReportsSchema>> {
++    try {
++      return ReportsSchema.parse(JSON.parse(await fs.readFile(this.file, "utf8")));
++    } catch {
++      return {};
++    }
++  }
++}
+diff --git a/packages/server/src/server/plugins/usage-sources/index.ts b/packages/server/src/server/plugins/usage-sources/index.ts
+index b0bfe348c..74a8d4eaa 100644
+--- a/packages/server/src/server/plugins/usage-sources/index.ts
++++ b/packages/server/src/server/plugins/usage-sources/index.ts
+@@ -20,6 +20,7 @@ import {
+   type UsageProblem,
+   type UsageReport,
+ } from "@getpaseo/protocol/messages";
++import type { ClaudeAgentReports } from "./claude-agent-reports.js";
+ import { selectProviderUsageEnv } from "./provider-env.js";
+ 
+ /** A session scope for a source that may not receive the provider's launch command. */
+@@ -236,6 +237,7 @@ export class UsageSourceRegistry {
+     private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
+     private readonly deadlineMs = 20_000,
+     private readonly discoveryTtlMs = 0,
++    private readonly agentReports?: ClaudeAgentReports,
+   ) {}
+ 
+   register(source: UsageSource): void {
+@@ -358,10 +360,16 @@ export class UsageSourceRegistry {
+    * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
+    * fetches them. An observation carries data only: it never fetches, so an agent's work never
+    * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
+-   * With no app listening, only reports a client already listed take the observation.
++   * With no app listening, only reports a client already listed take the observation. What Claude
++   * agents report is kept in any case, see `observeAgentReport`.
+    */
+   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
+-    if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
++    if (!observationHasData(observation)) return;
++    if (observation.sourceId === this.agentReports?.sourceId) {
++      await this.observeAgentReport(this.agentReports, agentId, observation);
++      return;
++    }
++    if (!this.hasMergeableCache(observation.sourceId)) return;
+     const reports =
+       this.listeners.size > 0 || this.byTarget.size > 0
+         ? await this.observedReports(agentId, observation.sourceId)
+@@ -375,6 +383,83 @@ export class UsageSourceRegistry {
+     }
+   }
+ 
++  /**
++   * An agent's report is kept whether or not anyone looks at usage, for when the source has no login
++   * to ask. It then stands on its own: a cached entry that came from agents' reports, or that says
++   * none has arrived, is replaced. Any other cached report takes the observation as usual, with
++   * windows it did not have yet.
++   */
++  private async observeAgentReport(
++    agentReports: ClaudeAgentReports,
++    agentId: string,
++    observation: UsageObservation,
++  ): Promise<void> {
++    const at = this.now();
++    const reports = await this.reportsOfAgent(agentId, agentReports.sourceId);
++    const logins = reports.flatMap(([, report]) => report.logins.map((login) => login.input));
++    try {
++      await agentReports.record(logins, new Date(at).toISOString(), observation.windows);
++    } catch (error) {
++      this.logger.warn({ err: error }, "Failed to store the usage an agent reported");
++    }
++    for (const [id] of reports) {
++      // A fetch under way may have read the previous report, and would replace this one.
++      await Promise.allSettled(
++        [...this.pending].filter(([key]) => key.startsWith(`${id}:`)).map(([, fetch]) => fetch),
++      );
++      this.mergeObservation(id, observation, at);
++    }
++  }
++
++  private async reportsOfAgent(
++    agentId: string,
++    sourceId: string,
++  ): Promise<Array<[string, KnownReport]>> {
++    const read = async () =>
++      [...(await this.observedReports(agentId, sourceId))].filter(
++        ([, { source }]) => source.id === sourceId && this.sources.get(sourceId) === source,
++      );
++    const reports = await read();
++    const listed = reports.some(([id]) =>
++      [...this.cache.values()].some((cached) => cached.entry.id === id),
++    );
++    if (listed) return reports;
++    // A login that expired or was replaced since the agent started is listed under another id.
++    this.observedAgents.get(agentId)?.delete(sourceId);
++    return read();
++  }
++
++  /** Whether a report holds what agents reported, or says that none has: see `ClaudeAgentReports`. */
++  private standsOnAgentReports(sourceId: string, report: UsageReportEntry["report"]): boolean {
++    if (sourceId !== this.agentReports?.sourceId) return false;
++    return (
++      (report.status === "available" && report.observedAt !== undefined) ||
++      (report.status === "unavailable" && report.problem.kind === "no_quota")
++    );
++  }
++
++  /** The time of a fetched report's values: what agents reported is as old as their report. */
++  private valuesFrom(
++    sourceId: string,
++    report: UsageReportEntry["report"],
++    fetchedMs: number,
++  ): string {
++    const reportedAt =
++      report.status === "available" && this.standsOnAgentReports(sourceId, report)
++        ? report.observedAt
++        : undefined;
++    return reportedAt ?? new Date(fetchedMs).toISOString();
++  }
++
++  /** The earlier values to show beside a report without any; not those of a login no longer used. */
++  private keptBeside(
++    sourceId: string,
++    report: UsageReportEntry["report"],
++    prior: UsageReportEntry["lastSuccessful"],
++  ): UsageReportEntry["lastSuccessful"] {
++    return this.standsOnAgentReports(sourceId, report) ? undefined : prior;
++  }
++
+   private hasMergeableCache(sourceId: string): boolean {
+     for (const [cacheKey, cached] of this.cache) {
+       if (cached.entry.sourceId !== sourceId) continue;
+@@ -435,16 +520,30 @@ export class UsageSourceRegistry {
+     }
+   }
+ 
+-  private mergeObservation(id: string, observation: UsageObservation): void {
+-    const now = this.now();
++  private mergeObservation(id: string, observation: UsageObservation, now = this.now()): void {
++    const fromAgents = observation.sourceId === this.agentReports?.sourceId;
++    const at = new Date(now).toISOString();
+     for (const [cacheKey, rawCached] of this.cache) {
+       if (rawCached.entry.id !== id) continue;
+       const cached = this.promoteCachedIfGraceElapsed(cacheKey, rawCached, now);
+       const { entry } = cached;
+-      if (entry.report.status === "available") {
+-        const report = mergeObservedReport(entry.report, observation);
++      // Another agent's report or a fetch overtook this one.
++      if (entry.successfulAt !== undefined && entry.successfulAt > at) continue;
++      if (this.standsOnAgentReports(entry.sourceId, entry.report)) {
++        const { loginErrors: _loginErrors, ...base } = entry;
++        const windows = observation.windows.filter(
++          ({ resetsAt }) => !resetsAt || Date.parse(resetsAt) > now,
++        );
++        if (windows.length === 0) continue;
++        const report = { status: "available" as const, observedAt: at, windows };
++        const next: UsageReportEntry = { ...base, fetchedAt: at, successfulAt: at, report };
++        const staleAt = Math.min(cached.staleAt, nextReset(windows, now));
++        this.cache.set(cacheKey, { ...cached, staleAt, entry: next });
++        this.successful.set(cacheKey, { fetchedAt: at, report });
++        this.announce(next);
++      } else if (entry.report.status === "available") {
++        const report = mergeObservedReport(entry.report, observation, fromAgents);
+         if (!report) continue;
+-        const at = new Date(now).toISOString();
+         const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
+         this.cache.set(cacheKey, { ...cached, entry: next });
+         this.successful.set(cacheKey, { fetchedAt: at, report });
+@@ -452,9 +551,8 @@ export class UsageSourceRegistry {
+       } else if (entry.report.status === "error") {
+         const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
+         if (!prior) continue;
+-        const report = mergeObservedReport(prior.report, observation);
++        const report = mergeObservedReport(prior.report, observation, fromAgents);
+         if (!report) continue;
+-        const at = new Date(now).toISOString();
+         const lastSuccessful = { fetchedAt: at, report };
+         const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
+         this.cache.set(cacheKey, { ...cached, entry: next });
+@@ -1483,7 +1581,7 @@ export class UsageSourceRegistry {
+       const fetchedAt = new Date(this.now()).toISOString();
+       const outcome = await this.fetchWithFallback(known, discoveredReports);
+       const completedMs = this.now();
+-      const completedAt = new Date(completedMs).toISOString();
++      const completedAt = this.valuesFrom(known.source.id, outcome.report, completedMs);
+       const scheduled =
+         known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
+       const priorSuccessful = this.successful.get(cacheKey);
+@@ -1523,7 +1621,7 @@ export class UsageSourceRegistry {
+         if (entry.report.status === "available") {
+           entry.successfulAt = completedAt;
+         } else {
+-          entry.lastSuccessful = priorSuccessful;
++          entry.lastSuccessful = this.keptBeside(known.source.id, entry.report, priorSuccessful);
+         }
+       }
+       if (
+@@ -1601,6 +1699,10 @@ export class UsageSourceRegistry {
+       const nextCheck = Math.min(retryAt, graceExpiresAt);
+       return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
+     }
++    if (entry.report.status === "available" && this.standsOnAgentReports(source.id, entry.report)) {
++      const now = this.now();
++      return Math.min(ttlMs, nextReset(entry.report.windows, now) - now);
++    }
+     if (entry.report.status !== "error") return ttlMs;
+     const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
+     const backoff = Math.min(ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
+@@ -1787,10 +1889,17 @@ function replacePrefixed<T>(
+   for (const [key, value] of entries) map.set(key, value);
+ }
+ 
++/** When the first of the windows resets, after which its value no longer holds. */
++function nextReset(windows: readonly UsageWindow[], now: number): number {
++  const resets = windows.map(({ resetsAt }) => (resetsAt ? Date.parse(resetsAt) : Number.NaN));
++  return Math.min(...resets.filter((at) => at > now));
++}
++
+ /** The report with observed windows/balances/plan merged, or null when nothing matched. */
+ function mergeObservedReport(
+   report: Extract<UsageReport, { status: "available" }>,
+   observation: UsageObservation,
++  addWindows = false,
+ ): Extract<UsageReport, { status: "available" }> | null {
+   let matched = false;
+   const windows = report.windows.map((window) => {
+@@ -1806,6 +1915,11 @@ function mergeObservedReport(
+       tone: update.tone ?? toneFromUsedPct(update.usedPct),
+     };
+   });
++  if (addWindows) {
++    const added = observation.windows.filter(({ id }) => !windows.some((known) => known.id === id));
++    if (added.length > 0) matched = true;
++    windows.push(...added);
++  }
+   let balances = report.balances;
+   if (observation.balances?.length) {
+     const next = [...(report.balances ?? [])];
+diff --git a/plugins/claude-usage-source/index.server.ts b/plugins/claude-usage-source/index.server.ts
+index a7c0fd06c..b0546e37a 100644
+--- a/plugins/claude-usage-source/index.server.ts
++++ b/plugins/claude-usage-source/index.server.ts
+@@ -1,10 +1,13 @@
+ import type { PluginServerContext } from "@getpaseo/plugin/server";
+-import { inputSchema } from "./shared/input.js";
++import { join } from "node:path";
++import { inputSchema, type UsageInput } from "./shared/input.js";
++import { AGENT_REPORTS_FILE } from "./server/agent-reports.js";
+ import { discover, fetchUsage } from "./server/usage.js";
+ 
+ const CLAUDE_USAGE_CACHE_TTL_MS = 15 * 60_000;
+ 
+ export default function contribute(server: PluginServerContext) {
++  const agentReportsFile = join(server.dataDir, AGENT_REPORTS_FILE);
+   server.registerUsageSource({
+     id: "claude",
+     label: "Claude",
+@@ -15,7 +18,7 @@ export default function contribute(server: PluginServerContext) {
+     cacheTtlMs: CLAUDE_USAGE_CACHE_TTL_MS,
+     input: inputSchema,
+     discover: (scope) => discover(scope),
+-    fetch: fetchUsage,
++    fetch: (input: UsageInput) => fetchUsage(input, fetch, { agentReportsFile }),
+   });
+   return () => {};
+ }
+diff --git a/plugins/claude-usage-source/server/agent-reports.test.ts b/plugins/claude-usage-source/server/agent-reports.test.ts
+new file mode 100644
+index 000000000..231d9aa04
+--- /dev/null
++++ b/plugins/claude-usage-source/server/agent-reports.test.ts
+@@ -0,0 +1,109 @@
++import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import type { UsageInput } from "../shared/input.js";
++import { discover, fetchUsage } from "./usage.js";
++
++const NOW = Date.parse("2027-01-01T12:00:00.000Z");
++const OBSERVED_AT = "2027-01-01T11:00:00.000Z";
++const WEEKLY = { id: "weekly", label: "Weekly", usedPct: 6, resetsAt: "2027-01-04T10:00:00.000Z" };
++const SESSION = {
++  id: "five_hour",
++  label: "Session",
++  usedPct: 1,
++  resetsAt: "2027-01-01T11:30:00.000Z",
++};
++
++let dir: string;
++let input: UsageInput;
++let agentReportsFile: string;
++
++beforeEach(() => {
++  dir = mkdtempSync(join(tmpdir(), "claude-agent-reports-"));
++  input = { route: { store: "claude", path: join(dir, ".credentials.json") } };
++  agentReportsFile = join(dir, "agent-reports.json");
++});
++afterEach(() => rmSync(dir, { recursive: true, force: true }));
++
++function signInWithToken(at = "2027-01-01T10:00:00.000Z") {
++  const file = join(dir, ".long-lived-token");
++  writeFileSync(file, "made-up");
++  utimesSync(file, new Date(at), new Date(at));
++}
++
++function storeLogin(expiresAt: number) {
++  writeFileSync(
++    join(dir, ".credentials.json"),
++    JSON.stringify({ claudeAiOauth: { accessToken: `made-up ${dir}`, expiresAt } }),
++  );
++}
++
++function agentsReported(...windows: unknown[]) {
++  writeFileSync(
++    agentReportsFile,
++    JSON.stringify({ [join(dir, ".credentials.json")]: { observedAt: OBSERVED_AT, windows } }),
++  );
++}
++
++const rejects: typeof fetch = async () => new Response(null, { status: 401 });
++const lookup = () => ({ now: () => NOW, platform: "linux" as const, agentReportsFile });
++const usage = () => fetchUsage(input, rejects, lookup());
++const accounts = (offline: boolean) =>
++  discover(
++    { kind: "session", provider: "claude", env: { HOME: dir, CLAUDE_CONFIG_DIR: dir }, offline },
++    lookup(),
++    rejects,
++  );
++
++describe("Claude signed in with a long-lived token", () => {
++  it.each([
++    ["expired", () => storeLogin(NOW - 1)],
++    ["missing", () => {}],
++    ["rejected", () => storeLogin(NOW + 3_600_000)],
++  ])("shows what agents reported when the stored login is %s", async (_state, prepare) => {
++    prepare();
++    signInWithToken();
++    agentsReported(WEEKLY);
++    expect(await usage()).toEqual({
++      status: "available",
++      observedAt: OBSERVED_AT,
++      windows: [WEEKLY],
++    });
++    // Agents' reports find the login under the same key as the usage list.
++    const listed = await accounts(false);
++    expect(listed).toMatchObject([{ input }]);
++    expect(await accounts(true)).toEqual(listed);
++  });
++
++  it("leaves out a window that has reset", async () => {
++    signInWithToken();
++    agentsReported(SESSION, WEEKLY);
++    expect(await usage()).toMatchObject({ windows: [WEEKLY] });
++    agentsReported(SESSION);
++    expect(await usage()).toMatchObject({ status: "unavailable", problem: { kind: "no_quota" } });
++  });
++
++  it("says that no agent has reported, also when the reports are older than the token", async () => {
++    storeLogin(NOW - 1);
++    signInWithToken();
++    const none = {
++      status: "unavailable",
++      problem: { kind: "no_quota", detail: expect.stringMatching(/^No Claude agent has reported/) },
++    };
++    expect(await usage()).toEqual(none);
++    agentsReported(WEEKLY);
++    signInWithToken("2027-01-01T11:30:00.000Z");
++    expect(await usage()).toEqual(none);
++  });
++
++  it("reports the stored login's own problem when there is no token", async () => {
++    agentsReported(WEEKLY);
++    expect(await accounts(false)).toEqual([]);
++    await expect(usage()).rejects.toThrow("no longer exists");
++    storeLogin(NOW + 3_600_000);
++    expect(await usage()).toMatchObject({ problem: { kind: "rejected", status: 401 } });
++    storeLogin(NOW - 1);
++    expect(await usage()).toMatchObject({ problem: { kind: "expired" } });
++  });
++});
+diff --git a/plugins/claude-usage-source/server/agent-reports.ts b/plugins/claude-usage-source/server/agent-reports.ts
+new file mode 100644
+index 000000000..d288b043b
+--- /dev/null
++++ b/plugins/claude-usage-source/server/agent-reports.ts
+@@ -0,0 +1,60 @@
++import { stat } from "node:fs/promises";
++import { dirname, join } from "node:path";
++import { unavailable, type UsageReport, type UsageWindow } from "@getpaseo/plugin/server/usage";
++import { z } from "zod";
++import type { UsageInput } from "../shared/input.js";
++import { readJson } from "./stores.js";
++
++/** Written by the daemon, see `usage-sources/claude-agent-reports.ts` in the server package. */
++export const AGENT_REPORTS_FILE = "agent-reports.json";
++
++const AgentReportsSchema = z.record(
++  z.string(),
++  z.object({ observedAt: z.string(), windows: z.array(z.custom<UsageWindow>()) }),
++);
++
++/**
++ * When the login's config directory got the long-lived token that Claude Code signs in with instead
++ * of the stored login, or null without one. The usage API does not accept that token, so the file is
++ * never opened.
++ */
++export async function longLivedTokenSince(input: UsageInput): Promise<number | null> {
++  if (input.route.store !== "claude") return null;
++  try {
++    const file = await stat(join(dirname(input.route.path), ".long-lived-token"));
++    return file.isFile() && file.size > 0 ? file.mtimeMs : null;
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * The usage agents last reported while signed in with the long-lived token; null without a token.
++ * Reports from before the token may belong to another account and do not count.
++ */
++export async function reportFromAgents(
++  input: UsageInput,
++  reportsFile: string | undefined,
++  now: number,
++): Promise<UsageReport | null> {
++  const since = await longLivedTokenSince(input);
++  if (since === null || !("path" in input.route)) return null;
++  const reports = AgentReportsSchema.safeParse(reportsFile ? await readJson(reportsFile) : null);
++  const reported = reports.success ? reports.data[input.route.path] : undefined;
++  if (!reported || Date.parse(reported.observedAt) < since)
++    return unavailable({
++      kind: "no_quota",
++      detail:
++        "No Claude agent has reported usage yet. It shows here after an agent finishes a turn.",
++    });
++  const windows = reported.windows.filter(
++    ({ resetsAt }) => !resetsAt || Date.parse(resetsAt) > now,
++  );
++  if (windows.length === 0)
++    return unavailable({
++      kind: "no_quota",
++      detail:
++        "No Claude agent has reported usage since the limits reset. It shows here after an agent finishes a turn.",
++    });
++  return { status: "available", observedAt: reported.observedAt, windows };
++}
+diff --git a/plugins/claude-usage-source/server/usage.ts b/plugins/claude-usage-source/server/usage.ts
+index e3ad01411..78e920714 100644
+--- a/plugins/claude-usage-source/server/usage.ts
++++ b/plugins/claude-usage-source/server/usage.ts
+@@ -1,3 +1,4 @@
++import { longLivedTokenSince, reportFromAgents } from "./agent-reports.js";
+ import { piAuthPath, readHarness, type StoreLookup } from "./stores.js";
+ import type { UsageInput } from "../shared/input.js";
+ import {
+@@ -387,6 +388,8 @@ interface ClaudeCredentialLookup extends StoreLookup {
+   readKeychainCredentials?: (service: string, account: string) => Promise<unknown | null>;
+   claudeHome?: string;
+   random?: () => number;
++  /** Usage agents reported, shown when a long-lived token replaces an unusable stored login. */
++  agentReportsFile?: string;
+ }
+ 
+ function claudeCredentialPath(lookup: ClaudeCredentialLookup): string {
+@@ -427,11 +430,15 @@ export async function discover(
+   const accounts: UsageAccount[] = [];
+   for (const input of candidates) {
+     const credentials = await resolveClaudeCredentials(input, lookup);
+-    if (!credentials) continue;
++    const usesLongLivedToken = (await longLivedTokenSince(input)) !== null;
++    if (!credentials && !usesLongLivedToken) continue;
+     const harness = { pi: "Pi", claude: "Claude", keychain: "Claude" }[input.route.store];
+     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
+     const fallback = { key: hashAccountKey(JSON.stringify(input.route)), harness, provider, input };
+-    if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
++    if (
++      !credentials ||
++      (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)())
++    ) {
+       accounts.push(fallback);
+       continue;
+     }
+@@ -453,7 +460,8 @@ export async function discover(
+     });
+     // Offline discovery (live observation routing) only emits an account when the current
+     // credentials prove who owns it; never fall back to a locator hash or prior login identity.
+-    if (offline && !profile) continue;
++    // With a long-lived token the stored login may be one the API rejects, listed by its locator.
++    if (offline && !profile && !usesLongLivedToken) continue;
+     accounts.push(profile ? identified(profile) : fallback);
+   }
+   return accounts;
+@@ -769,8 +777,18 @@ export async function fetchUsage(
+     return ClaudeUsageResponseSchema.parse(await res.json());
+   }
+ 
++  const withoutLogin = () =>
++    reportFromAgents(
++      input,
++      credentialLookup.agentReportsFile,
++      (credentialLookup.now ?? Date.now)(),
++    );
+   const credentials = await resolveClaudeCredentials(input, credentialLookup);
+-  if (!credentials) throw new Error("Claude login store no longer exists");
++  if (!credentials) {
++    const reported = await withoutLogin();
++    if (reported) return reported;
++    throw new Error("Claude login store no longer exists");
++  }
+   const refreshedBy =
+     input.route.store === "claude" || input.route.store === "keychain"
+       ? "claude"
+@@ -779,11 +797,14 @@ export async function fetchUsage(
+     credentials.expires !== undefined &&
+     credentials.expires <= (credentialLookup.now ?? Date.now)()
+   )
+-    return unavailable({
+-      kind: "expired",
+-      expiresAt: new Date(credentials.expires).toISOString(),
+-      refreshedBy,
+-    });
++    return (
++      (await withoutLogin()) ??
++      unavailable({
++        kind: "expired",
++        expiresAt: new Date(credentials.expires).toISOString(),
++        refreshedBy,
++      })
++    );
+   const { oauth } = credentials;
+   const now = credentialLookup.now ?? Date.now;
+   const login = loginKey(input);
+@@ -799,7 +820,10 @@ export async function fetchUsage(
+       random: credentialLookup.random,
+     });
+     if (!verification.ok)
+-      return unavailable({ kind: "rejected", status: verification.status, refreshedBy });
++      return (
++        (await withoutLogin()) ??
++        unavailable({ kind: "rejected", status: verification.status, refreshedBy })
++      );
+     resp = await callClaudeApi(oauth.accessToken, login, now());
+   } catch (error) {
+     if (!(error instanceof RateLimitedError)) throw error;
+@@ -810,7 +834,8 @@ export async function fetchUsage(
+     };
+   }
+ 
+-  if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
++  if (typeof resp === "number")
++    return (await withoutLogin()) ?? unavailable({ kind: "rejected", status: resp, refreshedBy });
+   const planLabel = resolvePlanLabel(verification.profile, oauth);
+ 
+   const windows = usageWindows(resp);
