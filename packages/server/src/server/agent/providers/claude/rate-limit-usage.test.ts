@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
 import { readClaudeRateLimitUsage } from "./rate-limit-usage.js";
 
@@ -77,4 +78,51 @@ test("ignores windows the usage report has no canonical mapping for", () => {
 test("reads nothing from an event that is not an object", () => {
   expect(readClaudeRateLimitUsage(null)).toBeNull();
   expect(readClaudeRateLimitUsage({ status: "allowed" })).toEqual([]);
+});
+
+const FABLE_SCOPE = createHash("sha256").update("usage_scope:fable").digest("hex").slice(0, 12);
+
+test("names Fable's weekly limit by its scope id and leaves out a limit with an unknown id", () => {
+  // As Claude Code 2.1.358 sent it for an account without a 5-hour limit.
+  const windows = readClaudeRateLimitUsage({
+    status: "allowed",
+    resetsAt: 1799056800,
+    rateLimitType: "seven_day",
+    unifiedWindows: { seven_day: { utilization: 0.06, resetsAt: 1799056800, status: "allowed" } },
+    usageScopes: {
+      others: {
+        [FABLE_SCOPE]: { utilization: 0, resets_at: 1799056800, at_limit: false },
+        aaaaaaaaaaaa: { utilization: 0.5, resets_at: 1799056800, at_limit: false },
+      },
+    },
+  });
+  expect(windows).toEqual([
+    expect.objectContaining({ id: "weekly", usedPct: 6, resetsAt: "2027-01-04T10:00:00.000Z" }),
+    {
+      id: "weekly_model_fable",
+      label: "Weekly \u00b7 Fable",
+      shortLabel: "wk Fable",
+      usedPct: 0,
+      remainingPct: 100,
+      durationSeconds: 604_800,
+      resetsAt: "2027-01-04T10:00:00.000Z",
+      tone: "ok",
+    },
+  ]);
+});
+
+test("reads the model limit that the request itself counted toward", () => {
+  const read = (usageScopes: unknown) =>
+    readClaudeRateLimitUsage({
+      unifiedWindows: { seven_day: { utilization: 0.06 } },
+      usageScopes,
+    })?.map(({ id, usedPct }) => [id, usedPct]);
+  expect(
+    read({ claimed: { usage_scope: FABLE_SCOPE, utilization: 0.12, resets_at: 1799056800 } }),
+  ).toEqual([
+    ["weekly", 6],
+    ["weekly_model_fable", 12],
+  ]);
+  // A reshaped entry must not take the other windows with it.
+  expect(read({ claimed: FABLE_SCOPE, others: [] })).toEqual([["weekly", 6]]);
 });

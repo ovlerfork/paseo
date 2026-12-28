@@ -50,6 +50,7 @@ import {
   UsageSourceRegistry,
   withoutLaunch,
 } from "./usage-sources/index.js";
+import { ClaudeAgentReports } from "./usage-sources/claude-agent-reports.js";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 
 const BUILTIN_PROVIDER_ID_SET: ReadonlySet<string> = new Set(BUILTIN_PROVIDER_IDS);
@@ -189,6 +190,9 @@ export class PluginService {
       dependencies.usageAgents,
       undefined,
       USAGE_DISCOVERY_TTL_MS,
+      new ClaudeAgentReports(
+        path.join(dependencies.dataDirectory, "claude-usage-source", "agent-reports.json"),
+      ),
     );
     this.tunnelManager = dependencies.tunnelManager ?? null;
     this.runtime =
