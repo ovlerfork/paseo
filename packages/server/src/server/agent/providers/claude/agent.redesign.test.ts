@@ -1286,7 +1286,7 @@ test("a background subagent's frames never open a turn while the main session is
   await session.close();
 });
 
-test("a rate-limit event reports the account's usage, and a turn's result reports nothing", async () => {
+test("a rate-limit event reports the account's usage, and one without values reports nothing", async () => {
   const session = await createSession();
   const internal: SessionStateInternals = asInternals(session);
   const queryMock = createPendingQueryMock();
@@ -1346,14 +1346,48 @@ test("a rate-limit event reports the account's usage, and a turn's result report
     },
   ]);
 
-  // An event without utilization reports nothing, and a result reports nothing: the account's
-  // usage moves only by what a rate-limit event carries, so a turn end never costs a vendor fetch.
+  // An event without utilization reports nothing, and neither does the turn that ends after it.
   events.length = 0;
   await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
   await internal.routeSdkMessageFromPump(rateLimitEvent, queryMock);
   await internal.routeSdkMessageFromPump(successResult(), queryMock);
   expect(events.map((event) => event.type)).toContain("turn_completed");
   expect(usageEvents()).toEqual([]);
+
+  await session.close();
+});
+
+test("a turn that ends without a new rate-limit event confirms the values of the last one", async () => {
+  const session = await createSession();
+  const internal: SessionStateInternals = asInternals(session);
+  const queryMock = createPendingQueryMock();
+  const usage: unknown[] = [];
+  session.subscribe((event) => {
+    if (event.type === "usage_observed") {
+      usage.push(event.windows.map(({ id, usedPct }) => [id, usedPct]));
+    }
+  });
+  const endTurn = async (result: unknown) => {
+    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+    await internal.routeSdkMessageFromPump(result, queryMock);
+  };
+
+  await internal.routeSdkMessageFromPump(
+    {
+      ...rateLimitEvent,
+      rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: 0.06 } } },
+    },
+    queryMock,
+  );
+  usage.length = 0;
+  // Claude Code sends the event only when a value changed.
+  await endTurn(successResult());
+  await endTurn(successResult());
+  expect(usage).toEqual([[["weekly", 6]], [["weekly", 6]]]);
+
+  // A local command ends a turn without asking the API.
+  await endTurn({ ...successResult(), usage: { ...buildUsage(), output_tokens: 0 } });
+  expect(usage).toHaveLength(2);
 
   await session.close();
 });
