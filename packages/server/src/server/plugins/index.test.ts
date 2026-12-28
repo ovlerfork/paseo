@@ -3108,13 +3108,17 @@ describe("startup fan-out", () => {
       alpha: agent("alpha-agent", "Alpha"),
       beta: agent("beta-agent", "Beta"),
     });
-    const store = createStore(await createHome(), {
+    const home = await createHome();
+    const store = createStore(home, {
       alpha: directory("alpha"),
       beta: directory("beta"),
     });
     await store.patch({ pluginsEnabled: false });
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime: gated.runtime }),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+        runtime: gated.runtime,
+      }),
     );
     await service.start();
     const announced = announcedProviderIds(service);
