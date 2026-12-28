@@ -1,3 +1,4 @@
+import { longLivedTokenSince, reportFromAgents } from "./agent-reports.js";
 import { piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
 import {
@@ -387,6 +388,8 @@ interface ClaudeCredentialLookup extends StoreLookup {
   readKeychainCredentials?: (service: string, account: string) => Promise<unknown | null>;
   claudeHome?: string;
   random?: () => number;
+  /** Usage agents reported, shown when a long-lived token replaces an unusable stored login. */
+  agentReportsFile?: string;
 }
 
 function claudeCredentialPath(lookup: ClaudeCredentialLookup): string {
@@ -427,11 +430,15 @@ export async function discover(
   const accounts: UsageAccount[] = [];
   for (const input of candidates) {
     const credentials = await resolveClaudeCredentials(input, lookup);
-    if (!credentials) continue;
+    const usesLongLivedToken = (await longLivedTokenSince(input)) !== null;
+    if (!credentials && !usesLongLivedToken) continue;
     const harness = { pi: "Pi", claude: "Claude", keychain: "Claude" }[input.route.store];
     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
     const fallback = { key: hashAccountKey(JSON.stringify(input.route)), harness, provider, input };
-    if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
+    if (
+      !credentials ||
+      (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)())
+    ) {
       accounts.push(fallback);
       continue;
     }
@@ -453,7 +460,8 @@ export async function discover(
     });
     // Offline discovery (live observation routing) only emits an account when the current
     // credentials prove who owns it; never fall back to a locator hash or prior login identity.
-    if (offline && !profile) continue;
+    // With a long-lived token the stored login may be one the API rejects, listed by its locator.
+    if (offline && !profile && !usesLongLivedToken) continue;
     accounts.push(profile ? identified(profile) : fallback);
   }
   return accounts;
@@ -769,8 +777,18 @@ export async function fetchUsage(
     return ClaudeUsageResponseSchema.parse(await res.json());
   }
 
+  const withoutLogin = () =>
+    reportFromAgents(
+      input,
+      credentialLookup.agentReportsFile,
+      (credentialLookup.now ?? Date.now)(),
+    );
   const credentials = await resolveClaudeCredentials(input, credentialLookup);
-  if (!credentials) throw new Error("Claude login store no longer exists");
+  if (!credentials) {
+    const reported = await withoutLogin();
+    if (reported) return reported;
+    throw new Error("Claude login store no longer exists");
+  }
   const refreshedBy =
     input.route.store === "claude" || input.route.store === "keychain"
       ? "claude"
@@ -779,11 +797,14 @@ export async function fetchUsage(
     credentials.expires !== undefined &&
     credentials.expires <= (credentialLookup.now ?? Date.now)()
   )
-    return unavailable({
-      kind: "expired",
-      expiresAt: new Date(credentials.expires).toISOString(),
-      refreshedBy,
-    });
+    return (
+      (await withoutLogin()) ??
+      unavailable({
+        kind: "expired",
+        expiresAt: new Date(credentials.expires).toISOString(),
+        refreshedBy,
+      })
+    );
   const { oauth } = credentials;
   const now = credentialLookup.now ?? Date.now;
   const login = loginKey(input);
@@ -799,7 +820,10 @@ export async function fetchUsage(
       random: credentialLookup.random,
     });
     if (!verification.ok)
-      return unavailable({ kind: "rejected", status: verification.status, refreshedBy });
+      return (
+        (await withoutLogin()) ??
+        unavailable({ kind: "rejected", status: verification.status, refreshedBy })
+      );
     resp = await callClaudeApi(oauth.accessToken, login, now());
   } catch (error) {
     if (!(error instanceof RateLimitedError)) throw error;
@@ -810,7 +834,8 @@ export async function fetchUsage(
     };
   }
 
-  if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
+  if (typeof resp === "number")
+    return (await withoutLogin()) ?? unavailable({ kind: "rejected", status: resp, refreshedBy });
   const planLabel = resolvePlanLabel(verification.profile, oauth);
 
   const windows = usageWindows(resp);
