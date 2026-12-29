@@ -2,7 +2,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  FORMER_PARENT_AGENT_ID_LABEL,
+  PARENT_AGENT_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -61,10 +64,11 @@ test.each([false, true])(
 
       const survivor = await actor.fetchAgent({ agentId: "child-survivor" });
       expect(survivor?.agent.archivedAt).toBeNull();
-      expect(survivor?.agent.labels).toEqual({});
+      const survivorLabels = { [FORMER_PARENT_AGENT_ID_LABEL]: "parent" };
+      expect(survivor?.agent.labels).toEqual(survivorLabels);
       await expect
         .poll(() => updates.findLast((update) => update.id === "child-survivor")?.labels)
-        .toEqual({});
+        .toEqual(survivorLabels);
       const update = updates.findLast((item) => item.id === "child-survivor");
       expect(update?.runtimeInfo).toEqual(RUNTIME_INFO);
       expect(update?.effectiveThinkingOptionId).toBe("medium");
@@ -72,6 +76,18 @@ test.each([false, true])(
       const manual = await actor.fetchAgent({ agentId: "child-manual" });
       expect(manual?.agent.archivedAt).toBeNull();
       expect(manual?.agent.labels).toEqual({});
+
+      const nothing = { inputTokens: null, outputTokens: null, costUsd: null };
+      expect(await actor.getAgentTreeUsage("parent")).toMatchObject({
+        total: 1,
+        levels: [1],
+        withoutUsage: 1,
+        groups: [{ provider: "codex", agents: 1, usage: nothing, models: [] }],
+        totals: nothing,
+        own: null,
+        error: null,
+      });
+      await expect(actor.getAgentTreeUsage("nobody")).rejects.toThrow("Agent not found: nobody");
     } finally {
       await observer?.close().catch(() => undefined);
       await actor?.close().catch(() => undefined);

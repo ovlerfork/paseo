@@ -17,7 +17,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Dimensions,
+  ScrollView,
+  View,
+  type Role,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, usePortal } from "@gorhom/portal";
@@ -32,6 +39,7 @@ import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-t
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { useAnchorMoveDismiss } from "./anchor-move-listener";
 import {
+  EDGE_PADDING,
   computePosition,
   measureElement,
   type Alignment,
@@ -414,6 +422,11 @@ interface HoverCardContentProps {
   offset?: number;
   /** Layered over the default popover surface. */
   style?: StyleProp<ViewStyle>;
+  /**
+   * Lays out the card's content and lets it scroll: the card then ends at the window's edge instead
+   * of running past it, and stays on the side of the trigger it opened on.
+   */
+  scrollContentStyle?: StyleProp<ViewStyle>;
   role?: Role;
   accessibilityLabel?: string;
   testID?: string;
@@ -536,6 +549,15 @@ function isSameBridge(current: RectLike | null, next: RectLike | null): boolean 
   );
 }
 
+/** How tall a card on this side of its trigger can be and stay inside the window. */
+function roomBeside(side: Placement, trigger: Rect, windowHeight: number, offset: number): number {
+  if (side === "top") return trigger.y - offset - EDGE_PADDING;
+  if (side === "bottom") {
+    return windowHeight - (trigger.y + trigger.height) - offset - EDGE_PADDING;
+  }
+  return windowHeight - EDGE_PADDING * 2;
+}
+
 // Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
 // first painted frame already sits beside the trigger.
 function HoverCardSurface({
@@ -552,6 +574,7 @@ function HoverCardSurface({
   accessibilityLabel,
   testID,
   pointerHandlers,
+  scrollContentStyle,
   children,
 }: HoverCardContentProps & {
   layer: number;
@@ -564,6 +587,10 @@ function HoverCardSurface({
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
   const [bridge, setBridge] = useState<RectLike | null>(null);
+  const scrollable = scrollContentStyle !== undefined;
+  const [maxHeight, setMaxHeight] = useState<number | null>(null);
+  // A scrolling card that grows while open must not flip to the other side under the pointer.
+  const openedSideRef = useRef<Placement | null>(null);
 
   useLayoutEffect(() => {
     if (!isWeb || !closing) return;
@@ -587,21 +614,36 @@ function HoverCardSurface({
     if (!trigger || !overlay || !content) return;
     measureCardLayout(trigger, overlay, content, (layout) => {
       const { width, height } = Dimensions.get("window");
-      const { x, y, actualPlacement } = computePosition({
+      const anchorInput = {
         triggerRect: layout.trigger,
-        contentSize: layout.content,
         displayArea: { x: 0, y: 0, width, height },
-        placement,
         flipHorizontal: true,
         alignment,
         offset,
+      };
+      let side = placement;
+      let contentSize = layout.content;
+      if (scrollable) {
+        side = openedSideRef.current ??= computePosition({
+          ...anchorInput,
+          contentSize,
+          placement,
+        }).actualPlacement;
+        const room = roomBeside(side, layout.trigger, height, offset);
+        setMaxHeight(room);
+        contentSize = { width: contentSize.width, height: Math.min(contentSize.height, room) };
+      }
+      const { x, y, actualPlacement } = computePosition({
+        ...anchorInput,
+        contentSize,
+        placement: side,
       });
       const left = x - layout.overlay.x;
       const next: CardPosition =
         actualPlacement === "top"
           ? {
               left,
-              bottom: layout.overlay.height - (y + layout.content.height - layout.overlay.y),
+              bottom: layout.overlay.height - (y + contentSize.height - layout.overlay.y),
             }
           : { left, top: y - layout.overlay.y };
       setPosition((current) => (isSamePosition(current, next) ? current : next));
@@ -618,15 +660,15 @@ function HoverCardSurface({
           },
           {
             left,
-            right: left + layout.content.width,
+            right: left + contentSize.width,
             top: contentTop,
-            bottom: contentTop + layout.content.height,
+            bottom: contentTop + contentSize.height,
           },
         );
         setBridge((current) => (isSameBridge(current, nextBridge) ? current : nextBridge));
       }
     });
-  }, [alignment, contentRef, offset, placement, pointerHandlers, triggerRef]);
+  }, [alignment, contentRef, offset, placement, pointerHandlers, scrollable, triggerRef]);
 
   useLayoutEffect(place, [place]);
 
@@ -647,7 +689,10 @@ function HoverCardSurface({
         : null,
     [bridge],
   );
-  const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
+  const surfaceStyle = useMemo(
+    () => [styles.surface, style, maxHeight === null ? null : { maxHeight }],
+    [maxHeight, style],
+  );
 
   return (
     <View
@@ -669,7 +714,13 @@ function HoverCardSurface({
         frameStyle={frameStyle}
         {...pointerHandlers}
       >
-        {children}
+        {scrollable ? (
+          <ScrollView style={styles.scroll}>
+            <View style={scrollContentStyle}>{children}</View>
+          </ScrollView>
+        ) : (
+          children
+        )}
       </FloatingSurface>
     </View>
   );
@@ -684,6 +735,8 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     zIndex: 1000,
   },
+  // Takes the content's height and gives way only to the card's limit.
+  scroll: { flexGrow: 0, flexShrink: 1, flexBasis: "auto" },
   surface: {
     backgroundColor: theme.colors.popover,
     borderWidth: theme.borderWidth[1],
