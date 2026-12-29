@@ -3061,6 +3061,14 @@ export const ko: TranslationResources = {
     tokens: "{{used}} / {{max}} 토큰",
     sessionCost: "세션 비용 {{cost}}",
     accessibility: "컨텍스트 윈도우 {{percentage}}% 사용됨",
+    tree: {
+      title: "하위 에이전트",
+      counts: "직속 {{direct}} · 총 {{total}}",
+      tokens: "토큰",
+      cost: "비용",
+      withoutUsage: "사용량 데이터 없음 {{count}}개",
+      totalWithSession: "이 세션 포함 합계",
+    },
   },
   review: {
     feedback: {

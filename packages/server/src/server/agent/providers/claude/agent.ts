@@ -123,6 +123,7 @@ import {
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
+import { type ClaudeModelTotals, readClaudeRestoredTotals } from "./cost-state.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import {
   compareWithLatestRelease,
@@ -4492,7 +4493,7 @@ class ClaudeAgentSession implements AgentSession {
       this.runtimeSafety.reset();
       this.dispatchEvents([{ type: "background_work", provider: "claude", items: null }]);
       this.clearRecentStderr();
-      this.resultMeter.queryStarted();
+      this.resultMeter.queryStarted(this.readRestoredTotals(built.options.resume));
       query = claudeQuery(
         { prompt: input.iterable, options: built.options },
         {
@@ -5549,6 +5550,9 @@ class ClaudeAgentSession implements AgentSession {
     if (owner.kind === "dropped") this.cancelDroppedPrompt(owner.promptId);
     // Bookkeeping that never reaches the timeline.
     if (message.type === "system" && message.subtype === "session_state_changed") return;
+
+    // Not awaited: the first result of a resumed session waits for its transcript to be read.
+    if (message.type === "result") void this.reportSpent(message);
 
     const turnId = this.turnIdFor(owner);
     const identifiers = readEventIdentifiers(message);
@@ -6950,6 +6954,23 @@ class ClaudeAgentSession implements AgentSession {
           timestamp: historyTimestamp ?? undefined,
         });
       }
+    }
+  }
+
+  private async reportSpent(result: Extract<SDKMessage, { type: "result" }>): Promise<void> {
+    const spent = await this.resultMeter.spent(result);
+    if (spent.length > 0) {
+      this.dispatchEvents([{ type: "usage_spent", provider: "claude", spent }]);
+    }
+  }
+
+  private async readRestoredTotals(resumed: string | undefined): Promise<ClaudeModelTotals> {
+    try {
+      const transcriptPath = resumed ? await this.resolveHistoryPath(resumed) : null;
+      return transcriptPath ? await readClaudeRestoredTotals(transcriptPath) : new Map();
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not read what the resumed session had spent");
+      return new Map();
     }
   }
 

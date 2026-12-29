@@ -2669,6 +2669,12 @@ export const AgentForkContextRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const AgentTreeUsageGetRequestMessageSchema = z.object({
+  type: z.literal("agent.tree_usage.get.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
 export const SetAgentModeRequestMessageSchema = z.object({
   type: z.literal("set_agent_mode_request"),
   agentId: z.string(),
@@ -4540,6 +4546,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
+  AgentTreeUsageGetRequestMessageSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
@@ -5060,6 +5067,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonSelfUpdate: z.boolean().optional(),
         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
         terminalsSurviveRestart: z.boolean().optional(),
+        // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
+        agentTreeUsage: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
@@ -6519,6 +6528,47 @@ export const AgentForkContextResponseMessageSchema = z.object({
     itemCount: z.number().int().nonnegative(),
     boundaryMessageId: z.string().nullable(),
     boundaryCursor: AgentTimelineCursorSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+/** A null amount is one the provider did not report and nobody could work out. */
+export const AgentUsageAmountsSchema = z.object({
+  /** Prompt tokens that were neither read from the cache nor written to it. */
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+});
+
+export const AgentTreeUsageGroupSchema = z.object({
+  provider: z.string(),
+  agents: z.number().int().nonnegative(),
+  usage: AgentUsageAmountsSchema,
+  /** An agent that used two models counts in both. */
+  models: z.array(
+    z.object({
+      model: z.string(),
+      agents: z.number().int().nonnegative(),
+      usage: AgentUsageAmountsSchema,
+    }),
+  ),
+});
+
+/** What the agents below one agent used, archived ones included. */
+export const AgentTreeUsageGetResponseMessageSchema = z.object({
+  type: z.literal("agent.tree_usage.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    /** Agents below `agentId`, which is not counted itself. */
+    total: z.number().int().nonnegative(),
+    /** Agents per level; the first are its direct children. */
+    levels: z.array(z.number().int().nonnegative()),
+    withoutUsage: z.number().int().nonnegative(),
+    groups: z.array(AgentTreeUsageGroupSchema),
+    totals: AgentUsageAmountsSchema,
+    /** The agent itself. */
+    own: AgentUsageAmountsSchema.nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -9255,6 +9305,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,
+  AgentTreeUsageGetResponseMessageSchema,
   CancelAgentResponseMessageSchema,
   ClearAgentAttentionResponseMessageSchema,
   WorkspaceCreateResponseSchema,
@@ -9513,6 +9564,10 @@ export type AgentTimelineListPromptsResponseMessage = z.infer<
   typeof AgentTimelineListPromptsResponseMessageSchema
 >;
 export type AgentForkContextResponseMessage = z.infer<typeof AgentForkContextResponseMessageSchema>;
+export type AgentUsageAmounts = z.infer<typeof AgentUsageAmountsSchema>;
+export type AgentTreeUsageGetResponseMessage = z.infer<
+  typeof AgentTreeUsageGetResponseMessageSchema
+>;
 export type CancelAgentResponseMessage = z.infer<typeof CancelAgentResponseMessageSchema>;
 export type SendAgentMessageResponseMessage = z.infer<typeof SendAgentMessageResponseMessageSchema>;
 export type AgentProviderSwitchResponseMessage = z.infer<

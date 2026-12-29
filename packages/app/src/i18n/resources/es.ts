@@ -3088,6 +3088,14 @@ export const es: TranslationResources = {
     tokens: "Fichas{{used}}/{{max}}",
     sessionCost: "Costo de la sesión{{cost}}",
     accessibility: "Ventana de contexto{{percentage}}% utilizada",
+    tree: {
+      title: "Subagentes",
+      counts: "{{direct}} directos · {{total}} en total",
+      tokens: "Tokens",
+      cost: "Coste",
+      withoutUsage: "{{count}} sin datos de uso",
+      totalWithSession: "Total con esta sesión",
+    },
   },
   review: {
     feedback: {
