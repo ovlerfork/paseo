@@ -3068,6 +3068,14 @@ export const en = {
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Session cost {{cost}}",
     accessibility: "Context window {{percentage}}% used",
+    tree: {
+      title: "Subagents",
+      counts: "{{direct}} direct · {{total}} total",
+      tokens: "Tokens",
+      cost: "Cost",
+      withoutUsage: "{{count}} without usage data",
+      totalWithSession: "Total with this session",
+    },
   },
   review: {
     feedback: {

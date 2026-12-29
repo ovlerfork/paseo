@@ -5,6 +5,8 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
 import { CodexUnreadResults } from "./codex/unread-results.js";
+import { CodexUsageMeter } from "./codex/usage-meter.js";
+import type { MeasuredTokens } from "./turn-metrics.js";
 import { isUnreadCommandOutputPrompt } from "../agent-messages/index.js";
 import {
   type CodexPromptInput,
@@ -4149,6 +4151,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   /** Where Codex said it records the thread. */
   private rollout: { threadId: string; path: string } | null = null;
   private threadRollbackAvailable = true;
+  private readonly usageMeter = new CodexUsageMeter();
+  /** Of the root thread. */
+  private lastReplyTokens: MeasuredTokens | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private startupEvents: AgentStreamEvent[] | null = null;
   /** How the opened session differs from the options it was given; reported at first subscribe. */
@@ -7107,6 +7112,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       return;
     }
+    this.reportSpent(method, params);
     const parsed = CodexNotificationSchema.parse({ method, params });
     this.traceParsedNotification(method, params, parsed);
     if (parsed.kind === "hook_completed") {
@@ -7138,6 +7144,26 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.observeBackgroundWork(parsed);
     await this.dispatchParsedNotification(parsed);
+  }
+
+  // Subagents' requests count too, so this sees the notifications of every thread.
+  private reportSpent(method: string, params: unknown): void {
+    const request = this.usageMeter.observe(method, params);
+    if (!request) return;
+    const { threadId, model, tokens, costUsd } = request;
+    if (threadId === this.currentThreadId) this.lastReplyTokens = tokens;
+    this.notifySubscribers({
+      type: "usage_spent",
+      provider: CODEX_PROVIDER,
+      spent: [
+        {
+          model: model ?? this.cachedRuntimeInfo?.model ?? this.config.model ?? null,
+          tokens,
+          costUsd,
+        },
+      ],
+      openAi: { serviceTier: this.serviceTier, lastReply: this.lastReplyTokens },
+    });
   }
 
   // Sees every thread's notifications in the order Codex sent them, before those of a

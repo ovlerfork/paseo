@@ -146,8 +146,12 @@ function responseRate(step: Step): string | null {
   return rate(generated(step.tokens), streamed - firstToken);
 }
 
+export function modelId(model: Step["model"]) {
+  return `${model.providerID}/${model.id}`;
+}
+
 function modelName(model: Step["model"]) {
-  const name = `${model.providerID}/${model.id}`;
+  const name = modelId(model);
   return model.variant ? `${name} (${model.variant})` : name;
 }
 
@@ -254,6 +258,26 @@ export function findLastReplyTokens(
       message.type === "assistant" && message.time.completed !== undefined && !!message.tokens,
   );
   return lastReply?.tokens;
+}
+
+/**
+ * What a session's own counters grew by. Null when they did not: a rewind may lower them, and
+ * what was spent stays spent.
+ */
+export function spentSince(
+  before: Pick<SessionInfo, "tokens" | "cost">,
+  now: Pick<SessionInfo, "tokens" | "cost">,
+): { tokens: MeasuredTokens; costUsd: number } | null {
+  const [from, to] = [measured(before.tokens), measured(now.tokens)];
+  const tokens = {
+    input: to.input - from.input,
+    output: to.output - from.output,
+    cacheRead: to.cacheRead - from.cacheRead,
+    cacheWrite: to.cacheWrite - from.cacheWrite,
+  };
+  const counts = Object.values(tokens);
+  if (counts.some((count) => count < 0) || counts.every((count) => count === 0)) return null;
+  return { tokens, costUsd: Math.max(0, now.cost - before.cost) };
 }
 
 export function sessionMetrics(

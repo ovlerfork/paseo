@@ -3086,6 +3086,14 @@ export const ja: TranslationResources = {
     tokens: "{{used}} / {{max}}トークン",
     sessionCost: "セッションコスト: {{cost}}",
     accessibility: "コンテキストウィンドウ{{percentage}}%使用",
+    tree: {
+      title: "サブエージェント",
+      counts: "直下 {{direct}} · 合計 {{total}}",
+      tokens: "トークン",
+      cost: "コスト",
+      withoutUsage: "使用量データなし {{count}} 件",
+      totalWithSession: "このセッションを含む合計",
+    },
   },
   review: {
     feedback: {

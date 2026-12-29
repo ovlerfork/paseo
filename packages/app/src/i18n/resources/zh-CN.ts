@@ -3037,6 +3037,14 @@ export const zhCN: TranslationResources = {
     tokens: "{{used}} / {{max}} 个 token",
     sessionCost: "会话费用 {{cost}}",
     accessibility: "上下文窗口已使用 {{percentage}}%",
+    tree: {
+      title: "下级智能体",
+      counts: "直属 {{direct}} · 共 {{total}}",
+      tokens: "Tokens",
+      cost: "费用",
+      withoutUsage: "{{count}} 个智能体没有用量记录",
+      totalWithSession: "含本会话合计",
+    },
   },
   review: {
     feedback: {
