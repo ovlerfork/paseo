@@ -151,8 +151,15 @@ const APPROVED_BOUNDED_AGENTS_PATTERNS: readonly RegExp[] = [
   /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+workspace_id\s+IS\s+NULL$/i,
 ];
 
-/** Reads in batches with a `LIMIT ?`, outside the storage table. */
-const OWN_AGENT_READERS = new Set(["server/agent/agent-summary-table.ts"]);
+/**
+ * Reads outside the storage table: summaries in batches with a `LIMIT ?`, and agent usage by id,
+ * by parent, or once in a migration.
+ */
+const OWN_AGENT_READERS = new Set([
+  "server/agent/agent-summary-table.ts",
+  "server/agent/agent-usage/internal/schema.ts",
+  "server/agent/agent-usage/internal/usage-table.ts",
+]);
 
 /**
  * Bounded / aggregate SQL shapes allowed on `agents` inside `agent-storage-table.ts`.

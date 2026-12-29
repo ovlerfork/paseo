@@ -122,6 +122,7 @@ import type {
   FileWriteResult,
   FetchAgentTimelineResponseMessage,
   AgentForkContextResponseMessage,
+  AgentTreeUsageGetResponseMessage,
   GitSetupOptions,
   CheckoutStatusResponse,
   CheckoutCommit,
@@ -1230,6 +1231,7 @@ type ScheduleUpdatePayload = Extract<
   { type: "schedule/update/response" }
 >["payload"];
 export type FetchAgentTimelinePayload = FetchAgentTimelineResponseMessage["payload"];
+export type AgentTreeUsagePayload = AgentTreeUsageGetResponseMessage["payload"];
 export type AgentForkContextPayload = AgentForkContextResponseMessage["payload"];
 
 export type FetchAgentTimelineDirection = FetchAgentTimelinePayload["direction"];
@@ -5581,6 +5583,39 @@ export class DaemonClientCore {
       throw new Error(payload.error);
     }
 
+    return payload;
+  }
+
+  /** How many agents were started below this one, and what they used. */
+  async getAgentTreeUsage(
+    agentId: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<AgentTreeUsagePayload> {
+    // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
+    if (this.hostFeatures()?.agentTreeUsage !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentTreeUsage",
+        "Update the host to see what an agent's subagents used.",
+      );
+    }
+    const resolvedRequestId = this.createRequestId(options.requestId);
+    const payload = await this.sendRequest({
+      requestId: resolvedRequestId,
+      message: this.codec.parseInbound({
+        type: "agent.tree_usage.get.request",
+        agentId,
+        requestId: resolvedRequestId,
+      }),
+      timeout: options.timeout ?? 15000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.tree_usage.get.response" && msg.payload.requestId === resolvedRequestId
+          ? msg.payload
+          : null,
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
     return payload;
   }
 

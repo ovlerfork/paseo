@@ -63,7 +63,11 @@ import type {
 } from "../../services/change-request-source.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { projectTimelineRows } from "./timeline-projection.js";
-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  FORMER_PARENT_AGENT_ID_LABEL,
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -14052,12 +14056,13 @@ test.each([
     unsubscribe();
 
     const expectedLabels = { team: "ios" };
+    const survivorLabels = { ...expectedLabels, [FORMER_PARENT_AGENT_ID_LABEL]: parent.id };
     const storedChild = await storage.get(child.id);
     expect(storedChild?.archivedAt).toBeUndefined();
-    expect(storedChild?.labels).toEqual(expectedLabels);
-    expect(emittedLabels).toEqual([expectedLabels]);
+    expect(storedChild?.labels).toEqual(survivorLabels);
+    expect(emittedLabels).toEqual([survivorLabels]);
 
-    // The child is already detached; repeating detach has nothing to sever.
+    // Detaching it by hand as well takes it out of its former parent's usage.
     const detached = await manager.detachAgent(child.id);
     expect(detached.previousParentAgentId).toBeNull();
     expect(detached.record.labels).toEqual(expectedLabels);
