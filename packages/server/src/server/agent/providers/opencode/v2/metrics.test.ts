@@ -1,10 +1,10 @@
 import type { SessionInfo, SessionMessageInfo, TokenUsageInfo } from "@opencode/client";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentMetric, AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
-import { latestTurnMetrics, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
+import { latestTurnMetrics, replayedTurnMetrics, sessionMetrics, spentSince } from "./metrics.js";
 import { retainParentHistory } from "./history.js";
 import { STRUCTURED_OUTPUT_TOOL, structuredOutput } from "./structured-output.js";
 
@@ -313,6 +313,39 @@ describe("OpenCode v2 metrics through the session", () => {
     return harness;
   }
 
+  test("a turn spends what the session's counters grew by, not what they held on opening", async () => {
+    const harness = answeredHarness();
+    const answer = harness.prompt;
+    harness.prompt = async (input) => {
+      harness.info.model = { providerID: "anthropic", id: "claude-sonnet" };
+      harness.info.tokens = tokens(2_300, 1_100, { read: 9_000 });
+      harness.info.cost = 0.75;
+      await answer(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    onTestFinished(() => session.close());
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.run("answer");
+    expect(events.filter((event) => event.type === "usage_spent")).toEqual([
+      {
+        type: "usage_spent",
+        provider: "opencode",
+        spent: [
+          {
+            model: "anthropic/claude-sonnet",
+            tokens: { input: 300, output: 100, cacheRead: 1_000, cacheWrite: 0 },
+            costUsd: 0.25,
+          },
+        ],
+      },
+    ]);
+  });
+
   test("a completed turn carries its metrics and the session reports its totals", async () => {
     const harness = answeredHarness();
     const client = new OpenCodeV2AgentClient({
@@ -495,4 +528,14 @@ describe("OpenCode v2 metrics through the session", () => {
     });
     expect(() => validator.assert(retained)).not.toThrow();
   });
+});
+
+test("a session's spending is what its counters grew by, and a rewind takes nothing back", () => {
+  const before = { tokens: tokens(10, 5), cost: 1 };
+  expect(spentSince(before, { tokens: tokens(30, 6), cost: 1.5 })).toEqual({
+    tokens: { input: 20, output: 1, cacheRead: 0, cacheWrite: 0 },
+    costUsd: 0.5,
+  });
+  expect(spentSince(before, before)).toBeNull();
+  expect(spentSince(before, { tokens: tokens(2, 1), cost: 0.1 })).toBeNull();
 });

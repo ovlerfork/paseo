@@ -36,6 +36,7 @@ import {
 import type { ManagedAgent } from "./agent-manager.js";
 import {
   type AgentCapabilityFlags,
+  type AgentMetric,
   type AgentMode,
   type AgentSessionConfig,
   type AgentSlashCommand,
@@ -734,6 +735,14 @@ export class AgentStorage {
     await this.load();
     await this.queueRecordMutation(agentId, (existing) =>
       existing?.resumeOnStartup ? { ...existing, resumeOnStartup: false } : null,
+    );
+  }
+
+  /** Leaves the rest of the record as it is stored when this is written. */
+  async setSessionMetrics(agentId: string, sessionMetrics: AgentMetric[]): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) =>
+      existing ? { ...existing, sessionMetrics } : null,
     );
   }
 
