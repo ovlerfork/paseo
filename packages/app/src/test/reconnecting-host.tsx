@@ -73,6 +73,7 @@ export async function connectReconnectingHost(input: {
 
   return {
     client,
+    store,
     /** Renders `read`; `renders` holds what it returned on every render, oldest first. */
     render<T>(read: () => T, options?: { wrapper?: ComponentType<PropsWithChildren> }) {
       const renders: T[] = [];

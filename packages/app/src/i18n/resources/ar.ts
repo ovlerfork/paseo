@@ -3126,6 +3126,14 @@ export const ar: TranslationResources = {
     tokens: "رموز{{used}}/{{max}}",
     sessionCost: "تكلفة الجلسة{{cost}}",
     accessibility: "تم استخدام نافذة السياق{{percentage}}%",
+    tree: {
+      title: "الوكلاء الفرعيون",
+      counts: "{{direct}} مباشرون · {{total}} إجمالاً",
+      tokens: "الرموز",
+      cost: "التكلفة",
+      withoutUsage: "{{count}} بلا بيانات استخدام",
+      totalWithSession: "الإجمالي مع هذه الجلسة",
+    },
   },
   review: {
     feedback: {
