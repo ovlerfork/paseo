@@ -1,0 +1,4305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:17:37 +0000
+Subject: [PATCH] feat: show what the agents below a session used
+
+The context window details only counted the session itself. They now have
+a block for the agents below it, archived ones included: how many, their
+tokens and their cost. A click lists the providers, a click on a provider
+its models.
+
+The daemon keeps what each agent used per provider and model in a table of
+its own and sums it over the agents below one. Providers report what was
+newly spent, so a restart, a resume, a fork or a rewind neither loses nor
+repeats anything. Agents that ended before get what their stored rows say,
+Codex agents what their rollouts say.
+
+Codex reports no cost. It is computed for each request from the public
+prices on models.dev, kept in $PASEO_HOME/openai-prices.json and asked for
+at most once a day.
+
+Archiving a parent detaches children in other workspaces. They now keep a
+label with the former parent, so they still count below it.
+---
+ .../app/src/components/agent-tree-usage.tsx   | 355 ++++++++++++++
+ .../src/components/agent-tree-usage.utils.ts  |  34 ++
+ .../context-window-details.browser.test.tsx   | 229 ++++++++-
+ .../src/components/context-window-details.tsx |  10 +-
+ .../src/components/context-window-meter.tsx   |  22 +-
+ packages/app/src/components/ui/anchor.ts      |   2 +-
+ packages/app/src/components/ui/hover-card.tsx |  73 ++-
+ .../src/components/use-agent-tree-usage.ts    |  36 ++
+ packages/app/src/i18n/resources.test.ts       |   1 +
+ packages/app/src/i18n/resources/ar.ts         |   8 +
+ packages/app/src/i18n/resources/en.ts         |   8 +
+ packages/app/src/i18n/resources/es.ts         |   8 +
+ packages/app/src/i18n/resources/fr.ts         |   8 +
+ packages/app/src/i18n/resources/ja.ts         |   8 +
+ packages/app/src/i18n/resources/ko.ts         |   8 +
+ packages/app/src/i18n/resources/pt-BR.ts      |   8 +
+ packages/app/src/i18n/resources/ru.ts         |   8 +
+ packages/app/src/i18n/resources/zh-CN.ts      |   8 +
+ packages/app/src/test/reconnecting-host.tsx   |   1 +
+ packages/client/src/daemon-client-core.ts     |  35 ++
+ packages/protocol/src/agent-labels.ts         |   5 +
+ packages/protocol/src/messages.ts             |  55 +++
+ .../src/server/agent/agent-manager.test.ts    |  13 +-
+ .../server/src/server/agent/agent-manager.ts  |  99 +++-
+ .../src/server/agent/agent-sdk-types.ts       |  27 ++
+ .../server/src/server/agent/agent-storage.ts  |   9 +
+ .../server/agent/agent-usage/index.test.ts    | 452 ++++++++++++++++++
+ .../src/server/agent/agent-usage/index.ts     | 185 +++++++
+ .../agent-usage/internal/codex-rollouts.ts    | 283 +++++++++++
+ .../internal/openai-prices.test.ts            |  48 ++
+ .../agent-usage/internal/openai-prices.ts     | 166 +++++++
+ .../agent/agent-usage/internal/schema.ts      | 129 +++++
+ .../agent/agent-usage/internal/usage-table.ts | 210 ++++++++
+ .../server/agent/providers/claude/agent.ts    |  23 +-
+ .../agent/providers/claude/cost-state.test.ts |  77 +++
+ .../agent/providers/claude/cost-state.ts      |  87 ++++
+ .../server/agent/providers/claude/metrics.ts  |  41 +-
+ .../agent/providers/codex-app-server-agent.ts |  26 +
+ .../agent/providers/codex/usage-meter.test.ts |  43 ++
+ .../agent/providers/codex/usage-meter.ts      |  83 ++++
+ .../src/server/agent/providers/metrics.ts     |  15 +
+ .../src/server/agent/providers/omp/agent.ts   |  16 +-
+ .../agent/providers/omp/metrics.test.ts       |   9 +
+ .../providers/opencode/v2/metrics.test.ts     |  47 +-
+ .../agent/providers/opencode/v2/metrics.ts    |  26 +-
+ .../agent/providers/opencode/v2/session.ts    |  17 +-
+ .../src/server/agent/providers/pi/agent.ts    |  21 +-
+ .../server/agent/providers/pi/metrics.test.ts |   9 +
+ .../server/agent/providers/turn-metrics.ts    |  25 +
+ .../authorization/operation-permissions.ts    |   2 +
+ packages/server/src/server/bootstrap.ts       |   9 +
+ .../agent-archive-detach-updates.e2e.test.ts  |  22 +-
+ packages/server/src/server/session.ts         |  36 ++
+ .../src/server/session/session-scope-guard.ts |   2 +
+ .../server/src/server/websocket-server.ts     |   2 +
+ 55 files changed, 3138 insertions(+), 51 deletions(-)
+ create mode 100644 packages/app/src/components/agent-tree-usage.tsx
+ create mode 100644 packages/app/src/components/agent-tree-usage.utils.ts
+ create mode 100644 packages/app/src/components/use-agent-tree-usage.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/index.test.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/index.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/internal/codex-rollouts.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/internal/openai-prices.test.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/internal/openai-prices.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/internal/schema.ts
+ create mode 100644 packages/server/src/server/agent/agent-usage/internal/usage-table.ts
+ create mode 100644 packages/server/src/server/agent/providers/claude/cost-state.test.ts
+ create mode 100644 packages/server/src/server/agent/providers/claude/cost-state.ts
+ create mode 100644 packages/server/src/server/agent/providers/codex/usage-meter.test.ts
+ create mode 100644 packages/server/src/server/agent/providers/codex/usage-meter.ts
+
+diff --git a/packages/app/src/components/agent-tree-usage.tsx b/packages/app/src/components/agent-tree-usage.tsx
+new file mode 100644
+index 0000000000..339c121b52
+--- /dev/null
++++ b/packages/app/src/components/agent-tree-usage.tsx
+@@ -0,0 +1,355 @@
++import type { AgentTreeUsagePayload } from "@getpaseo/client/internal/daemon-client";
++import type { AgentUsageAmounts } from "@getpaseo/protocol/messages";
++import { useCallback } from "react";
++import { useTranslation } from "react-i18next";
++import { Text, View } from "react-native";
++import { StyleSheet, withUnistyles } from "react-native-unistyles";
++import ChevronDown from "lucide-react-native/icons/chevron-down";
++import ChevronRight from "lucide-react-native/icons/chevron-right";
++import { create } from "zustand";
++import { useProviderIcon } from "@/components/provider-icons";
++import { PressHighlight } from "@/components/ui/press-highlight";
++import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
++import { useSessionStore } from "@/stores/session-store";
++import type { Theme } from "@/styles/theme";
++import { resolveProviderLabel } from "@/utils/provider-definitions";
++import {
++  UNKNOWN_AMOUNT,
++  formatTreeCost,
++  formatTreeTokens,
++  totalWithSession,
++} from "./agent-tree-usage.utils";
++import { useAgentTreeUsage } from "./use-agent-tree-usage";
++
++/**
++ * What is open: the block, and in it the providers whose models show. One choice for every
++ * session, kept while the app runs.
++ */
++const useOpenStore = create<{
++  block: boolean;
++  providers: Record<string, boolean>;
++  toggleBlock: () => void;
++  toggleProvider: (provider: string) => void;
++}>((set) => ({
++  block: false,
++  providers: {},
++  toggleBlock: () => set((state) => ({ block: !state.block })),
++  toggleProvider: (provider) =>
++    set((state) => ({
++      providers: { ...state.providers, [provider]: !state.providers[provider] },
++    })),
++}));
++
++const ThemedChevronDown = withUnistyles(ChevronDown);
++const ThemedChevronRight = withUnistyles(ChevronRight);
++const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
++const CHEVRON_SIZE = 12;
++const PROVIDER_ICON_SIZE = 12;
++
++/**
++ * The agents below the session, for its context window details: how many there are, their tokens
++ * and their cost, opening to the split by provider, and each provider to its models.
++ * Nothing for a session with no agents below it.
++ */
++export function AgentTreeUsageBlock({
++  serverId,
++  agentId,
++  expandable,
++}: {
++  serverId: string;
++  agentId: string;
++  /** A surface that cannot be pressed shows the summary alone, without the arrow. */
++  expandable: boolean;
++}) {
++  const { t } = useTranslation();
++  const { usage, expected, failed } = useAgentTreeUsage(serverId, agentId);
++  const chosenOpen = useOpenStore((state) => state.block);
++  const toggle = useOpenStore((state) => state.toggleBlock);
++  if (usage ? usage.total === 0 : !expected) return null;
++
++  const canOpen = expandable && usage !== undefined;
++  const open = canOpen && chosenOpen;
++  const pending = failed ? UNKNOWN_AMOUNT : "…";
++  const summary = (
++    <>
++      <SummaryRow
++        label={t("contextWindow.tree.title")}
++        value={
++          usage
++            ? t("contextWindow.tree.counts", {
++                direct: usage.levels[0] ?? 0,
++                total: usage.total,
++              })
++            : pending
++        }
++      >
++        {expandable ? <Chevron open={open} /> : null}
++      </SummaryRow>
++      <SummaryRow
++        label={t("contextWindow.tree.tokens")}
++        value={usage ? formatTreeTokens(usage.totals) : pending}
++      />
++      <SummaryRow
++        label={t("contextWindow.tree.cost")}
++        value={usage ? formatTreeCost(usage.totals.costUsd) : pending}
++      />
++    </>
++  );
++
++  return (
++    <>
++      <View style={styles.divider} />
++      <View style={styles.block} testID="agent-tree-usage">
++        {expandable ? (
++          <PressHighlight
++            style={styles.rows}
++            highlightStyle={styles.pressed}
++            accessibilityRole="button"
++            aria-expanded={open}
++            disabled={!canOpen}
++            onPress={toggle}
++            testID="agent-tree-usage-toggle"
++          >
++            {summary}
++          </PressHighlight>
++        ) : (
++          <View style={styles.rows}>{summary}</View>
++        )}
++        {open && usage ? <Details serverId={serverId} agentId={agentId} usage={usage} /> : null}
++      </View>
++    </>
++  );
++}
++
++function Chevron({ open }: { open: boolean }) {
++  const Icon = open ? ThemedChevronDown : ThemedChevronRight;
++  return <Icon size={CHEVRON_SIZE} uniProps={mutedColorMapping} />;
++}
++
++function SummaryRow({
++  label,
++  value,
++  children,
++}: {
++  label: string;
++  value: string;
++  children?: React.ReactNode;
++}) {
++  return (
++    <View style={styles.summaryRow}>
++      <Text style={styles.label} numberOfLines={1}>
++        {label}
++      </Text>
++      <Text style={styles.value} numberOfLines={1}>
++        {value}
++      </Text>
++      {children}
++    </View>
++  );
++}
++
++function Details({
++  serverId,
++  agentId,
++  usage,
++}: {
++  serverId: string;
++  agentId: string;
++  usage: AgentTreeUsagePayload;
++}) {
++  const { t } = useTranslation();
++  const cwd = useSessionStore((state) => state.sessions[serverId]?.agents.get(agentId)?.cwd);
++  const { entries } = useProvidersSnapshot(serverId, { cwd });
++  const total = totalWithSession(usage);
++  // With one provider there is nothing to choose between, so its models show at once.
++  const single = usage.groups.length === 1 && usage.groups[0].models.length > 0;
++  return (
++    <View style={styles.details} testID="agent-tree-usage-details">
++      {usage.groups.map((group) => {
++        const entry = entries?.find((candidate) => candidate.provider === group.provider);
++        const models = group.models.map((model) => (
++          <ModelRow
++            key={model.model}
++            name={
++              entry?.models?.find(
++                (candidate) =>
++                  candidate.id === model.model || candidate.aliases?.includes(model.model),
++              )?.label ?? model.model
++            }
++            agents={model.agents}
++            usage={model.usage}
++            nested={!single}
++          />
++        ));
++        return single ? (
++          <View key={group.provider} style={styles.group}>
++            {models}
++          </View>
++        ) : (
++          <Provider
++            key={group.provider}
++            serverId={serverId}
++            provider={group.provider}
++            name={resolveProviderLabel(group.provider, entries)}
++            agents={group.agents}
++            usage={group.usage}
++          >
++            {models}
++          </Provider>
++        );
++      })}
++      {usage.withoutUsage > 0 ? (
++        <Text style={styles.note}>
++          {t("contextWindow.tree.withoutUsage", { count: usage.withoutUsage })}
++        </Text>
++      ) : null}
++      {total !== null ? (
++        <SummaryRow
++          label={t("contextWindow.tree.totalWithSession")}
++          value={formatTreeCost(total)}
++        />
++      ) : null}
++    </View>
++  );
++}
++
++/** A provider's row, which opens to the rows of its models. */
++function Provider({
++  serverId,
++  provider,
++  name,
++  agents,
++  usage,
++  children,
++}: {
++  serverId: string;
++  provider: string;
++  name: string;
++  agents: number;
++  usage: AgentUsageAmounts;
++  /** The model rows; a provider without any cannot be opened. */
++  children: React.ReactNode[];
++}) {
++  const chosenOpen = useOpenStore((state) => state.providers[provider] === true);
++  const toggleProvider = useOpenStore((state) => state.toggleProvider);
++  const toggle = useCallback(() => toggleProvider(provider), [provider, toggleProvider]);
++  const canOpen = children.length > 0;
++  const open = canOpen && chosenOpen;
++  return (
++    <View style={styles.group}>
++      <PressHighlight
++        style={styles.row}
++        highlightStyle={styles.pressed}
++        accessibilityRole="button"
++        aria-expanded={open}
++        disabled={!canOpen}
++        onPress={toggle}
++      >
++        <View style={styles.rowHead}>
++          <ThemedProviderIcon
++            serverId={serverId}
++            provider={provider}
++            uniProps={mutedColorMapping}
++          />
++          <NameAndAgents name={name} agents={agents} />
++          <Text style={styles.cost}>{formatTreeCost(usage.costUsd)}</Text>
++          <View style={styles.arrow}>{canOpen ? <Chevron open={open} /> : null}</View>
++        </View>
++        <Text style={[styles.note, styles.indented]}>{formatTreeTokens(usage)}</Text>
++      </PressHighlight>
++      {open ? children : null}
++    </View>
++  );
++}
++
++/** One model: under its provider's row, or on its own where there is only one provider. */
++function ModelRow({
++  name,
++  agents,
++  usage,
++  nested,
++}: {
++  name: string;
++  agents: number;
++  usage: AgentUsageAmounts;
++  nested: boolean;
++}) {
++  return (
++    <View style={[styles.row, nested && styles.indented]}>
++      <View style={styles.rowHead}>
++        <NameAndAgents name={name} agents={agents} muted />
++        <Text style={styles.cost}>{formatTreeCost(usage.costUsd)}</Text>
++        {/* Keeps the costs in one column with the providers', which end in an arrow. */}
++        {nested ? <View style={styles.arrow} /> : null}
++      </View>
++      <Text style={styles.note}>{formatTreeTokens(usage)}</Text>
++    </View>
++  );
++}
++
++function NameAndAgents({
++  name,
++  agents,
++  muted = false,
++}: {
++  name: string;
++  agents: number;
++  muted?: boolean;
++}) {
++  return (
++    <View style={styles.name}>
++      <Text style={muted ? styles.modelName : styles.providerName} numberOfLines={1}>
++        {name}
++      </Text>
++      <Text style={styles.agents}>{agents}</Text>
++    </View>
++  );
++}
++
++function ProviderIconBase({
++  serverId,
++  provider,
++  color = "",
++}: {
++  serverId: string;
++  provider: string;
++  color?: string;
++}) {
++  const Icon = useProviderIcon(provider, serverId);
++  return <Icon size={PROVIDER_ICON_SIZE} color={color} />;
++}
++
++const ThemedProviderIcon = withUnistyles(ProviderIconBase);
++
++const styles = StyleSheet.create((theme) => {
++  const text = { fontSize: theme.fontSize.sm, lineHeight: theme.fontSize.sm * 1.4 };
++  const muted = { ...text, color: theme.colors.foregroundMuted };
++  const number = {
++    ...text,
++    color: theme.colors.foreground,
++    textAlign: "right" as const,
++    fontVariant: ["tabular-nums" as const],
++  };
++  return {
++    divider: { height: 1, backgroundColor: theme.colors.border },
++    block: { gap: theme.spacing[2] },
++    rows: { gap: theme.spacing[1.5], borderRadius: theme.borderRadius.md },
++    pressed: { backgroundColor: theme.colors.surface2 },
++    summaryRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
++    label: { ...muted, flexShrink: 1, marginRight: theme.spacing[6] },
++    value: { ...number, flex: 1 },
++    details: { gap: theme.spacing[2] },
++    note: muted,
++    group: { gap: theme.spacing[2] },
++    // A provider and a model read the same way: name and agents, cost, the tokens underneath.
++    row: { borderRadius: theme.borderRadius.md },
++    rowHead: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
++    indented: { paddingLeft: PROVIDER_ICON_SIZE + theme.spacing[1] },
++    name: { flex: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
++    providerName: { ...text, flexShrink: 1, color: theme.colors.foreground },
++    modelName: { ...muted, flexShrink: 1 },
++    agents: { ...muted, fontVariant: ["tabular-nums"] },
++    cost: number,
++    arrow: { width: CHEVRON_SIZE, alignItems: "center" },
++  };
++});
+diff --git a/packages/app/src/components/agent-tree-usage.utils.ts b/packages/app/src/components/agent-tree-usage.utils.ts
+new file mode 100644
+index 0000000000..4a0053fd5b
+--- /dev/null
++++ b/packages/app/src/components/agent-tree-usage.utils.ts
+@@ -0,0 +1,34 @@
++import type { AgentTreeUsagePayload } from "@getpaseo/client/internal/daemon-client";
++import type { AgentUsageAmounts } from "@getpaseo/protocol/messages";
++
++export const UNKNOWN_AMOUNT = "—";
++
++// The two formats below are the ones the daemon writes into the session's own Tokens and Cost
++// rows, so the rows compare.
++function formatTokens(tokens: number | null): string {
++  if (tokens === null) return UNKNOWN_AMOUNT;
++  const count = Math.round(tokens);
++  if (count < 1000) return String(count);
++  const tenthsOfThousands = Math.round(count / 100);
++  if (tenthsOfThousands < 10_000) return `${(tenthsOfThousands / 10).toFixed(1)}K`;
++  return `${(Math.round(count / 100_000) / 10).toFixed(1)}M`;
++}
++
++export function formatTreeTokens({ inputTokens, outputTokens }: AgentUsageAmounts): string {
++  if (inputTokens === null && outputTokens === null) return UNKNOWN_AMOUNT;
++  return `${formatTokens(inputTokens)} ↑ · ${formatTokens(outputTokens)} ↓`;
++}
++
++export function formatTreeCost(usd: number | null): string {
++  if (usd === null) return UNKNOWN_AMOUNT;
++  if (usd === 0) return "$0.00";
++  if (usd < 0.0005) return "<$0.001";
++  // 0.9995 is where three decimals would round up to "$1.000".
++  return usd < 0.9995 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
++}
++
++/** The session's cost and its agents' together, or null while either is unknown. */
++export function totalWithSession({ totals, own }: AgentTreeUsagePayload): number | null {
++  if (totals.costUsd === null || !own || own.costUsd === null) return null;
++  return totals.costUsd + own.costUsd;
++}
+diff --git a/packages/app/src/components/context-window-details.browser.test.tsx b/packages/app/src/components/context-window-details.browser.test.tsx
+index 30867283c6..985a387bec 100644
+--- a/packages/app/src/components/context-window-details.browser.test.tsx
++++ b/packages/app/src/components/context-window-details.browser.test.tsx
+@@ -2,10 +2,16 @@ import React, { act } from "react";
+ import { createRoot, type Root } from "react-dom/client";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+-import { page } from "vitest/browser";
++import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
++import { page, userEvent } from "vitest/browser";
++import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
++import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
++import { queryClient } from "@/data/query-client";
+ import { i18n } from "@/i18n/i18next";
++import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
++import { connectReconnectingHost } from "@/test/reconnecting-host";
+ import { ContextWindowDetails } from "./context-window-details";
++import { ContextWindowMeter } from "./context-window-meter";
+ 
+ const CONTEXT = { percentage: 40, usedTokens: 80_000, maxTokens: 200_000 };
+ 
+@@ -63,3 +69,222 @@ it("leaves the cost to the provider when it reports one", async () => {
+   await expect.element(page.getByText("$1.25")).toBeVisible();
+   expect(page.getByText("Session cost $1.20").elements()).toHaveLength(0);
+ });
++
++type TreeUsage = Awaited<ReturnType<DaemonClient["getAgentTreeUsage"]>>;
++
++const amounts = (inputTokens: number, outputTokens: number, costUsd: number) => ({
++  inputTokens,
++  outputTokens,
++  costUsd,
++});
++
++const TREE: TreeUsage = {
++  requestId: "tree",
++  agentId: "agent",
++  total: 233,
++  levels: [16, 217],
++  withoutUsage: 3,
++  groups: [
++    {
++      provider: "claude",
++      agents: 213,
++      usage: amounts(1_200_000, 3_400_000, 322.5),
++      models: [{ model: "claude-opus-5-6", agents: 36, usage: amounts(6100, 900, 120.25) }],
++    },
++    {
++      provider: "codex",
++      agents: 20,
++      usage: { inputTokens: null, outputTokens: null, costUsd: null },
++      models: [],
++    },
++  ],
++  totals: amounts(1_200_000, 3_400_000, 322.53),
++  own: amounts(10, 10, 20.03),
++  error: null,
++};
++
++async function renderTree(
++  serverId: string,
++  { answer = TREE, expandable = true, feature = true } = {},
++) {
++  const daemon = { reads: 0 };
++  const connection = await connectReconnectingHost({
++    serverId,
++    features: { agentTreeUsage: feature },
++    answers: {
++      getAgentTreeUsage: async () => {
++        daemon.reads += 1;
++        return answer;
++      },
++    },
++  });
++  const show = (key: number) => {
++    act(() =>
++      root.render(
++        <HostRuntimeStoreProvider store={connection.store}>
++          <QueryClientProvider client={queryClient}>
++            <ContextWindowDetails
++              key={key}
++              serverId={serverId}
++              agentId="agent"
++              context={CONTEXT}
++              sessionCost={null}
++              sessionMetrics={[]}
++              showTitle
++              refreshable={expandable}
++            />
++          </QueryClientProvider>
++        </HostRuntimeStoreProvider>,
++      ),
++    );
++  };
++  show(1);
++  return { daemon, reopen: () => show(2) };
++}
++
++const toggle = () => page.getByRole("button", { name: /Subagents/ });
++
++it("shows the agents below in three rows, opens to providers and each provider to its models", async () => {
++  const { reopen } = await renderTree("tree-open");
++
++  await expect.element(page.getByText("16 direct · 233 total")).toBeVisible();
++  await expect.element(page.getByText("1.2M ↑ · 3.4M ↓")).toBeVisible();
++  await expect.element(page.getByText("$322.53")).toBeVisible();
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "false");
++  expect(page.getByRole("button", { name: /claude/ }).elements()).toHaveLength(0);
++
++  await toggle().click();
++
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "true");
++  const claude = page.getByRole("button", { name: /claude/ });
++  await expect.element(claude).toHaveAttribute("aria-expanded", "false");
++  expect(page.getByText("claude-opus-5-6").elements()).toHaveLength(0);
++  // A provider without models has nothing to open.
++  await expect.element(page.getByRole("button", { name: /codex/ })).toBeDisabled();
++  await claude.click();
++  await expect.element(claude).toHaveAttribute("aria-expanded", "true");
++  await expect.element(page.getByText("claude-opus-5-6")).toBeVisible();
++  await expect.element(page.getByText("6.1K ↑ · 900 ↓")).toBeVisible();
++  // A provider without figures reads as unknown, not as nothing spent.
++  await expect.element(page.getByText("—", { exact: true }).first()).toBeVisible();
++  expect(page.getByText("$0.00").elements()).toHaveLength(0);
++  await expect.element(page.getByText("3 without usage data")).toBeVisible();
++  await expect.element(page.getByText("$342.56")).toBeVisible();
++
++  // Both choices outlast the popover.
++  reopen();
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "true");
++  await expect.element(claude).toHaveAttribute("aria-expanded", "true");
++  await claude.click();
++  expect(page.getByText("claude-opus-5-6").elements()).toHaveLength(0);
++
++  (toggle().element() as HTMLElement).focus();
++  await userEvent.keyboard("{Enter}");
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "false");
++  await userEvent.keyboard(" ");
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "true");
++  await toggle().click();
++});
++
++it("shows the models at once where there is only one provider", async () => {
++  await renderTree("tree-one-provider", { answer: { ...TREE, groups: [TREE.groups[0]] } });
++
++  await toggle().click();
++
++  await expect.element(page.getByText("claude-opus-5-6")).toBeVisible();
++  expect(page.getByRole("button", { name: /claude/ }).elements()).toHaveLength(0);
++  await toggle().click();
++});
++
++it("shows the summary alone where nothing can be pressed", async () => {
++  await renderTree("tree-still", { expandable: false });
++
++  await expect.element(page.getByText("16 direct · 233 total")).toBeVisible();
++  expect(toggle().elements()).toHaveLength(0);
++  expect(host.querySelector('[data-icon^="Chevron"]')).toBeNull();
++});
++
++it("is absent without agents below", async () => {
++  const { daemon } = await renderTree("tree-none", {
++    answer: { ...TREE, total: 0, levels: [], groups: [] },
++  });
++
++  await vi.waitFor(() => expect(daemon.reads).toBe(1));
++  await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
++  expect(page.getByText("Subagents").elements()).toHaveLength(0);
++});
++
++it("asks nothing of a host without the feature", async () => {
++  const { daemon } = await renderTree("tree-old-host", { feature: false });
++
++  await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
++  expect(daemon.reads).toBe(0);
++  expect(page.getByText("Subagents").elements()).toHaveLength(0);
++});
++
++const METRICS: AgentMetric[] = [
++  { label: "Tokens", value: "6.1K ↑ · 208.9K ↓" },
++  { label: "Cache (last turn)", value: "99%" },
++  { label: "Cost", value: "$19.78" },
++];
++const BOTTOM_OF_WINDOW = { position: "fixed", bottom: 8, left: 500 } as const;
++
++it("keeps the card inside a low window and scrolls it when the agents below are opened", async () => {
++  await page.viewport(1000, 360);
++  onTestFinished(() => page.viewport(1280, 800));
++  const models = Array.from({ length: 10 }, (_, index) => ({
++    model: `model-${index}`,
++    agents: 1,
++    usage: amounts(10, 10, 1),
++  }));
++  const connection = await connectReconnectingHost({
++    serverId: "tree-low",
++    features: { agentTreeUsage: true },
++    answers: {
++      getAgentTreeUsage: async () => ({
++        ...TREE,
++        groups: [{ provider: "claude", agents: 10, usage: amounts(100, 100, 10), models }],
++      }),
++    },
++  });
++  const scopes = createActionScopeStore();
++  act(() =>
++    root.render(
++      <HostRuntimeStoreProvider store={connection.store}>
++        <QueryClientProvider client={queryClient}>
++          <ActionRegistryProvider actions={createActionRegistry({ scopes })} scopes={scopes}>
++            <div style={BOTTOM_OF_WINDOW}>
++              <ContextWindowMeter
++                serverId="tree-low"
++                agentId="agent"
++                maxTokens={200_000}
++                usedTokens={80_000}
++                sessionMetrics={METRICS}
++              />
++            </div>
++          </ActionRegistryProvider>
++        </QueryClientProvider>
++      </HostRuntimeStoreProvider>,
++    ),
++  );
++  const meter = page.getByTestId("context-window-meter");
++  await meter.hover();
++  await expect.element(page.getByText("16 direct · 233 total")).toBeVisible();
++
++  await toggle().click();
++  await expect.element(page.getByTestId("agent-tree-usage-details")).toBeInTheDocument();
++
++  const card = page.getByTestId("context-window-details").element();
++  const scroller = [...card.querySelectorAll("div")].find(
++    (element) => getComputedStyle(element).overflowY === "auto",
++  )!;
++  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight));
++  expect(card.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
++  expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(
++    meter.element().getBoundingClientRect().top,
++  );
++  // The pointer is still on the card, so it stays.
++  await new Promise((resolve) => setTimeout(resolve, 300));
++  await expect.element(toggle()).toHaveAttribute("aria-expanded", "true");
++  await toggle().click();
++});
+diff --git a/packages/app/src/components/context-window-details.tsx b/packages/app/src/components/context-window-details.tsx
+index dba07eb245..609021d51e 100644
+--- a/packages/app/src/components/context-window-details.tsx
++++ b/packages/app/src/components/context-window-details.tsx
+@@ -3,6 +3,7 @@ import { StyleSheet } from "react-native-unistyles";
+ import { useTranslation } from "react-i18next";
+ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+ import { AgentUsage } from "@/usage";
++import { AgentTreeUsageBlock } from "./agent-tree-usage";
+ import { formatTokenCount } from "./context-window-meter.utils";
+ import { MetricsList } from "./metrics-list";
+ 
+@@ -19,13 +20,17 @@ interface ContextWindowDetailsProps {
+   sessionMetrics: AgentMetric[];
+   /** The hover card and tooltip title themselves; the sheet's header carries the title instead. */
+   showTitle: boolean;
+-  /** Whether the usage cards have a Refresh button; without one they show their freshness. */
++  /**
++   * Whether the surface takes presses: the usage cards then have a Refresh button, without one they
++   * show their freshness, and the agents below the session can be opened.
++   */
+   refreshable: boolean;
+ }
+ 
+ /**
+  * What the context window meter opens: how full the window is, what the provider reports about the
+- * session, then the usage of the agent's account. The desktop hover card, the native wide tooltip, and the compact sheet all render it.
++ * session, what the agents below it used, then the usage of the agent's account. The desktop hover
++ * card, the native wide tooltip, and the compact sheet all render it.
+  */
+ export function ContextWindowDetails({
+   serverId,
+@@ -64,6 +69,7 @@ export function ContextWindowDetails({
+         ) : null}
+       </View>
+       {sessionMetrics.length > 0 ? <MetricsList metrics={sessionMetrics} /> : null}
++      <AgentTreeUsageBlock serverId={serverId} agentId={agentId} expandable={refreshable} />
+       <AgentUsage serverId={serverId} agentId={agentId} refreshable={refreshable} />
+     </>
+   );
+diff --git a/packages/app/src/components/context-window-meter.tsx b/packages/app/src/components/context-window-meter.tsx
+index 766eeef9f0..9027e45f25 100644
+--- a/packages/app/src/components/context-window-meter.tsx
++++ b/packages/app/src/components/context-window-meter.tsx
+@@ -16,6 +16,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
+ import { isNative, isWeb } from "@/constants/platform";
+ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
++import { useHostFeature } from "@/runtime/host-features";
+ import { useHostReportsUsage } from "@/usage";
+ import type { Theme } from "@/styles/theme";
+ import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
+@@ -168,11 +169,17 @@ export function ContextWindowMeter({
+ }: ContextWindowMeterProps) {
+   const { t, i18n } = useTranslation();
+   const { width } = useWindowDimensions();
+-  // Usage cards and session metrics need a wider popover; without them it keeps the plain tooltip
+-  // shape.
++  // Usage cards, session metrics and the agents below the session need a wider popover; without
++  // them it keeps the plain tooltip shape. The last is asked for only once the popover is open, so
++  // the host's support for it decides.
+   const showsUsage = useHostReportsUsage(serverId);
+-  const isWide = showsUsage || sessionMetrics.length > 0;
++  const showsTreeUsage = useHostFeature(serverId, "agentTreeUsage");
++  const isWide = showsUsage || showsTreeUsage || sessionMetrics.length > 0;
+   const popoverWidth = Math.min(USAGE_POPOVER_WIDTH, width - 24);
++  const hoverCardStyle = useMemo(
++    () => (isWide ? { width: popoverWidth } : undefined),
++    [isWide, popoverWidth],
++  );
+   // Compact screens and touch-first browsers open the details in a sheet, which can hold a
+   // pressable Refresh.
+   const isCompact = useIsCompactFormFactor();
+@@ -256,9 +263,10 @@ export function ContextWindowMeter({
+     );
+   }
+ 
++  const popoverContentStyle = isWide ? styles.usagePopover : styles.plainPopover;
+   const popoverStyle = isWide
+-    ? [styles.usagePopover, { width: popoverWidth }]
+-    : styles.plainPopover;
++    ? [popoverContentStyle, { width: popoverWidth }]
++    : popoverContentStyle;
+ 
+   // Wide touch screens have no hover, so the details open in a tooltip on press. The tooltip
+   // takes no presses, so its usage cards have no Refresh.
+@@ -317,7 +325,9 @@ export function ContextWindowMeter({
+         role="dialog"
+         accessibilityLabel={t("contextWindow.title")}
+         testID="context-window-details"
+-        style={popoverStyle}
++        style={hoverCardStyle}
++        // Scrolls where the window is too low for it, as with the agents below the session open.
++        scrollContentStyle={popoverContentStyle}
+       >
+         <ContextWindowDetails
+           serverId={serverId}
+diff --git a/packages/app/src/components/ui/anchor.ts b/packages/app/src/components/ui/anchor.ts
+index ae2c40d745..b9719ebeaa 100644
+--- a/packages/app/src/components/ui/anchor.ts
++++ b/packages/app/src/components/ui/anchor.ts
+@@ -21,7 +21,7 @@ export interface Size {
+ }
+ 
+ /** Gap kept between the surface and the edge of the display area. */
+-const EDGE_PADDING = 8;
++export const EDGE_PADDING = 8;
+ 
+ export function measureElement(element: View): Promise<Rect> {
+   return new Promise((resolve) => {
+diff --git a/packages/app/src/components/ui/hover-card.tsx b/packages/app/src/components/ui/hover-card.tsx
+index a7bdf7384a..26ce83aec4 100644
+--- a/packages/app/src/components/ui/hover-card.tsx
++++ b/packages/app/src/components/ui/hover-card.tsx
+@@ -17,7 +17,14 @@ import {
+   type ReactNode,
+   type RefObject,
+ } from "react";
+-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
++import {
++  Dimensions,
++  ScrollView,
++  View,
++  type Role,
++  type StyleProp,
++  type ViewStyle,
++} from "react-native";
+ import { FadeIn, FadeOut } from "react-native-reanimated";
+ import { StyleSheet } from "react-native-unistyles";
+ import { Portal, usePortal } from "@gorhom/portal";
+@@ -31,6 +38,7 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+ import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
+ import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+ import {
++  EDGE_PADDING,
+   computePosition,
+   measureElement,
+   type Alignment,
+@@ -418,6 +426,11 @@ interface HoverCardContentProps {
+   offset?: number;
+   /** Layered over the default popover surface. */
+   style?: StyleProp<ViewStyle>;
++  /**
++   * Lays out the card's content and lets it scroll: the card then ends at the window's edge instead
++   * of running past it, and stays on the side of the trigger it opened on.
++   */
++  scrollContentStyle?: StyleProp<ViewStyle>;
+   role?: Role;
+   accessibilityLabel?: string;
+   testID?: string;
+@@ -540,6 +553,15 @@ function isSameBridge(current: RectLike | null, next: RectLike | null): boolean
+   );
+ }
+ 
++/** How tall a card on this side of its trigger can be and stay inside the window. */
++function roomBeside(side: Placement, trigger: Rect, windowHeight: number, offset: number): number {
++  if (side === "top") return trigger.y - offset - EDGE_PADDING;
++  if (side === "bottom") {
++    return windowHeight - (trigger.y + trigger.height) - offset - EDGE_PADDING;
++  }
++  return windowHeight - EDGE_PADDING * 2;
++}
++
+ // Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
+ // first painted frame already sits beside the trigger.
+ function HoverCardSurface({
+@@ -556,6 +578,7 @@ function HoverCardSurface({
+   accessibilityLabel,
+   testID,
+   pointerHandlers,
++  scrollContentStyle,
+   children,
+ }: HoverCardContentProps & {
+   layer: number;
+@@ -568,6 +591,10 @@ function HoverCardSurface({
+   const overlayRef = useRef<View>(null);
+   const [position, setPosition] = useState<CardPosition | null>(null);
+   const [bridge, setBridge] = useState<RectLike | null>(null);
++  const scrollable = scrollContentStyle !== undefined;
++  const [maxHeight, setMaxHeight] = useState<number | null>(null);
++  // A scrolling card that grows while open must not flip to the other side under the pointer.
++  const openedSideRef = useRef<Placement | null>(null);
+ 
+   useLayoutEffect(() => {
+     if (!isWeb || !closing) return;
+@@ -591,21 +618,36 @@ function HoverCardSurface({
+     if (!trigger || !overlay || !content) return;
+     measureCardLayout(trigger, overlay, content, (layout) => {
+       const { width, height } = Dimensions.get("window");
+-      const { x, y, actualPlacement } = computePosition({
++      const anchorInput = {
+         triggerRect: layout.trigger,
+-        contentSize: layout.content,
+         displayArea: { x: 0, y: 0, width, height },
+-        placement,
+         flipHorizontal: true,
+         alignment,
+         offset,
++      };
++      let side = placement;
++      let contentSize = layout.content;
++      if (scrollable) {
++        side = openedSideRef.current ??= computePosition({
++          ...anchorInput,
++          contentSize,
++          placement,
++        }).actualPlacement;
++        const room = roomBeside(side, layout.trigger, height, offset);
++        setMaxHeight(room);
++        contentSize = { width: contentSize.width, height: Math.min(contentSize.height, room) };
++      }
++      const { x, y, actualPlacement } = computePosition({
++        ...anchorInput,
++        contentSize,
++        placement: side,
+       });
+       const left = x - layout.overlay.x;
+       const next: CardPosition =
+         actualPlacement === "top"
+           ? {
+               left,
+-              bottom: layout.overlay.height - (y + layout.content.height - layout.overlay.y),
++              bottom: layout.overlay.height - (y + contentSize.height - layout.overlay.y),
+             }
+           : { left, top: y - layout.overlay.y };
+       setPosition((current) => (isSamePosition(current, next) ? current : next));
+@@ -622,15 +664,15 @@ function HoverCardSurface({
+           },
+           {
+             left,
+-            right: left + layout.content.width,
++            right: left + contentSize.width,
+             top: contentTop,
+-            bottom: contentTop + layout.content.height,
++            bottom: contentTop + contentSize.height,
+           },
+         );
+         setBridge((current) => (isSameBridge(current, nextBridge) ? current : nextBridge));
+       }
+     });
+-  }, [alignment, contentRef, offset, placement, pointerHandlers, triggerRef]);
++  }, [alignment, contentRef, offset, placement, pointerHandlers, scrollable, triggerRef]);
+ 
+   useLayoutEffect(place, [place]);
+ 
+@@ -651,7 +693,10 @@ function HoverCardSurface({
+         : null,
+     [bridge],
+   );
+-  const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
++  const surfaceStyle = useMemo(
++    () => [styles.surface, style, maxHeight === null ? null : { maxHeight }],
++    [maxHeight, style],
++  );
+ 
+   return (
+     <View
+@@ -673,7 +718,13 @@ function HoverCardSurface({
+         frameStyle={frameStyle}
+         {...pointerHandlers}
+       >
+-        {children}
++        {scrollable ? (
++          <ScrollView style={styles.scroll}>
++            <View style={scrollContentStyle}>{children}</View>
++          </ScrollView>
++        ) : (
++          children
++        )}
+       </FloatingSurface>
+     </View>
+   );
+@@ -688,6 +739,8 @@ const styles = StyleSheet.create((theme) => ({
+     left: 0,
+     zIndex: 1000,
+   },
++  // Takes the content's height and gives way only to the card's limit.
++  scroll: { flexGrow: 0, flexShrink: 1, flexBasis: "auto" },
+   surface: {
+     backgroundColor: theme.colors.popover,
+     borderWidth: theme.borderWidth[1],
+diff --git a/packages/app/src/components/use-agent-tree-usage.ts b/packages/app/src/components/use-agent-tree-usage.ts
+new file mode 100644
+index 0000000000..363eb4970b
+--- /dev/null
++++ b/packages/app/src/components/use-agent-tree-usage.ts
+@@ -0,0 +1,36 @@
++import { useHostQuery } from "@/data/host-query";
++import { useHostFeature } from "@/runtime/host-features";
++import { useSessionStore } from "@/stores/session-store";
++
++// Running agents' numbers move while the details are open.
++const REFETCH_INTERVAL_MS = 5_000;
++
++/**
++ * The tokens and cost of the agents below a session. Asked while the caller is mounted, so only
++ * while the context window details are open; the last answer stays for the next opening.
++ */
++export function useAgentTreeUsage(serverId: string, agentId: string) {
++  // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
++  const supported = useHostFeature(serverId, "agentTreeUsage");
++  const query = useHostQuery({
++    serverId,
++    queryKey: ["agentTreeUsage", serverId, agentId] as const,
++    read: (client) => client.getAgentTreeUsage(agentId),
++    enabled: supported,
++    dataShape: "value",
++    staleTimeMs: 0,
++    gcTime: Infinity,
++    refetchInterval: REFETCH_INTERVAL_MS,
++    retry: false,
++  });
++  // Until the first answer, only an agent the app already knows to have agents below it holds
++  // room for the block.
++  const expected = useSessionStore((state) => {
++    if (!supported || query.data) return false;
++    for (const agent of state.sessions[serverId]?.agents.values() ?? []) {
++      if (agent.parentAgentId === agentId) return true;
++    }
++    return false;
++  });
++  return { usage: supported ? query.data : undefined, expected, failed: query.isError };
++}
+diff --git a/packages/app/src/i18n/resources.test.ts b/packages/app/src/i18n/resources.test.ts
+index 61da8b7fed..2cd2621791 100644
+--- a/packages/app/src/i18n/resources.test.ts
++++ b/packages/app/src/i18n/resources.test.ts
+@@ -366,6 +366,7 @@ describe("translation resources", () => {
+ 
+     expect(matchingKeys).toEqual(
+       [
++        "contextWindow.tree.tokens",
+         "desktop.daemon.status.pid",
+         "devices.auth.hub",
+         "devices.kind.hub",
+diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
+index fc091eb750..b6a686bd7f 100644
+--- a/packages/app/src/i18n/resources/ar.ts
++++ b/packages/app/src/i18n/resources/ar.ts
+@@ -3097,6 +3097,14 @@ export const ar: TranslationResources = {
+     tokens: "رموز{{used}}/{{max}}",
+     sessionCost: "تكلفة الجلسة{{cost}}",
+     accessibility: "تم استخدام نافذة السياق{{percentage}}%",
++    tree: {
++      title: "الوكلاء الفرعيون",
++      counts: "{{direct}} مباشرون · {{total}} إجمالاً",
++      tokens: "الرموز",
++      cost: "التكلفة",
++      withoutUsage: "{{count}} بلا بيانات استخدام",
++      totalWithSession: "الإجمالي مع هذه الجلسة",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
+index 689294589f..3c5f8b2a20 100644
+--- a/packages/app/src/i18n/resources/en.ts
++++ b/packages/app/src/i18n/resources/en.ts
+@@ -3050,6 +3050,14 @@ export const en = {
+     tokens: "{{used}} / {{max}} tokens",
+     sessionCost: "Session cost {{cost}}",
+     accessibility: "Context window {{percentage}}% used",
++    tree: {
++      title: "Subagents",
++      counts: "{{direct}} direct · {{total}} total",
++      tokens: "Tokens",
++      cost: "Cost",
++      withoutUsage: "{{count}} without usage data",
++      totalWithSession: "Total with this session",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
+index ce4cade626..6f0ae5dced 100644
+--- a/packages/app/src/i18n/resources/es.ts
++++ b/packages/app/src/i18n/resources/es.ts
+@@ -3086,6 +3086,14 @@ export const es: TranslationResources = {
+     tokens: "Fichas{{used}}/{{max}}",
+     sessionCost: "Costo de la sesión{{cost}}",
+     accessibility: "Ventana de contexto{{percentage}}% utilizada",
++    tree: {
++      title: "Subagentes",
++      counts: "{{direct}} directos · {{total}} en total",
++      tokens: "Tokens",
++      cost: "Coste",
++      withoutUsage: "{{count}} sin datos de uso",
++      totalWithSession: "Total con esta sesión",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
+index e2646312dd..8d77bd3ec7 100644
+--- a/packages/app/src/i18n/resources/fr.ts
++++ b/packages/app/src/i18n/resources/fr.ts
+@@ -3114,6 +3114,14 @@ export const fr: TranslationResources = {
+     tokens: "{{used}} / {{max}} tokens",
+     sessionCost: "Coût de la session : {{cost}}",
+     accessibility: "Fenêtre de contexte : {{percentage}} % utilisés",
++    tree: {
++      title: "Sous-agents",
++      counts: "{{direct}} directs · {{total}} au total",
++      tokens: "Tokens",
++      cost: "Coût",
++      withoutUsage: "{{count}} sans données d’utilisation",
++      totalWithSession: "Total avec cette session",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
+index c3beb6efa8..a217a699b9 100644
+--- a/packages/app/src/i18n/resources/ja.ts
++++ b/packages/app/src/i18n/resources/ja.ts
+@@ -3068,6 +3068,14 @@ export const ja: TranslationResources = {
+     tokens: "{{used}} / {{max}}トークン",
+     sessionCost: "セッションコスト: {{cost}}",
+     accessibility: "コンテキストウィンドウ{{percentage}}%使用",
++    tree: {
++      title: "サブエージェント",
++      counts: "直下 {{direct}} · 合計 {{total}}",
++      tokens: "トークン",
++      cost: "コスト",
++      withoutUsage: "使用量データなし {{count}} 件",
++      totalWithSession: "このセッションを含む合計",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
+index 0483d28a79..684e87e954 100644
+--- a/packages/app/src/i18n/resources/ko.ts
++++ b/packages/app/src/i18n/resources/ko.ts
+@@ -3059,6 +3059,14 @@ export const ko: TranslationResources = {
+     tokens: "{{used}} / {{max}} 토큰",
+     sessionCost: "세션 비용 {{cost}}",
+     accessibility: "컨텍스트 윈도우 {{percentage}}% 사용됨",
++    tree: {
++      title: "하위 에이전트",
++      counts: "직속 {{direct}} · 총 {{total}}",
++      tokens: "토큰",
++      cost: "비용",
++      withoutUsage: "사용량 데이터 없음 {{count}}개",
++      totalWithSession: "이 세션 포함 합계",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
+index f58abd95e5..f6b7c281e3 100644
+--- a/packages/app/src/i18n/resources/pt-BR.ts
++++ b/packages/app/src/i18n/resources/pt-BR.ts
+@@ -3065,6 +3065,14 @@ export const ptBR: TranslationResources = {
+     tokens: "{{used}} / {{max}} tokens",
+     sessionCost: "Custo da sessão {{cost}}",
+     accessibility: "Janela de contexto {{percentage}}% usada",
++    tree: {
++      title: "Subagentes",
++      counts: "{{direct}} diretos · {{total}} no total",
++      tokens: "Tokens",
++      cost: "Custo",
++      withoutUsage: "{{count}} sem dados de uso",
++      totalWithSession: "Total com esta sessão",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
+index e0f15a3024..6666b608ff 100644
+--- a/packages/app/src/i18n/resources/ru.ts
++++ b/packages/app/src/i18n/resources/ru.ts
+@@ -3107,6 +3107,14 @@ export const ru: TranslationResources = {
+     tokens: "Токены: {{used}} / {{max}}",
+     sessionCost: "Стоимость сессии: {{cost}}",
+     accessibility: "Использовано {{percentage}}% контекстного окна",
++    tree: {
++      title: "Субагенты",
++      counts: "Прямых: {{direct}} · всего: {{total}}",
++      tokens: "Токены",
++      cost: "Стоимость",
++      withoutUsage: "Без данных об использовании: {{count}}",
++      totalWithSession: "Итого с этой сессией",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
+index 6cf13e1c15..f931b5e0ed 100644
+--- a/packages/app/src/i18n/resources/zh-CN.ts
++++ b/packages/app/src/i18n/resources/zh-CN.ts
+@@ -3019,6 +3019,14 @@ export const zhCN: TranslationResources = {
+     tokens: "{{used}} / {{max}} 个 token",
+     sessionCost: "会话费用 {{cost}}",
+     accessibility: "上下文窗口已使用 {{percentage}}%",
++    tree: {
++      title: "下级智能体",
++      counts: "直属 {{direct}} · 共 {{total}}",
++      tokens: "Tokens",
++      cost: "费用",
++      withoutUsage: "{{count}} 个智能体没有用量记录",
++      totalWithSession: "含本会话合计",
++    },
+   },
+   review: {
+     feedback: {
+diff --git a/packages/app/src/test/reconnecting-host.tsx b/packages/app/src/test/reconnecting-host.tsx
+index 5f87a5941c..2600b43a5b 100644
+--- a/packages/app/src/test/reconnecting-host.tsx
++++ b/packages/app/src/test/reconnecting-host.tsx
+@@ -73,6 +73,7 @@ export async function connectReconnectingHost(input: {
+ 
+   return {
+     client,
++    store,
+     /** Renders `read`; `renders` holds what it returned on every render, oldest first. */
+     render<T>(read: () => T, options?: { wrapper?: ComponentType<PropsWithChildren> }) {
+       const renders: T[] = [];
+diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
+index 2080e908d9..97baf69b88 100644
+--- a/packages/client/src/daemon-client-core.ts
++++ b/packages/client/src/daemon-client-core.ts
+@@ -121,6 +121,7 @@ import type {
+   FileWriteResult,
+   FetchAgentTimelineResponseMessage,
+   AgentForkContextResponseMessage,
++  AgentTreeUsageGetResponseMessage,
+   GitSetupOptions,
+   CheckoutStatusResponse,
+   CheckoutCommit,
+@@ -1229,6 +1230,7 @@ type ScheduleUpdatePayload = Extract<
+   { type: "schedule/update/response" }
+ >["payload"];
+ export type FetchAgentTimelinePayload = FetchAgentTimelineResponseMessage["payload"];
++export type AgentTreeUsagePayload = AgentTreeUsageGetResponseMessage["payload"];
+ export type AgentForkContextPayload = AgentForkContextResponseMessage["payload"];
+ 
+ export type FetchAgentTimelineDirection = FetchAgentTimelinePayload["direction"];
+@@ -5581,6 +5583,39 @@ export class DaemonClientCore {
+     return payload;
+   }
+ 
++  /** How many agents were started below this one, and what they used. */
++  async getAgentTreeUsage(
++    agentId: string,
++    options: DaemonRequestOptions = {},
++  ): Promise<AgentTreeUsagePayload> {
++    // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
++    if (this.hostFeatures()?.agentTreeUsage !== true) {
++      throw new HostFeatureUnsupportedError(
++        "agentTreeUsage",
++        "Update the host to see what an agent's subagents used.",
++      );
++    }
++    const resolvedRequestId = this.createRequestId(options.requestId);
++    const payload = await this.sendRequest({
++      requestId: resolvedRequestId,
++      message: this.codec.parseInbound({
++        type: "agent.tree_usage.get.request",
++        agentId,
++        requestId: resolvedRequestId,
++      }),
++      timeout: options.timeout ?? 15000,
++      options: { skipQueue: true },
++      select: (msg) =>
++        msg.type === "agent.tree_usage.get.response" && msg.payload.requestId === resolvedRequestId
++          ? msg.payload
++          : null,
++    });
++    if (payload.error) {
++      throw new Error(payload.error);
++    }
++    return payload;
++  }
++
+   // ============================================================================
+   // Agent Interaction
+   // ============================================================================
+diff --git a/packages/protocol/src/agent-labels.ts b/packages/protocol/src/agent-labels.ts
+index e2eb008093..d3536dc81c 100644
+--- a/packages/protocol/src/agent-labels.ts
++++ b/packages/protocol/src/agent-labels.ts
+@@ -1,6 +1,11 @@
+ import type { AgentAddress } from "./addresses.js";
+ export const PARENT_SERVER_ID_LABEL = "paseo.parent-server-id";
+ export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
++/**
++ * The parent of an agent that archiving this parent detached. It is no parent any more, but what
++ * the agent used still counts for it.
++ */
++export const FORMER_PARENT_AGENT_ID_LABEL = "paseo.former-parent-agent-id";
+ const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
+ 
+ export function getOpenAgentTabLabel(clientId: string): string {
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+index 37d3d337e7..a0966d0322 100644
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -2669,6 +2669,12 @@ export const AgentForkContextRequestMessageSchema = z.object({
+   requestId: z.string(),
+ });
+ 
++export const AgentTreeUsageGetRequestMessageSchema = z.object({
++  type: z.literal("agent.tree_usage.get.request"),
++  agentId: z.string(),
++  requestId: z.string(),
++});
++
+ export const SetAgentModeRequestMessageSchema = z.object({
+   type: z.literal("set_agent_mode_request"),
+   agentId: z.string(),
+@@ -4540,6 +4546,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+   ProviderSubagentTimelineRequestMessageSchema,
+   SetAgentTimelineSubscriptionRequestMessageSchema,
+   AgentForkContextRequestMessageSchema,
++  AgentTreeUsageGetRequestMessageSchema,
+   SetAgentModeRequestMessageSchema,
+   SetAgentModelRequestMessageSchema,
+   SetAgentThinkingRequestMessageSchema,
+@@ -5060,6 +5067,8 @@ export const ServerInfoStatusPayloadSchema = z
+         daemonSelfUpdate: z.boolean().optional(),
+         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
+         terminalsSurviveRestart: z.boolean().optional(),
++        // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
++        agentTreeUsage: z.boolean().optional(),
+         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
+         agentForkContext: z.boolean().optional(),
+         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
+@@ -6518,6 +6527,47 @@ export const AgentForkContextResponseMessageSchema = z.object({
+   }),
+ });
+ 
++/** A null amount is one the provider did not report and nobody could work out. */
++export const AgentUsageAmountsSchema = z.object({
++  /** Prompt tokens that were neither read from the cache nor written to it. */
++  inputTokens: z.number().nullable(),
++  outputTokens: z.number().nullable(),
++  costUsd: z.number().nullable(),
++});
++
++export const AgentTreeUsageGroupSchema = z.object({
++  provider: z.string(),
++  agents: z.number().int().nonnegative(),
++  usage: AgentUsageAmountsSchema,
++  /** An agent that used two models counts in both. */
++  models: z.array(
++    z.object({
++      model: z.string(),
++      agents: z.number().int().nonnegative(),
++      usage: AgentUsageAmountsSchema,
++    }),
++  ),
++});
++
++/** What the agents below one agent used, archived ones included. */
++export const AgentTreeUsageGetResponseMessageSchema = z.object({
++  type: z.literal("agent.tree_usage.get.response"),
++  payload: z.object({
++    requestId: z.string(),
++    agentId: z.string(),
++    /** Agents below `agentId`, which is not counted itself. */
++    total: z.number().int().nonnegative(),
++    /** Agents per level; the first are its direct children. */
++    levels: z.array(z.number().int().nonnegative()),
++    withoutUsage: z.number().int().nonnegative(),
++    groups: z.array(AgentTreeUsageGroupSchema),
++    totals: AgentUsageAmountsSchema,
++    /** The agent itself. */
++    own: AgentUsageAmountsSchema.nullable(),
++    error: z.string().nullable(),
++  }),
++});
++
+ export const CancelAgentResponseMessageSchema = z.object({
+   type: z.literal("cancel_agent_response"),
+   payload: z.object({
+@@ -9250,6 +9300,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+   SetAgentTimelineSubscriptionResponseMessageSchema,
+   AgentAttentionRequiredMessageSchema,
+   AgentForkContextResponseMessageSchema,
++  AgentTreeUsageGetResponseMessageSchema,
+   CancelAgentResponseMessageSchema,
+   ClearAgentAttentionResponseMessageSchema,
+   WorkspaceCreateResponseSchema,
+@@ -9508,6 +9559,10 @@ export type AgentTimelineListPromptsResponseMessage = z.infer<
+   typeof AgentTimelineListPromptsResponseMessageSchema
+ >;
+ export type AgentForkContextResponseMessage = z.infer<typeof AgentForkContextResponseMessageSchema>;
++export type AgentUsageAmounts = z.infer<typeof AgentUsageAmountsSchema>;
++export type AgentTreeUsageGetResponseMessage = z.infer<
++  typeof AgentTreeUsageGetResponseMessageSchema
++>;
+ export type CancelAgentResponseMessage = z.infer<typeof CancelAgentResponseMessageSchema>;
+ export type SendAgentMessageResponseMessage = z.infer<typeof SendAgentMessageResponseMessageSchema>;
+ export type AgentProviderSwitchResponseMessage = z.infer<
+diff --git a/packages/server/src/server/agent/agent-manager.test.ts b/packages/server/src/server/agent/agent-manager.test.ts
+index b03429be97..344fc44357 100644
+--- a/packages/server/src/server/agent/agent-manager.test.ts
++++ b/packages/server/src/server/agent/agent-manager.test.ts
+@@ -61,7 +61,11 @@ import type {
+ } from "../../services/change-request-source.js";
+ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+ import { projectTimelineRows } from "./timeline-projection.js";
+-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
++import {
++  FORMER_PARENT_AGENT_ID_LABEL,
++  getOpenAgentTabLabel,
++  PARENT_AGENT_ID_LABEL,
++} from "@getpaseo/protocol/agent-labels";
+ import {
+   createAgentMessageDelivery,
+   createMemoryAgentMessageQueueStore,
+@@ -13332,12 +13336,13 @@ test.each([
+     unsubscribe();
+ 
+     const expectedLabels = { team: "ios" };
++    const survivorLabels = { ...expectedLabels, [FORMER_PARENT_AGENT_ID_LABEL]: parent.id };
+     const storedChild = await storage.get(child.id);
+     expect(storedChild?.archivedAt).toBeUndefined();
+-    expect(storedChild?.labels).toEqual(expectedLabels);
+-    expect(emittedLabels).toEqual([expectedLabels]);
++    expect(storedChild?.labels).toEqual(survivorLabels);
++    expect(emittedLabels).toEqual([survivorLabels]);
+ 
+-    // The child is already detached; repeating detach has nothing to sever.
++    // Detaching it by hand as well takes it out of its former parent's usage.
+     const detached = await manager.detachAgent(child.id);
+     expect(detached.previousParentAgentId).toBeNull();
+     expect(detached.record.labels).toEqual(expectedLabels);
+diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
+index 34c7abca7c..4c0e30339b 100644
+--- a/packages/server/src/server/agent/agent-manager.ts
++++ b/packages/server/src/server/agent/agent-manager.ts
+@@ -42,6 +42,7 @@ import {
+   hasOpenAgentTab,
+   isDelegatedAgent,
+   isOpenAgentTabLabel,
++  FORMER_PARENT_AGENT_ID_LABEL,
+   PARENT_AGENT_ID_LABEL,
+   PARENT_SERVER_ID_LABEL,
+ } from "@getpaseo/protocol/agent-labels";
+@@ -107,6 +108,8 @@ import {
+   normalizeThinkingOptionId,
+   toStoredAgentRecord,
+ } from "./agent-projections.js";
++import type { AgentTreeUsage, AgentUsageLedger, CodexUsage } from "./agent-usage/index.js";
++import { codexSessionMetrics } from "./providers/turn-metrics.js";
+ import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
+ import {
+   applyProviderOptionsPatch,
+@@ -815,6 +818,7 @@ export interface AgentManagerOptions {
+   providerDefinitions?: ProviderEnabledMap;
+   idFactory?: () => string;
+   registry?: AgentStorage;
++  usage?: AgentUsageLedger;
+   onAgentAttention?: AgentAttentionCallback;
+   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+   timeline?: AgentTimeline;
+@@ -1431,9 +1435,21 @@ function shouldDetachFromArchivedParent(
+   return isCrossWorkspace || hasOpenAgentTab(child.labels);
+ }
+ 
+-function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
++function hasAnyParentLabel(labels: Record<string, string>): boolean {
++  return Boolean(
++    getParentAgentIdFromLabels(labels) ||
++    labels[PARENT_SERVER_ID_LABEL] ||
++    labels[FORMER_PARENT_AGENT_ID_LABEL],
++  );
++}
++
++function detachedAgentLabelPatch(
++  labels: Record<string, string>,
++  formerParentAgentId: string | null,
++): AgentLabelPatch {
+   const patch: AgentLabelPatch = {
+     [PARENT_AGENT_ID_LABEL]: null,
++    [FORMER_PARENT_AGENT_ID_LABEL]: formerParentAgentId,
+     [PARENT_SERVER_ID_LABEL]: null,
+   };
+   for (const label of Object.keys(labels)) {
+@@ -1656,6 +1672,7 @@ export class AgentManager {
+   private readonly usageListeners = new Set<UsageObservedListener>();
+   private readonly idFactory: () => string;
+   private readonly registry?: AgentStorage;
++  private readonly usage?: AgentUsageLedger;
+   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
+   private readonly backgroundTasks = new Set<Promise<void>>();
+   private readonly agentRegistrationTasks = new Set<Promise<void>>();
+@@ -1727,6 +1744,8 @@ export class AgentManager {
+     this.providerSubagents = new ProviderSubagentStore(this.timeline);
+     this.idFactory = options.idFactory ?? (() => randomUUID());
+     this.registry = options?.registry;
++    this.usage = options.usage;
++    this.followCodexUsage();
+     this.onAgentAttention = options?.onAgentAttention;
+     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
+     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
+@@ -4796,7 +4815,7 @@ export class AgentManager {
+           return;
+         }
+         if (shouldDetachFromArchivedParent(parent, currentChild)) {
+-          const detached = await this.detachAgentUnlocked(currentChild.id);
++          const detached = await this.detachAgentUnlocked(currentChild.id, parentAgentId);
+           if (!detached.live) {
+             this.dispatchStoredAgentUpdated(detached.record);
+           }
+@@ -5425,7 +5444,11 @@ export class AgentManager {
+     return this.runLifecycleMutation(agentId, () => this.detachAgentUnlocked(agentId));
+   }
+ 
+-  private async detachAgentUnlocked(agentId: string): Promise<{
++  /** `formerParentAgentId` is the parent whose archiving detaches the agent, if that is why. */
++  private async detachAgentUnlocked(
++    agentId: string,
++    formerParentAgentId: string | null = null,
++  ): Promise<{
+     record: StoredAgentRecord;
+     live: boolean;
+     previousParentAgentId: string | null;
+@@ -5434,8 +5457,7 @@ export class AgentManager {
+     const liveAgent = this.agents.get(agentId);
+     if (liveAgent) {
+       const previousParentAgentId = getParentAgentIdFromLabels(liveAgent.labels);
+-      const hasParentServer = Boolean(liveAgent.labels[PARENT_SERVER_ID_LABEL]);
+-      if (!previousParentAgentId && !hasParentServer) {
++      if (!hasAnyParentLabel(liveAgent.labels)) {
+         await this.persistSnapshot(liveAgent);
+         const record = await registry.get(agentId);
+         if (!record) {
+@@ -5444,7 +5466,10 @@ export class AgentManager {
+         return { record, live: true, previousParentAgentId: null };
+       }
+ 
+-      const { record } = await this.writeLabels(agentId, detachedAgentLabelPatch(liveAgent.labels));
++      const { record } = await this.writeLabels(
++        agentId,
++        detachedAgentLabelPatch(liveAgent.labels, formerParentAgentId),
++      );
+       if (!record) {
+         throw new Error(`Agent not found in storage after detach: ${agentId}`);
+       }
+@@ -5457,12 +5482,14 @@ export class AgentManager {
+       throw new Error(`Agent not found: ${agentId}`);
+     }
+     const previousParentAgentId = getParentAgentIdFromLabels(record.labels);
+-    const hasParentServer = Boolean(record.labels?.[PARENT_SERVER_ID_LABEL]);
+-    if (!previousParentAgentId && !hasParentServer) {
++    if (!hasAnyParentLabel(record.labels)) {
+       return { record, live: false, previousParentAgentId: null };
+     }
+ 
+-    const result = await this.writeLabels(agentId, detachedAgentLabelPatch(record.labels));
++    const result = await this.writeLabels(
++      agentId,
++      detachedAgentLabelPatch(record.labels, formerParentAgentId),
++    );
+     if (!result.record) {
+       throw new Error(`Agent not found in storage after detach: ${agentId}`);
+     }
+@@ -8636,10 +8663,7 @@ export class AgentManager {
+       this.publishProviderSubagent(update);
+       return;
+     }
+-    if (event.type === "usage_observed") {
+-      for (const listener of this.usageListeners) listener(agent.id, event);
+-      return;
+-    }
++    if (this.observeUsage(agent.id, event)) return;
+     if (event.type === "command_finished") {
+       this.refreshWorkspaceAfterCommand(agent.id, event.command);
+       return;
+@@ -9087,6 +9111,55 @@ export class AgentManager {
+     );
+   }
+ 
++  /** Handles the events that only say what was used. Clients do not get them. */
++  private observeUsage(agentId: string, event: AgentStreamEvent): boolean {
++    if (event.type === "usage_observed") {
++      for (const listener of this.usageListeners) listener(agentId, event);
++      return true;
++    }
++    if (event.type !== "usage_spent") return false;
++    const recorded = this.usage?.record(agentId, event).catch((error: unknown) => {
++      this.logger.warn({ err: error, agentId }, "Failed to record what the agent used");
++    });
++    if (recorded) this.trackBackgroundTask(recorded);
++    return true;
++  }
++
++  private followCodexUsage(): void {
++    this.usage?.onCodexUsage((agentId, usage) => {
++      // Archiving reads a record and writes it whole; the lane keeps the two apart.
++      const shown = this.runLifecycleMutation(agentId, () =>
++        this.showCodexUsage(agentId, usage),
++      ).catch((error: unknown) => {
++        this.logger.warn({ err: error, agentId }, "Failed to show what the agent used");
++      });
++      this.trackBackgroundTask(shown);
++    });
++  }
++
++  /** Codex has no session metrics of its own, so it shows the daemon's sums. */
++  private async showCodexUsage(agentId: string, usage: CodexUsage): Promise<void> {
++    const live = this.agents.get(agentId);
++    if (live) {
++      if (live.provider !== "codex") return;
++      live.sessionMetrics = codexSessionMetrics(usage, live.sessionMetrics);
++      this.emitState(live);
++      return;
++    }
++    const registry = this.registry;
++    if (!registry) return;
++    const record = await registry.get(agentId);
++    if (record?.provider !== "codex") return;
++    await registry.setSessionMetrics(agentId, codexSessionMetrics(usage, record.sessionMetrics));
++    const updated = await registry.get(agentId);
++    if (updated) this.dispatchStoredAgentUpdated(updated);
++  }
++
++  /** What the agents below this one used. Null for an unknown agent. */
++  readTreeUsage(agentId: string): AgentTreeUsage | null {
++    return this.usage?.readTree(agentId) ?? null;
++  }
++
+   private onStreamModeChanged(
+     agent: ActiveManagedAgent,
+     event: Extract<AgentStreamEvent, { type: "mode_changed" }>,
+diff --git a/packages/server/src/server/agent/agent-sdk-types.ts b/packages/server/src/server/agent/agent-sdk-types.ts
+index f456e4c7c7..86fa8e2eb3 100644
+--- a/packages/server/src/server/agent/agent-sdk-types.ts
++++ b/packages/server/src/server/agent/agent-sdk-types.ts
+@@ -1,4 +1,5 @@
+ import type { TimelineDelivery } from "./timeline-delivery.js";
++import type { MeasuredTokens } from "./providers/turn-metrics.js";
+ export type { TimelineDelivery } from "./timeline-delivery.js";
+ import {
+   AGENT_MODE_PERMISSION_TIERS,
+@@ -164,6 +165,31 @@ export interface HistoryReply {
+   status: "completed" | "unsuccessful" | "non_final";
+ }
+ 
++/** What requests to one model used. */
++export interface SpentUsage {
++  /** Null when the provider does not say. */
++  model: string | null;
++  tokens: MeasuredTokens;
++  /** Null when the provider does not say. */
++  costUsd: number | null;
++}
++
++/**
++ * What the agent used since the last such event. The daemon adds these up, so a provider reports
++ * each request once: never again on resume, and nothing a session brought from before it was
++ * imported or forked. Only for live events, not for replayed history.
++ */
++export interface UsageSpentEvent {
++  type: "usage_spent";
++  provider: AgentProvider;
++  spent: SpentUsage[];
++  /**
++   * For a provider that reports requests to OpenAI models without their cost, one request per
++   * entry of `spent`: the daemon prices them, and shows its own sums as the session's metrics.
++   */
++  openAi?: { serviceTier: string | null; lastReply: MeasuredTokens | null };
++}
++
+ export type AgentStreamEvent =
+   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
+   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
+@@ -180,6 +206,7 @@ export type AgentStreamEvent =
+   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
+   /** Full replacement of the metrics shown for the session. An empty list clears them. */
+   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
++  | UsageSpentEvent
+   | {
+       type: "mode_changed";
+       provider: AgentProvider;
+diff --git a/packages/server/src/server/agent/agent-storage.ts b/packages/server/src/server/agent/agent-storage.ts
+index 17b9caea60..ac22e22f78 100644
+--- a/packages/server/src/server/agent/agent-storage.ts
++++ b/packages/server/src/server/agent/agent-storage.ts
+@@ -33,6 +33,7 @@ import {
+ import type { ManagedAgent } from "./agent-manager.js";
+ import {
+   type AgentCapabilityFlags,
++  type AgentMetric,
+   type AgentMode,
+   type AgentSessionConfig,
+   type AgentSlashCommand,
+@@ -699,6 +700,14 @@ export class AgentStorage {
+     );
+   }
+ 
++  /** Leaves the rest of the record as it is stored when this is written. */
++  async setSessionMetrics(agentId: string, sessionMetrics: AgentMetric[]): Promise<void> {
++    await this.load();
++    await this.queueRecordMutation(agentId, (existing) =>
++      existing ? { ...existing, sessionMetrics } : null,
++    );
++  }
++
+   async setTitle(agentId: string, title: string): Promise<void> {
+     await this.load();
+     await this.queueRecordMutation(agentId, (existing) => {
+diff --git a/packages/server/src/server/agent/agent-usage/index.test.ts b/packages/server/src/server/agent/agent-usage/index.test.ts
+new file mode 100644
+index 0000000000..e1f12ede30
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/index.test.ts
+@@ -0,0 +1,452 @@
++import { mkdirSync, writeFileSync } from "node:fs";
++import path from "node:path";
++import {
++  FORMER_PARENT_AGENT_ID_LABEL,
++  PARENT_AGENT_ID_LABEL,
++} from "@getpaseo/protocol/agent-labels";
++import { expect, onTestFinished, test } from "vitest";
++import { createTempDirSync } from "../../../test-utils/temp-dir.js";
++import { createTestLogger } from "../../../test-utils/test-logger.js";
++import { creationStoreSchema } from "../../creation/index.js";
++import { openDaemonDatabase, type SchemaModule } from "../../database/index.js";
++import type { SpentUsage } from "../agent-sdk-types.js";
++import { agentStorageSchema, type StoredAgentRecord } from "../agent-storage.js";
++import { AgentUsageLedger, agentUsageSchema, type CodexUsage } from "./index.js";
++
++const DAY_ONE = "2026-12-01T10:00:00.000Z";
++const PRICES = {
++  openai: {
++    models: {
++      "gpt-a": {
++        cost: {
++          input: 2,
++          output: 10,
++          cache_read: 1,
++          tiers: [
++            { input: 4, output: 20, cache_read: 2, tier: { type: "context", size: 272_000 } },
++          ],
++        },
++        experimental: {
++          modes: {
++            fast: {
++              cost: { input: 20, output: 100, cache_read: 10 },
++              provider: { body: { service_tier: "priority" } },
++            },
++          },
++        },
++      },
++    },
++  },
++};
++
++const NOTHING = { inputTokens: null, outputTokens: null, costUsd: null };
++
++function record(id: string, fields: Partial<StoredAgentRecord> = {}): StoredAgentRecord {
++  return {
++    id,
++    provider: "claude",
++    cwd: "/work",
++    createdAt: DAY_ONE,
++    updatedAt: DAY_ONE,
++    lastStatus: "closed",
++    labels: {},
++    metadata: {},
++    ...fields,
++  };
++}
++
++const under = (parent: string) => ({ labels: { [PARENT_AGENT_ID_LABEL]: parent } });
++
++function spent(model: string, input: number, output: number, costUsd: number | null): SpentUsage {
++  return { model, tokens: { input, output, cacheRead: 0, cacheWrite: 0 }, costUsd };
++}
++
++function setUp() {
++  const home = createTempDirSync("agent-usage-");
++  const logger = createTestLogger();
++  const open = (modules: SchemaModule[]) =>
++    openDaemonDatabase({ path: path.join(home, "paseo.db"), modules, logger });
++
++  function start(options: { fetchPriceCatalog?: () => Promise<unknown> } = {}) {
++    const database = open([creationStoreSchema, agentStorageSchema, agentUsageSchema]);
++    onTestFinished(() => database.close());
++    const ledger = new AgentUsageLedger({
++      database,
++      paseoHome: home,
++      codexHome: path.join(home, "codex"),
++      logger,
++      fetchPriceCatalog: options.fetchPriceCatalog ?? (async () => PRICES),
++    });
++    return {
++      ledger,
++      store: (agent: StoredAgentRecord) =>
++        database.write((sql) =>
++          sql.run(
++            "INSERT INTO agents (id, provider, cwd, last_status, created_at, updated_at, " +
++              "archived_at, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++            agent.id,
++            agent.provider,
++            agent.cwd,
++            agent.lastStatus,
++            agent.createdAt,
++            agent.updatedAt,
++            agent.archivedAt ?? null,
++            JSON.stringify(agent),
++          ),
++        ),
++      remove: (id: string) =>
++        database.write((sql) => sql.run("DELETE FROM agents WHERE id = ?", id)),
++    };
++  }
++
++  /** Stores agents the way a daemon that did not record usage left them. */
++  function storeBefore(
++    agents: StoredAgentRecord[],
++    receipts: { id: string; parent: string }[] = [],
++  ) {
++    const database = open([creationStoreSchema, agentStorageSchema]);
++    database.write((sql) => {
++      for (const agent of agents) {
++        sql.run(
++          "INSERT INTO agents (id, provider, cwd, last_status, created_at, updated_at, " +
++            "archived_at, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++          agent.id,
++          agent.provider,
++          agent.cwd,
++          agent.lastStatus,
++          agent.createdAt,
++          agent.updatedAt,
++          agent.archivedAt ?? null,
++          JSON.stringify(agent),
++        );
++      }
++      for (const { id, parent } of receipts) {
++        sql.run(
++          "INSERT INTO creation_receipts (identity, kind, fingerprint, phase, snapshot_json, " +
++            "created_at_ms, updated_at_ms) VALUES (?, 'agent', '', 'completed', ?, 0, 0)",
++          id,
++          JSON.stringify({ agentId: id, agent: { labels: { [PARENT_AGENT_ID_LABEL]: parent } } }),
++        );
++      }
++    });
++    database.close();
++  }
++
++  function writeRollout(threadId: string, lines: unknown[]) {
++    const directory = path.join(home, "codex", "sessions", "2026", "12", "01");
++    mkdirSync(directory, { recursive: true });
++    writeFileSync(
++      path.join(directory, `rollout-2026-12-01T10-00-00-${threadId}.jsonl`),
++      lines.map((line) => `${typeof line === "string" ? line : JSON.stringify(line)}\n`).join(""),
++    );
++  }
++  return { start, storeBefore, writeRollout };
++}
++
++test("sums the agents below one per provider and model, archived ones included", () => {
++  const { ledger, store } = setUp().start();
++  store(record("root"));
++  store(record("a", under("root")));
++  store(record("b", { ...under("root"), archivedAt: DAY_ONE }));
++  store(record("a1", { ...under("a"), provider: "pi" }));
++  store(record("elsewhere"));
++  const claude = (id: string, ...entries: SpentUsage[]) =>
++    ledger.record(id, { type: "usage_spent", provider: "claude", spent: entries });
++  void claude("root", spent("opus", 1, 2, 5));
++  void claude("a", spent("opus", 10, 20, 1), spent("haiku", 1, 1, 0.25));
++  void claude("a", spent("opus", 10, 20, 1));
++  void claude("elsewhere", spent("opus", 100, 100, 100));
++
++  expect(ledger.readTree("root")).toEqual({
++    total: 3,
++    levels: [2, 1],
++    withoutUsage: 2,
++    groups: [
++      {
++        provider: "claude",
++        agents: 2,
++        usage: { inputTokens: 21, outputTokens: 41, costUsd: 2.25 },
++        models: [
++          { model: "opus", agents: 1, usage: { inputTokens: 20, outputTokens: 40, costUsd: 2 } },
++          { model: "haiku", agents: 1, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.25 } },
++        ],
++      },
++      { provider: "pi", agents: 1, usage: NOTHING, models: [] },
++    ],
++    totals: { inputTokens: 21, outputTokens: 41, costUsd: 2.25 },
++    own: { inputTokens: 1, outputTokens: 2, costUsd: 5 },
++  });
++  expect(ledger.readTree("nobody")).toBeNull();
++});
++
++test("agents that name each other as parent, and a deleted parent, do no harm", async () => {
++  const { ledger, store, remove } = setUp().start();
++  store(record("x", under("y")));
++  store(record("y", under("x")));
++  store(record("orphan", under("gone")));
++  store(record("gone", under("x")));
++  await ledger.record("gone", {
++    type: "usage_spent",
++    provider: "claude",
++    spent: [spent("opus", 1, 1, 1)],
++  });
++  remove("gone");
++
++  expect(ledger.readTree("x")).toMatchObject({ total: 1, levels: [1], totals: NOTHING });
++  expect(ledger.readTree("orphan")).toMatchObject({ total: 0, levels: [], groups: [] });
++  // What a deleted agent still reports has nowhere to go.
++  await ledger.record("gone", {
++    type: "usage_spent",
++    provider: "claude",
++    spent: [spent("opus", 1, 1, 1)],
++  });
++  expect(ledger.readTree("gone")).toBeNull();
++});
++
++test("an earlier daemon's agents keep the usage and the parents their records still show", () => {
++  const { start, storeBefore } = setUp();
++  const shown = (tokens: string, cost: string) => [
++    { label: "Tokens", value: tokens },
++    { label: "Cache (last turn)", value: "99%" },
++    { label: "Cost", value: cost },
++  ];
++  storeBefore(
++    [
++      record("archived-parent", { archivedAt: DAY_ONE }),
++      record("open-parent"),
++      record("child", {
++        runtimeInfo: { provider: "claude", sessionId: null, model: "claude-opus-5-6-20261001" },
++        sessionMetrics: shown("6.1K ↑ · 1.2M ↓", "$19.78"),
++      }),
++      record("detached-by-hand", { sessionMetrics: shown("1 ↑ · 1 ↓", "<$0.001") }),
++      record("without", under("archived-parent")),
++    ],
++    [
++      { id: "child", parent: "archived-parent" },
++      { id: "detached-by-hand", parent: "open-parent" },
++    ],
++  );
++  const { ledger } = start();
++  const usage = { inputTokens: 6_100, outputTokens: 1_200_000, costUsd: 19.78 };
++  expect(ledger.readTree("archived-parent")).toMatchObject({
++    total: 2,
++    withoutUsage: 1,
++    groups: [
++      { provider: "claude", agents: 2, usage, models: [{ model: "claude-opus-5-6", agents: 1 }] },
++    ],
++  });
++  expect(ledger.readTree("open-parent")).toMatchObject({ total: 0 });
++});
++
++const THREAD = "01a2c12b-5415-7d13-baf8-440c33cc7bf6";
++const CHILD_THREAD = "01a2c12b-5415-7d13-baf8-440c33cc7bf7";
++
++function tokenCount(
++  timestamp: string,
++  total: number,
++  last: { input: number; cached?: number; output: number },
++) {
++  const usage = {
++    input_tokens: last.input,
++    cached_input_tokens: last.cached ?? 0,
++    output_tokens: last.output,
++  };
++  return {
++    timestamp,
++    type: "event_msg",
++    payload: {
++      type: "token_count",
++      info: { total_token_usage: { ...usage, input_tokens: total }, last_token_usage: usage },
++    },
++  };
++}
++
++test("reads an earlier Codex agent's rollout and its subagents' once, in the background", async () => {
++  const { start, storeBefore, writeRollout } = setUp();
++  storeBefore([
++    record("root"),
++    record("codex", {
++      ...under("root"),
++      provider: "codex",
++      persistence: { provider: "codex", sessionId: THREAD },
++    }),
++  ]);
++  const model = { timestamp: DAY_ONE, type: "turn_context", payload: { model: "gpt-a" } };
++  const repeated = tokenCount("2026-12-01T10:01:00.000Z", 100, { input: 1_000_000, output: 0 });
++  writeRollout(THREAD, [
++    { timestamp: DAY_ONE, type: "session_meta", payload: { id: THREAD } },
++    model,
++    // From before the agent imported the thread.
++    tokenCount("2026-11-30T10:00:00.000Z", 50, { input: 7, output: 7 }),
++    // A prompt this long costs the higher rates: 0.6M × $4 + 0.4M × $2 cached.
++    tokenCount("2026-12-01T10:00:30.000Z", 99, { input: 1_000_000, cached: 400_000, output: 0 }),
++    repeated,
++    { ...repeated, timestamp: "2026-12-01T10:02:00.000Z" },
++    '{"timestamp":"2026-12-01T10:03:00.000Z","type":"event_msg","payload":{"type":"token_count",',
++    // Reported live by the daemon that records usage.
++    tokenCount("2999-01-01T00:00:00.000Z", 200, { input: 9, output: 9 }),
++  ]);
++  writeRollout(CHILD_THREAD, [
++    { timestamp: DAY_ONE, type: "session_meta", payload: { parent_thread_id: THREAD } },
++    model,
++    tokenCount("2026-12-01T10:01:00.000Z", 5, { input: 100_000, output: 100_000 }),
++  ]);
++
++  const { ledger } = start();
++  const shown: CodexUsage[] = [];
++  ledger.onCodexUsage((_agentId, usage) => shown.push(usage));
++  expect(ledger.readTree("root")).toMatchObject({ total: 1, withoutUsage: 1 });
++  await ledger.settled();
++
++  const usage = { inputTokens: 1_700_000, outputTokens: 100_000, costUsd: 3.2 + 4 + 1.2 };
++  expect(ledger.readTree("root")).toMatchObject({
++    withoutUsage: 0,
++    groups: [{ provider: "codex", agents: 1, models: [{ model: "gpt-a", agents: 1 }] }],
++    totals: { ...usage, costUsd: expect.closeTo(usage.costUsd, 9) },
++  });
++  expect(shown).toHaveLength(1);
++  expect(shown[0]?.lastReply).toMatchObject({ input: 1_000_000, cacheRead: 0 });
++  await ledger.settled();
++  expect(ledger.readTree("root")?.totals.inputTokens).toBe(usage.inputTokens);
++});
++
++test("a fork counts its own requests only, and a rewound agent what it did before the fork", async () => {
++  const { start, storeBefore, writeRollout } = setUp();
++  // The ids say when a thread or turn began: `at` seconds after the agent's creation.
++  const time = (at: number) => new Date(Date.parse(DAY_ONE) + at * 1000).toISOString();
++  const id = (at: number, last: string) => {
++    const began = Date.parse(time(at)).toString(16).padStart(12, "0");
++    return `${began.slice(0, 8)}-${began.slice(8)}-7000-8000-00000000000${last}`;
++  };
++  const [original, rewound, subagent] = [id(1, "a"), id(100, "b"), id(200, "c")] as const;
++  const meta = (at: number, payload: object) => ({
++    timestamp: time(at),
++    type: "session_meta",
++    payload,
++  });
++  const turn = (at: number, turnId: string) => ({
++    timestamp: time(at),
++    type: "event_msg",
++    payload: { type: "task_started", turn_id: turnId },
++  });
++  const request = (at: number, total: number, input: number) =>
++    tokenCount(time(at), total, { input, output: 0 });
++  const randomTurnId = "ffffffff-9109-4d66-9638-9dd42d45ddf3";
++
++  storeBefore([
++    record("codex", {
++      provider: "codex",
++      persistence: { provider: "codex", sessionId: rewound },
++    }),
++  ]);
++  writeRollout(original, [
++    meta(1, { id: original }),
++    turn(2, id(2, "1")),
++    request(3, 1, 1),
++    turn(4, randomTurnId),
++    request(5, 11, 10),
++    // Someone went on with the original after the fork.
++    turn(150, id(150, "2")),
++    request(151, 1_000_011, 1_000_000),
++  ]);
++  writeRollout(rewound, [
++    meta(100, { id: rewound, forked_from_id: original }),
++    meta(100, { id: original }),
++    turn(100, id(2, "1")),
++    request(100, 1, 1),
++    turn(100, randomTurnId),
++    request(100, 11, 10),
++    turn(101, id(101, "3")),
++    request(102, 111, 100),
++  ]);
++  writeRollout(subagent, [
++    meta(200, { id: subagent, forked_from_id: rewound, parent_thread_id: rewound }),
++    meta(200, { id: rewound, forked_from_id: original }),
++    turn(200, id(101, "3")),
++    request(200, 111, 100),
++    turn(200, id(200, "4")),
++    request(201, 1_111, 1_000),
++  ]);
++  const { ledger } = start();
++  ledger.readTree("codex");
++  await ledger.settled();
++  expect(ledger.readTree("codex")?.own?.inputTokens).toBe(1_111);
++});
++
++test("prices Codex requests by tier and speed, and counts tokens of a model without a price", async () => {
++  let asked = 0;
++  const { ledger, store } = setUp().start({
++    fetchPriceCatalog: async () => {
++      asked += 1;
++      return PRICES;
++    },
++  });
++  store(record("codex", { provider: "codex" }));
++  const cost = async (request: SpentUsage, serviceTier: string | null) => {
++    const before = ledger.readTree("codex")?.own?.costUsd ?? 0;
++    await ledger.record("codex", {
++      type: "usage_spent",
++      provider: "codex",
++      spent: [request],
++      openAi: { serviceTier, lastReply: null },
++    });
++    return (ledger.readTree("codex")?.own?.costUsd ?? 0) - before;
++  };
++  expect(await cost(spent("gpt-new", 100_000, 0, null), null)).toBe(0);
++  expect(ledger.readTree("codex")?.own).toEqual({
++    inputTokens: 100_000,
++    outputTokens: 0,
++    costUsd: null,
++  });
++  expect(await cost(spent("gpt-a", 272_000, 100_000, null), "default")).toBeCloseTo(1.544);
++  expect(await cost(spent("gpt-a", 272_001, 100_000, null), "default")).toBeCloseTo(3.088);
++  expect(await cost(spent("gpt-a", 100_000, 0, null), "priority")).toBeCloseTo(2);
++  expect(asked).toBe(1);
++});
++
++test("without prices tokens still count, and rollouts wait until there are some", async () => {
++  const { start, storeBefore, writeRollout } = setUp();
++  storeBefore([
++    record("old", { provider: "codex", persistence: { provider: "codex", sessionId: THREAD } }),
++  ]);
++  writeRollout(THREAD, [
++    { timestamp: DAY_ONE, type: "session_meta", payload: { id: THREAD } },
++    { timestamp: DAY_ONE, type: "turn_context", payload: { model: "gpt-a" } },
++    tokenCount("2026-12-01T10:01:00.000Z", 5, { input: 100_000, output: 0 }),
++  ]);
++  const { ledger, store } = start({
++    fetchPriceCatalog: async () => {
++      throw new Error("offline");
++    },
++  });
++  store(record("new", { provider: "codex" }));
++  for (let request = 0; request < 2; request += 1) {
++    await ledger.record("new", {
++      type: "usage_spent",
++      provider: "codex",
++      spent: [spent("gpt-a", 10, 10, null)],
++      openAi: { serviceTier: null, lastReply: null },
++    });
++  }
++  expect(ledger.readTree("new")?.own).toEqual({ inputTokens: 20, outputTokens: 20, costUsd: null });
++  ledger.readTree("old");
++  await ledger.settled();
++  expect(ledger.readTree("old")?.own).toBeNull();
++
++  const { ledger: restarted } = start();
++  restarted.readTree("old");
++  await restarted.settled();
++  expect(restarted.readTree("old")?.own?.costUsd).toBeCloseTo(0.2);
++});
++
++test("a child counts for the parent whose archiving detached it", () => {
++  const { ledger, store } = setUp().start();
++  store(record("root"));
++  store(record("child", { labels: { [FORMER_PARENT_AGENT_ID_LABEL]: "root" } }));
++  store(
++    record("adopted", {
++      labels: { [FORMER_PARENT_AGENT_ID_LABEL]: "root", [PARENT_AGENT_ID_LABEL]: "child" },
++    }),
++  );
++  expect(ledger.readTree("root")?.levels).toEqual([1, 1]);
++});
+diff --git a/packages/server/src/server/agent/agent-usage/index.ts b/packages/server/src/server/agent/agent-usage/index.ts
+new file mode 100644
+index 0000000000..53deab7067
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/index.ts
+@@ -0,0 +1,185 @@
++import path from "node:path";
++import type { Logger } from "pino";
++import type { DaemonDatabase } from "../../database/index.js";
++import type { AgentUsageAmounts } from "../../messages.js";
++import type { SpentUsage, UsageSpentEvent } from "../agent-sdk-types.js";
++import type { MeasuredTokens } from "../providers/turn-metrics.js";
++import {
++  CodexRolloutIndex,
++  readCodexRequests,
++  type CodexRequest,
++  type CodexRollout,
++} from "./internal/codex-rollouts.js";
++import {
++  OpenAiPriceList,
++  priceOpenAiRequest,
++  type OpenAiPrices,
++} from "./internal/openai-prices.js";
++import {
++  AgentUsageTable,
++  type AgentTreeUsage,
++  type UnreadRollout,
++} from "./internal/usage-table.js";
++
++export { codexTokens } from "./internal/codex-rollouts.js";
++export { agentUsageSchema } from "./internal/schema.js";
++export type { AgentTreeUsage } from "./internal/usage-table.js";
++
++/** An agent's sums with a provider that has none of its own to show. */
++export interface CodexUsage {
++  totals: AgentUsageAmounts;
++  lastReply: MeasuredTokens | null;
++}
++
++export type CodexUsageListener = (agentId: string, usage: CodexUsage) => void;
++
++export interface AgentUsageLedgerOptions {
++  /** Opened with `agentUsageSchema`. The caller closes it. */
++  database: DaemonDatabase;
++  paseoHome: string;
++  codexHome: string;
++  logger: Logger;
++  fetchPriceCatalog?: () => Promise<unknown>;
++}
++
++/** What every stored agent used, per provider and model, and the sums over the agents below one. */
++export class AgentUsageLedger {
++  private readonly table: AgentUsageTable;
++  private readonly prices: OpenAiPriceList;
++  private readonly codexHome: string;
++  private readonly logger: Logger;
++  private readonly unread = new Map<string, UnreadRollout>();
++  private reading: Promise<void> | null = null;
++  private codexListener: CodexUsageListener = () => {};
++
++  constructor(options: AgentUsageLedgerOptions) {
++    this.logger = options.logger.child({ module: "agent", component: "agent-usage" });
++    this.table = new AgentUsageTable(options.database);
++    this.prices = new OpenAiPriceList(
++      path.join(options.paseoHome, "openai-prices.json"),
++      this.logger,
++      options.fetchPriceCatalog,
++    );
++    this.codexHome = options.codexHome;
++  }
++
++  /** Called with a Codex agent's sums each time they grow. */
++  onCodexUsage(listener: CodexUsageListener): void {
++    this.codexListener = listener;
++  }
++
++  async record(agentId: string, { provider, spent, openAi }: UsageSpentEvent): Promise<void> {
++    if (!openAi) {
++      this.table.add(agentId, provider, spent);
++      return;
++    }
++    const prices = await this.prices.get();
++    const { serviceTier, lastReply } = openAi;
++    this.table.add(
++      agentId,
++      provider,
++      spent.map((request) => ({
++        ...request,
++        costUsd: priceOpenAiRequest(prices, { ...request, serviceTier }),
++      })),
++    );
++    this.codexListener(agentId, { totals: this.table.readAgent(agentId, provider), lastReply });
++    const unread = this.table.readUnread(agentId);
++    if (unread) this.readRollouts([unread]);
++  }
++
++  /**
++   * Null for an unknown agent. Codex agents from before usage was recorded count without usage
++   * until their rollouts are read, which this starts and does not wait for.
++   */
++  readTree(agentId: string): AgentTreeUsage | null {
++    const tree = this.table.readTree(agentId);
++    if (!tree) return null;
++    this.readRollouts(tree.unread);
++    return tree.usage;
++  }
++
++  /** Resolves once no rollout is being read. */
++  async settled(): Promise<void> {
++    await this.reading;
++  }
++
++  private readRollouts(unread: readonly UnreadRollout[]): void {
++    for (const rollout of unread) this.unread.set(rollout.agentId, rollout);
++    if (this.unread.size === 0) return;
++    this.reading ??= this.drainUnread()
++      .catch((error: unknown) => {
++        this.logger.warn({ err: error }, "Could not read what earlier Codex agents used");
++      })
++      .finally(() => {
++        this.unread.clear();
++        this.reading = null;
++      });
++  }
++
++  private async drainUnread(): Promise<void> {
++    const prices = await this.prices.get();
++    // Reading them now would store them without a cost for good.
++    if (!prices) return;
++    let index: { since: number; rollouts: CodexRolloutIndex } | null = null;
++    for (const [agentId, unread] of this.unread) {
++      const since = Date.parse(unread.since);
++      if (!index || since < index.since) {
++        const earliest = Math.min(
++          ...Array.from(this.unread.values(), (other) => Date.parse(other.since)),
++        );
++        index = {
++          since: earliest,
++          rollouts: await CodexRolloutIndex.read(this.codexHome, new Date(earliest)),
++        };
++      }
++      const rollouts = await index.rollouts.rolloutsOf(unread.threadId, unread.until);
++      await this.readRollout(unread, rollouts, prices);
++      this.unread.delete(agentId);
++    }
++  }
++
++  private async readRollout(
++    unread: UnreadRollout,
++    rollouts: readonly CodexRollout[],
++    prices: OpenAiPrices,
++  ): Promise<void> {
++    const byModel = new Map<string | null, SpentUsage>();
++    let lastReply: MeasuredTokens | null = null;
++    const count = (request: CodexRequest) => {
++      const costUsd = priceOpenAiRequest(prices, request);
++      const spent = byModel.get(request.model);
++      byModel.set(request.model, {
++        model: request.model,
++        tokens: spent ? addTokens(spent.tokens, request.tokens) : request.tokens,
++        costUsd: costUsd === null ? (spent?.costUsd ?? null) : (spent?.costUsd ?? 0) + costUsd,
++      });
++    };
++    for (const [position, { file, until }] of rollouts.entries()) {
++      try {
++        for await (const request of readCodexRequests(file, { since: unread.since, until })) {
++          count(request);
++          // The first is the agent's current thread.
++          if (position === 0) lastReply = request.tokens;
++        }
++      } catch (error) {
++        this.logger.warn({ err: error, file }, "Could not read a Codex rollout to its end");
++      }
++    }
++    this.table.addRollout(unread.agentId, [...byModel.values()]);
++    if (byModel.size === 0) return;
++    this.codexListener(unread.agentId, {
++      totals: this.table.readAgent(unread.agentId, "codex"),
++      lastReply,
++    });
++  }
++}
++
++function addTokens(a: MeasuredTokens, b: MeasuredTokens): MeasuredTokens {
++  return {
++    input: a.input + b.input,
++    output: a.output + b.output,
++    cacheRead: a.cacheRead + b.cacheRead,
++    cacheWrite: a.cacheWrite + b.cacheWrite,
++  };
++}
+diff --git a/packages/server/src/server/agent/agent-usage/internal/codex-rollouts.ts b/packages/server/src/server/agent/agent-usage/internal/codex-rollouts.ts
+new file mode 100644
+index 0000000000..7bd054d0cc
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/internal/codex-rollouts.ts
+@@ -0,0 +1,283 @@
++import { createReadStream } from "node:fs";
++import { open, readdir } from "node:fs/promises";
++import path from "node:path";
++import { z } from "zod";
++import type { MeasuredTokens } from "../../providers/turn-metrics.js";
++
++const FILE_NAME =
++  /^rollout-(\d{4}-\d{2}-\d{2})T.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/;
++/** The ids of related threads are among the first fields of the first line. */
++const HEAD_BYTES = 1024;
++const HEADS_AT_ONCE = 16;
++const READ_BYTES = 256 * 1024;
++const DAY_MS = 24 * 60 * 60 * 1000;
++/** The lines that matter say what they are within this many bytes. */
++const LINE_KIND_BYTES = 160;
++
++export interface CodexRequest {
++  model: string | null;
++  serviceTier: string | null;
++  tokens: MeasuredTokens;
++}
++
++const breakdownSchema = z.object({
++  input_tokens: z.number(),
++  cached_input_tokens: z.number().default(0),
++  cache_write_input_tokens: z.number().default(0),
++  output_tokens: z.number(),
++});
++const lineSchema = z.object({
++  timestamp: z.string(),
++  type: z.string(),
++  payload: z.looseObject({
++    type: z.string().optional(),
++    id: z.string().optional(),
++    turn_id: z.string().optional(),
++  }),
++});
++const tokenCountSchema = z.object({
++  info: z.object({ total_token_usage: breakdownSchema, last_token_usage: breakdownSchema }),
++});
++const settingsSchema = z.object({
++  thread_settings: z.object({ service_tier: z.string().nullish() }),
++});
++
++/** Codex counts cached tokens as input too. */
++export function codexTokens(usage: {
++  input: number;
++  cacheRead: number;
++  cacheWrite: number;
++  output: number;
++}): MeasuredTokens {
++  return { ...usage, input: Math.max(0, usage.input - usage.cacheRead - usage.cacheWrite) };
++}
++
++export interface CodexRollout {
++  file: string;
++  /** Requests from this time on do not count. */
++  until: string;
++}
++
++/** Where Codex keeps its threads, and which one spawned those that began on or after a day. */
++export class CodexRolloutIndex {
++  private constructor(
++    private readonly files: ReadonlyMap<string, string>,
++    private readonly children: ReadonlyMap<string, readonly string[]>,
++  ) {}
++
++  static async read(codexHome: string, since: Date): Promise<CodexRolloutIndex> {
++    // File names have the local date.
++    const firstDay = new Date(since.getTime() - DAY_MS).toISOString().slice(0, 10);
++    const files = new Map<string, string>();
++    const recent = new Map<string, string>();
++    const directories = [
++      path.join(codexHome, "archived_sessions"),
++      ...(await listDays(path.join(codexHome, "sessions"))),
++    ];
++    for (const directory of directories) {
++      for (const name of await list(directory)) {
++        const match = FILE_NAME.exec(name);
++        if (!match) continue;
++        const [, day, threadId] = match;
++        files.set(threadId!, path.join(directory, name));
++        if (day! >= firstDay) recent.set(threadId!, path.join(directory, name));
++      }
++    }
++    const children = new Map<string, string[]>();
++    const remaining = recent.entries();
++    const readHeads = async () => {
++      for (const [threadId, file] of remaining) {
++        const { parentId } = await readRelatedThreads(file);
++        if (parentId) children.set(parentId, [...(children.get(parentId) ?? []), threadId]);
++      }
++    };
++    await Promise.all(Array.from({ length: HEADS_AT_ONCE }, readHeads));
++    return new CodexRolloutIndex(files, children);
++  }
++
++  /**
++   * The rollouts of an agent on this thread and of the subagents below it, its own first. A rewind
++   * moves an agent to a fork of its thread, so what the original did before the fork is its too.
++   */
++  async rolloutsOf(threadId: string, until: string): Promise<CodexRollout[]> {
++    const threads = new Map<string, string>();
++    let end = until;
++    for (let own: string | null = threadId; own !== null && !threads.has(own); ) {
++      threads.set(own, end);
++      const below = [own];
++      for (const thread of below) {
++        for (const child of this.children.get(thread) ?? []) {
++          if (threads.has(child)) continue;
++          threads.set(child, end);
++          below.push(child);
++        }
++      }
++      const file = this.files.get(own);
++      const forkedFrom: string | null = file ? (await readRelatedThreads(file)).forkedFrom : null;
++      if (forkedFrom) {
++        const forkedAt = new Date(uuidTime(own)).toISOString();
++        if (forkedAt < end) end = forkedAt;
++      }
++      own = forkedFrom;
++    }
++    return Array.from(threads).flatMap(([thread, threadUntil]) => {
++      const file = this.files.get(thread);
++      return file ? [{ file, until: threadUntil }] : [];
++    });
++  }
++}
++
++/** Codex files a thread under `sessions/<year>/<month>/<day>`. */
++async function listDays(sessions: string): Promise<string[]> {
++  const days: string[] = [];
++  for (const year of await list(sessions)) {
++    for (const month of await list(path.join(sessions, year))) {
++      for (const day of await list(path.join(sessions, year, month))) {
++        days.push(path.join(sessions, year, month, day));
++      }
++    }
++  }
++  return days;
++}
++
++/** Empty for a directory that does not exist and for a file. */
++async function list(directory: string): Promise<string[]> {
++  return readdir(directory).catch(() => []);
++}
++
++async function readRelatedThreads(
++  file: string,
++): Promise<{ parentId: string | null; forkedFrom: string | null }> {
++  const handle = await open(file).catch(() => null);
++  if (!handle) return { parentId: null, forkedFrom: null };
++  try {
++    const { buffer, bytesRead } = await handle.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, 0);
++    // A fork's second line is the original's.
++    const [head = ""] = buffer.toString("latin1", 0, bytesRead).split("\n");
++    return {
++      parentId: /"parent_thread_id":"([0-9a-f-]{36})"/.exec(head)?.[1] ?? null,
++      forkedFrom: /"forked_from_id":"([0-9a-f-]{36})"/.exec(head)?.[1] ?? null,
++    };
++  } finally {
++    await handle.close();
++  }
++}
++
++/** When a version 7 UUID, as Codex gives threads and turns, was made. */
++function uuidTime(uuid: string): number {
++  return Number.parseInt(uuid.slice(0, 8) + uuid.slice(9, 13), 16);
++}
++
++type RolloutLine = z.infer<typeof lineSchema>;
++
++/**
++ * What the lines before a request say about it. The rollout of a forked thread starts with a copy
++ * of the original's lines, stamped with the time of the fork. They end where the first turn begins
++ * that is not older than the thread. Early Codex versions gave some turns random ids, but never
++ * the first of a fork.
++ */
++class RolloutContext {
++  model: string | null = null;
++  serviceTier: string | null = null;
++  isCopy = false;
++  private threadId: string | null = null;
++
++  /** False for a line that is not about the context. */
++  observe({ type, payload }: RolloutLine): boolean {
++    if (type === "session_meta") {
++      // The copy brings the original's own line, after the fork's.
++      this.threadId ??= payload.id ?? null;
++      this.isCopy ||= typeof payload.forked_from_id === "string";
++      return true;
++    }
++    if (type === "turn_context") {
++      if (typeof payload.model === "string") this.model = payload.model;
++      return true;
++    }
++    if (payload.type === "task_started") {
++      if (this.isOwnTurn(payload.turn_id)) this.isCopy = false;
++      return true;
++    }
++    if (payload.type === "thread_settings_applied") {
++      const settings = settingsSchema.safeParse(payload).data;
++      if (settings) this.serviceTier = settings.thread_settings.service_tier ?? null;
++      return true;
++    }
++    return false;
++  }
++
++  private isOwnTurn(turnId: string | undefined): boolean {
++    if (!this.threadId || turnId?.[14] !== "7") return false;
++    return uuidTime(turnId) >= uuidTime(this.threadId);
++  }
++}
++
++/** The model requests a rollout records with a time in [since, until). */
++export async function* readCodexRequests(
++  file: string,
++  period: { since: string; until: string },
++): AsyncGenerator<CodexRequest> {
++  const since = Date.parse(period.since);
++  const until = Date.parse(period.until);
++  const context = new RolloutContext();
++  let counted = "";
++  for await (const text of readUsageLines(file)) {
++    const line = lineSchema.safeParse(parseJson(text)).data;
++    if (!line || context.observe(line)) continue;
++    const info = tokenCountSchema.safeParse(line.payload).data?.info;
++    if (!info) continue;
++    // Codex repeats the last count when only the rate limits changed.
++    const total = JSON.stringify(info.total_token_usage);
++    if (total === counted) continue;
++    counted = total;
++    const at = Date.parse(line.timestamp);
++    if (context.isCopy || at < since || at >= until) continue;
++    const last = info.last_token_usage;
++    yield {
++      model: context.model,
++      serviceTier: context.serviceTier,
++      tokens: codexTokens({
++        input: last.input_tokens,
++        cacheRead: last.cached_input_tokens,
++        cacheWrite: last.cache_write_input_tokens,
++        output: last.output_tokens,
++      }),
++    };
++  }
++}
++
++/** Decodes only the lines that say something about usage; most of a rollout is something else. */
++async function* readUsageLines(file: string): AsyncGenerator<string> {
++  let parts: Buffer[] = [];
++  for await (const chunk of createReadStream(file, { highWaterMark: READ_BYTES })) {
++    const bytes = chunk as Buffer;
++    let start = 0;
++    for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
++      parts.push(bytes.subarray(start, end));
++      const line = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
++      if (isUsageLine(line)) yield line.toString("utf8");
++      parts = [];
++      start = end + 1;
++    }
++    parts.push(bytes.subarray(start));
++  }
++}
++
++function isUsageLine(line: Buffer): boolean {
++  const head = line.toString("latin1", 0, LINE_KIND_BYTES);
++  return (
++    head.includes('"token_count"') ||
++    head.includes('"session_meta"') ||
++    head.includes('"task_started"') ||
++    head.includes('"turn_context"') ||
++    head.includes('"thread_settings_applied"')
++  );
++}
++
++function parseJson(text: string): unknown {
++  try {
++    return JSON.parse(text);
++  } catch {
++    return null;
++  }
++}
+diff --git a/packages/server/src/server/agent/agent-usage/internal/openai-prices.test.ts b/packages/server/src/server/agent/agent-usage/internal/openai-prices.test.ts
+new file mode 100644
+index 0000000000..65dc8c0fe1
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/internal/openai-prices.test.ts
+@@ -0,0 +1,48 @@
++import path from "node:path";
++import { expect, test } from "vitest";
++import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
++import { createTestLogger } from "../../../../test-utils/test-logger.js";
++import { OpenAiPriceList } from "./openai-prices.js";
++
++const MINUTE = 60_000;
++const DAY = 24 * 60 * MINUTE;
++
++test("asks once a day, and after a failure again once a minute has passed or after a restart", async () => {
++  const file = path.join(createTempDirSync("openai-prices-"), "prices.json");
++  const good = { cost: { input: 1, output: 2 } };
++  const odd = { cost: { input: null, output: 1 } };
++  let now = 10 * DAY;
++  let online = false;
++  let asked = 0;
++  const start = () =>
++    new OpenAiPriceList(
++      file,
++      createTestLogger(),
++      async () => {
++        asked += 1;
++        if (!online) throw new Error("offline");
++        return { openai: { models: { good, odd } } };
++      },
++      () => now,
++    );
++
++  const list = start();
++  expect(await list.get()).toBeNull();
++  now += MINUTE - 1;
++  expect(await list.get()).toBeNull();
++  expect(asked).toBe(1);
++  now += 1;
++  expect(await list.get()).toBeNull();
++  expect(asked).toBe(2);
++
++  online = true;
++  const restarted = start();
++  expect(await restarted.get()).toEqual({ good });
++  now += DAY - 1;
++  expect(await restarted.get()).toEqual({ good });
++  expect(asked).toBe(3);
++  now += 1;
++  // The prices there are serve while newer ones are fetched.
++  expect(await restarted.get()).toEqual({ good });
++  expect(asked).toBe(4);
++});
+diff --git a/packages/server/src/server/agent/agent-usage/internal/openai-prices.ts b/packages/server/src/server/agent/agent-usage/internal/openai-prices.ts
+new file mode 100644
+index 0000000000..d6bb1cdfff
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/internal/openai-prices.ts
+@@ -0,0 +1,166 @@
++import { readFile } from "node:fs/promises";
++import type { Logger } from "pino";
++import { z } from "zod";
++import { writeJsonFileAtomic } from "../../../atomic-file.js";
++import type { MeasuredTokens } from "../../providers/turn-metrics.js";
++
++const PRICES_URL = "https://models.dev/api.json";
++const ASK_AGAIN_AFTER_MS = 24 * 60 * 60 * 1000;
++/** An open popover needs prices every few seconds, and the catalog is several megabytes. */
++const RETRY_AFTER_MS = 60 * 1000;
++const ASK_TIMEOUT_MS = 30_000;
++
++/** Dollars per million tokens. */
++const RatesSchema = z.object({
++  input: z.number(),
++  output: z.number(),
++  cache_read: z.number().optional(),
++  cache_write: z.number().optional(),
++});
++const ModelSchema = z.object({
++  cost: RatesSchema.extend({
++    /** Rates for a whole request whose prompt is longer than `size`. */
++    tiers: z
++      .array(RatesSchema.extend({ tier: z.object({ type: z.string(), size: z.number() }) }))
++      .optional(),
++  }).optional(),
++  experimental: z
++    .object({
++      modes: z
++        .record(
++          z.string(),
++          z.object({
++            cost: RatesSchema.optional(),
++            provider: z
++              .object({ body: z.object({ service_tier: z.string().optional() }).optional() })
++              .optional(),
++          }),
++        )
++        .optional(),
++    })
++    .optional(),
++});
++const ModelsSchema = z.record(z.string(), ModelSchema);
++const StoredPricesSchema = z.object({ receivedAt: z.number(), models: ModelsSchema.nullable() });
++const CatalogSchema = z.object({
++  openai: z.object({ models: z.record(z.string(), z.unknown()) }),
++});
++
++type Rates = z.infer<typeof RatesSchema>;
++type StoredPrices = z.infer<typeof StoredPricesSchema>;
++export type OpenAiPrices = z.infer<typeof ModelsSchema>;
++
++/** What one request cost, or null for a model without a price. */
++export function priceOpenAiRequest(
++  prices: OpenAiPrices | null,
++  request: { model: string | null; tokens: MeasuredTokens; serviceTier: string | null },
++): number | null {
++  const model = request.model === null ? undefined : prices?.[request.model];
++  if (!model?.cost) return null;
++  const { input, output, cacheRead, cacheWrite } = request.tokens;
++  const rates = pickRates(model, input + cacheRead + cacheWrite, request.serviceTier);
++  return (
++    (input * rates.input +
++      cacheRead * (rates.cache_read ?? rates.input) +
++      cacheWrite * (rates.cache_write ?? rates.input) +
++      output * rates.output) /
++    1_000_000
++  );
++}
++
++function pickRates(
++  model: z.infer<typeof ModelSchema>,
++  promptTokens: number,
++  serviceTier: string | null,
++): Rates {
++  const mode = Object.entries(model.experimental?.modes ?? {}).find(
++    ([name, { provider }]) =>
++      serviceTier !== null &&
++      (name === serviceTier || provider?.body?.service_tier === serviceTier),
++  );
++  if (mode?.[1].cost) return mode[1].cost;
++  const longPrompt = (model.cost!.tiers ?? [])
++    .filter(({ tier }) => tier.type === "context" && promptTokens > tier.size)
++    .sort((a, b) => b.tier.size - a.tier.size)[0];
++  return longPrompt ?? model.cost!;
++}
++
++/**
++ * OpenAI's list prices from models.dev, kept in `file`. They are asked for when a price is needed
++ * and the ones there are a day old. The request says nothing about the host or the user.
++ */
++export class OpenAiPriceList {
++  private stored: Promise<StoredPrices> | null = null;
++  private asking: Promise<void> | null = null;
++  private failedAt = Number.NEGATIVE_INFINITY;
++
++  constructor(
++    private readonly file: string,
++    private readonly logger: Logger,
++    private readonly fetchCatalog: () => Promise<unknown> = fetchModelsDev,
++    private readonly now: () => number = Date.now,
++  ) {}
++
++  /** Null when they were never received. Waits for the network only then. */
++  async get(): Promise<OpenAiPrices | null> {
++    const { receivedAt, models } = await this.load();
++    const now = this.now();
++    if (now - receivedAt >= ASK_AGAIN_AFTER_MS && now - this.failedAt >= RETRY_AFTER_MS) {
++      this.asking ??= this.ask().finally(() => {
++        this.asking = null;
++      });
++    }
++    if (models === null) await this.asking;
++    return (await this.load()).models;
++  }
++
++  private load(): Promise<StoredPrices> {
++    this.stored ??= readFile(this.file, "utf8").then(
++      (text) => StoredPricesSchema.catch({ receivedAt: 0, models: null }).parse(parseJson(text)),
++      () => ({ receivedAt: 0, models: null }),
++    );
++    return this.stored;
++  }
++
++  private async ask(): Promise<void> {
++    let models: OpenAiPrices;
++    try {
++      models = readModels(await this.fetchCatalog());
++    } catch (error) {
++      this.logger.warn({ err: error }, "Could not get OpenAI's prices");
++      this.failedAt = this.now();
++      return;
++    }
++    const stored = { receivedAt: this.now(), models };
++    this.stored = Promise.resolve(stored);
++    await writeJsonFileAtomic(this.file, stored).catch((error: unknown) => {
++      this.logger.warn({ err: error }, "Could not keep OpenAI's prices");
++    });
++  }
++}
++
++/** Leaves out a model whose prices do not have the shape this reads. */
++function readModels(catalog: unknown): OpenAiPrices {
++  const models = Object.entries(CatalogSchema.parse(catalog).openai.models).flatMap(
++    ([id, value]) => {
++      const model = ModelSchema.safeParse(value).data;
++      return model ? [[id, model] as const] : [];
++    },
++  );
++  if (models.length === 0) throw new Error("models.dev has no OpenAI prices this can read");
++  return Object.fromEntries(models);
++}
++
++async function fetchModelsDev(): Promise<unknown> {
++  const response = await fetch(PRICES_URL, { signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
++  if (!response.ok) throw new Error(`models.dev answered ${response.status}`);
++  return response.json();
++}
++
++function parseJson(text: string): unknown {
++  try {
++    return JSON.parse(text);
++  } catch {
++    return null;
++  }
++}
+diff --git a/packages/server/src/server/agent/agent-usage/internal/schema.ts b/packages/server/src/server/agent/agent-usage/internal/schema.ts
+new file mode 100644
+index 0000000000..38508e1e5b
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/internal/schema.ts
+@@ -0,0 +1,129 @@
++import {
++  FORMER_PARENT_AGENT_ID_LABEL,
++  PARENT_AGENT_ID_LABEL,
++} from "@getpaseo/protocol/agent-labels";
++import type { SchemaModule, WriteSql } from "../../../database/index.js";
++import { resolveObservedClaudeModelId } from "../../providers/claude/models.js";
++import { parseMetricCost, parseTokenPair } from "../../providers/metrics.js";
++
++const label = (name: string) => `json_extract(record_json, '$.labels."${name}"')`;
++/**
++ * The agent an agent was started by. SQLite answers from the index alone only when a query repeats
++ * this expression exactly. Without `json_valid`, one malformed record would fail the migration.
++ */
++export const PARENT_SQL =
++  "CASE WHEN json_valid(record_json) THEN " +
++  `ifnull(${label(PARENT_AGENT_ID_LABEL)}, ${label(FORMER_PARENT_AGENT_ID_LABEL)}) END`;
++
++const TABLES = `
++CREATE INDEX idx_agents_parent ON agents (${PARENT_SQL}, id, provider);
++
++CREATE TABLE agent_usage (
++  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
++  provider TEXT NOT NULL,
++  model TEXT NOT NULL, -- '' when the provider did not say
++  input_tokens INTEGER, -- neither read from the cache nor written to it
++  output_tokens INTEGER,
++  cache_read_tokens INTEGER,
++  cache_write_tokens INTEGER,
++  cost_usd REAL,
++  PRIMARY KEY (agent_id, provider, model)
++) WITHOUT ROWID;
++
++-- Codex agents from before usage was recorded: their rollouts still have to be read, from the
++-- agent's creation to \`until\`.
++CREATE TABLE agent_usage_unread_rollouts (
++  agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
++  thread_id TEXT NOT NULL,
++  since TEXT NOT NULL,
++  until TEXT NOT NULL
++) WITHOUT ROWID;
++`;
++
++/** Agents from before usage was recorded keep what their popover showed, which is rounded. */
++function importShownMetrics(sql: WriteSql): void {
++  const rows = sql.all<{ id: string; provider: string; model: string | null; metrics: string }>(
++    "SELECT id, provider, coalesce(json_extract(record_json, '$.runtimeInfo.model'), " +
++      "json_extract(record_json, '$.config.model')) AS model, " +
++      "json_extract(record_json, '$.sessionMetrics') AS metrics FROM agents " +
++      "WHERE json_valid(record_json) AND json_type(record_json, '$.sessionMetrics') = 'array'",
++  );
++  for (const row of rows) {
++    const metrics = JSON.parse(row.metrics) as { label?: unknown; value?: unknown }[];
++    const shown = (name: string) => {
++      const value = metrics.find((metric) => metric.label === name)?.value;
++      return typeof value === "string" ? value : "";
++    };
++    const tokens = parseTokenPair(shown("Tokens"));
++    const costUsd = parseMetricCost(shown("Cost"));
++    if (!tokens && costUsd === null) continue;
++    const model = row.provider === "claude" ? resolveObservedClaudeModelId(row.model) : row.model;
++    sql.run(
++      "INSERT INTO agent_usage (agent_id, provider, model, input_tokens, output_tokens, cost_usd) " +
++        "VALUES (?, ?, ?, ?, ?, ?)",
++      row.id,
++      row.provider,
++      model ?? "",
++      tokens?.input ?? null,
++      tokens?.output ?? null,
++      costUsd,
++    );
++  }
++}
++
++/**
++ * Archiving a parent used to take the parent label off children it did not archive. The receipt
++ * of an agent's creation still has it. An unarchived parent means someone detached the agent.
++ */
++function restoreFormerParents(sql: WriteSql): void {
++  const hasReceipts = sql.get(
++    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'creation_receipts'",
++  );
++  if (!hasReceipts) return;
++  const parent = `$.labels."${PARENT_AGENT_ID_LABEL}"`;
++  const rows = sql.all<{ id: string; parentId: string }>(
++    "SELECT child.id AS id, parent.id AS parentId FROM (" +
++      "SELECT json_extract(snapshot_json, '$.agentId') AS id, " +
++      "json_extract(snapshot_json, '$.agent.labels.\"' || ? || '\"') AS parent_id " +
++      "FROM creation_receipts WHERE kind = 'agent' AND json_valid(snapshot_json)) AS receipt " +
++      "CROSS JOIN agents AS child ON child.id = receipt.id " +
++      "CROSS JOIN agents AS parent ON parent.id = receipt.parent_id " +
++      "WHERE parent.archived_at IS NOT NULL AND json_valid(child.record_json) " +
++      "AND json_extract(child.record_json, ?) IS NULL",
++    PARENT_AGENT_ID_LABEL,
++    parent,
++  );
++  for (const row of rows) {
++    sql.run(
++      "UPDATE agents SET record_json = json_set(record_json, ?, ?) WHERE id = ?",
++      `$.labels."${FORMER_PARENT_AGENT_ID_LABEL}"`,
++      row.parentId,
++      row.id,
++    );
++  }
++}
++
++function noteUnreadRollouts(sql: WriteSql): void {
++  sql.run(
++    "INSERT INTO agent_usage_unread_rollouts (agent_id, thread_id, since, until) " +
++      "SELECT id, json_extract(record_json, '$.persistence.sessionId'), created_at, ? FROM agents " +
++      "WHERE provider = 'codex' AND json_valid(record_json) " +
++      "AND json_extract(record_json, '$.persistence.sessionId') IS NOT NULL",
++    new Date().toISOString(),
++  );
++}
++
++/** A schema of its own, because an older daemon can use a database that has it. */
++export const agentUsageSchema: SchemaModule = {
++  name: "agent_usage",
++  migrations: [
++    {
++      up: (sql) => {
++        restoreFormerParents(sql);
++        sql.exec(TABLES);
++        importShownMetrics(sql);
++        noteUnreadRollouts(sql);
++      },
++    },
++  ],
++};
+diff --git a/packages/server/src/server/agent/agent-usage/internal/usage-table.ts b/packages/server/src/server/agent/agent-usage/internal/usage-table.ts
+new file mode 100644
+index 0000000000..a10d1c9e82
+--- /dev/null
++++ b/packages/server/src/server/agent/agent-usage/internal/usage-table.ts
+@@ -0,0 +1,210 @@
++import type { AgentTreeUsageGetResponseMessage, AgentUsageAmounts } from "../../../messages.js";
++import type { DaemonDatabase, WriteSql } from "../../../database/index.js";
++import type { SpentUsage } from "../../agent-sdk-types.js";
++import { PARENT_SQL } from "./schema.js";
++
++export type AgentTreeUsage = Omit<
++  AgentTreeUsageGetResponseMessage["payload"],
++  "requestId" | "agentId" | "error"
++>;
++
++/** A Codex agent whose use from `since` to `until` is only in its rollout. */
++export interface UnreadRollout {
++  agentId: string;
++  threadId: string;
++  since: string;
++  until: string;
++}
++
++interface AgentRow {
++  id: string;
++  provider: string;
++}
++
++interface UsageRow extends AgentUsageAmounts {
++  agentId: string;
++  provider: string;
++  model: string;
++}
++
++const NOTHING_KNOWN: AgentUsageAmounts = { inputTokens: null, outputTokens: null, costUsd: null };
++
++const AMOUNTS =
++  "sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens, sum(cost_usd) AS costUsd";
++
++function plus(a: number | null, b: number | null): number | null {
++  return a === null || b === null ? (a ?? b) : a + b;
++}
++
++function sum(rows: readonly AgentUsageAmounts[]): AgentUsageAmounts {
++  return rows.reduce<AgentUsageAmounts>(
++    (total, row) => ({
++      inputTokens: plus(total.inputTokens, row.inputTokens),
++      outputTokens: plus(total.outputTokens, row.outputTokens),
++      costUsd: plus(total.costUsd, row.costUsd),
++    }),
++    NOTHING_KNOWN,
++  );
++}
++
++function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
++  const groups = new Map<string, T[]>();
++  for (const row of rows) {
++    const group = groups.get(key(row));
++    if (group) group.push(row);
++    else groups.set(key(row), [row]);
++  }
++  return groups;
++}
++
++function add(sql: WriteSql, agentId: string, provider: string, spent: readonly SpentUsage[]) {
++  for (const { model, tokens, costUsd } of spent) {
++    // An agent that was deleted meanwhile, or is internal and never stored, has no row to add to.
++    sql.run(
++      "INSERT INTO agent_usage (agent_id, provider, model, input_tokens, output_tokens, " +
++        "cache_read_tokens, cache_write_tokens, cost_usd) " +
++        "SELECT id, ?, ?, ?, ?, ?, ?, ? FROM agents WHERE id = ? " +
++        "ON CONFLICT (agent_id, provider, model) DO UPDATE SET " +
++        "input_tokens = ifnull(input_tokens, 0) + excluded.input_tokens, " +
++        "output_tokens = ifnull(output_tokens, 0) + excluded.output_tokens, " +
++        "cache_read_tokens = ifnull(cache_read_tokens, 0) + excluded.cache_read_tokens, " +
++        "cache_write_tokens = ifnull(cache_write_tokens, 0) + excluded.cache_write_tokens, " +
++        "cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd " +
++        "ELSE ifnull(cost_usd, 0) + excluded.cost_usd END",
++      provider,
++      model ?? "",
++      tokens.input,
++      tokens.output,
++      tokens.cacheRead,
++      tokens.cacheWrite,
++      // Providers report 0 for a model they have no price for.
++      costUsd || null,
++      agentId,
++    );
++  }
++}
++
++export class AgentUsageTable {
++  constructor(private readonly database: DaemonDatabase) {}
++
++  add(agentId: string, provider: string, spent: readonly SpentUsage[]): void {
++    this.database.write((sql) => add(sql, agentId, provider, spent));
++  }
++
++  /** What the agent used with one provider. */
++  readAgent(agentId: string, provider: string): AgentUsageAmounts {
++    return this.database.read(
++      (sql) =>
++        sql.get<AgentUsageAmounts>(
++          `SELECT ${AMOUNTS} FROM agent_usage WHERE agent_id = ? AND provider = ?`,
++          agentId,
++          provider,
++        ) ?? NOTHING_KNOWN,
++    );
++  }
++
++  /** Reads the index and the usage rows only, never a record. Null for an unknown agent. */
++  readTree(agentId: string): { usage: AgentTreeUsage; unread: UnreadRollout[] } | null {
++    return this.database.read((sql) => {
++      if (!sql.get("SELECT 1 FROM agents WHERE id = ?", agentId)) return null;
++      const seen = new Set([agentId]);
++      const below: AgentRow[] = [];
++      const levels: number[] = [];
++      for (let parents = [agentId]; parents.length > 0; ) {
++        const children = sql
++          .all<AgentRow>(
++            `SELECT id, provider FROM agents WHERE ${PARENT_SQL} IN (SELECT value FROM json_each(?))`,
++            JSON.stringify(parents),
++          )
++          // Labels can name a parent that is below the agent itself.
++          .filter((child) => !seen.has(child.id));
++        parents = children.map((child) => child.id);
++        for (const id of parents) seen.add(id);
++        below.push(...children);
++        if (children.length > 0) levels.push(children.length);
++      }
++      const ids = JSON.stringify([...seen]);
++      const rows = sql.all<UsageRow>(
++        "SELECT agent_id AS agentId, provider, model, input_tokens AS inputTokens, " +
++          "output_tokens AS outputTokens, cost_usd AS costUsd FROM agent_usage " +
++          "WHERE agent_id IN (SELECT value FROM json_each(?))",
++        ids,
++      );
++      const unread = sql.all<UnreadRollout>(
++        "SELECT agent_id AS agentId, thread_id AS threadId, since, until " +
++          "FROM agent_usage_unread_rollouts WHERE agent_id IN (SELECT value FROM json_each(?))",
++        ids,
++      );
++      const own = rows.filter((row) => row.agentId === agentId);
++      const usage = summarize(
++        below,
++        rows.filter((row) => row.agentId !== agentId),
++      );
++      return {
++        usage: { total: below.length, levels, ...usage, own: own.length > 0 ? sum(own) : null },
++        unread,
++      };
++    });
++  }
++
++  readUnread(agentId: string): UnreadRollout | null {
++    return (
++      this.database.read((sql) =>
++        sql.get<UnreadRollout>(
++          "SELECT agent_id AS agentId, thread_id AS threadId, since, until " +
++            "FROM agent_usage_unread_rollouts WHERE agent_id = ?",
++          agentId,
++        ),
++      ) ?? null
++    );
++  }
++
++  /** Adds what a rollout held, once. */
++  addRollout(agentId: string, spent: readonly SpentUsage[]): void {
++    this.database.write((sql) => {
++      const { changes } = sql.run(
++        "DELETE FROM agent_usage_unread_rollouts WHERE agent_id = ?",
++        agentId,
++      );
++      if (changes > 0) add(sql, agentId, "codex", spent);
++    });
++  }
++}
++
++/** An agent without usage counts for the provider it runs on. */
++function summarize(
++  agents: readonly AgentRow[],
++  rows: readonly UsageRow[],
++): Pick<AgentTreeUsage, "withoutUsage" | "groups" | "totals"> {
++  const withUsage = new Set(rows.map((row) => row.agentId));
++  const without = agents.filter((agent) => !withUsage.has(agent.id));
++  const agentsByProvider = groupBy(
++    [...rows.map((row) => ({ id: row.agentId, provider: row.provider })), ...without],
++    (agent) => agent.provider,
++  );
++  const rowsByProvider = groupBy(rows, (row) => row.provider);
++  const groups = Array.from(agentsByProvider, ([provider, members]) => {
++    const used = rowsByProvider.get(provider) ?? [];
++    const models = Array.from(
++      groupBy(used, (row) => row.model),
++      ([model, ofModel]) => ({ model, agents: ofModel.length, usage: sum(ofModel) }),
++    );
++    return {
++      provider,
++      agents: new Set(members.map((agent) => agent.id)).size,
++      usage: sum(used),
++      models: models.sort(byUse),
++    };
++  });
++  return { withoutUsage: without.length, groups: groups.sort(byUse), totals: sum(rows) };
++}
++
++interface Used {
++  agents: number;
++  usage: AgentUsageAmounts;
++}
++
++/** The most expensive first. */
++function byUse(a: Used, b: Used): number {
++  return (b.usage.costUsd ?? 0) - (a.usage.costUsd ?? 0) || b.agents - a.agents;
++}
+diff --git a/packages/server/src/server/agent/providers/claude/agent.ts b/packages/server/src/server/agent/providers/claude/agent.ts
+index 5b825cfc3f..21b46977bb 100644
+--- a/packages/server/src/server/agent/providers/claude/agent.ts
++++ b/packages/server/src/server/agent/providers/claude/agent.ts
+@@ -123,6 +123,7 @@ import {
+   type ClaudeRewindSdk,
+ } from "./rewind.js";
+ import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
++import { type ClaudeModelTotals, readClaudeRestoredTotals } from "./cost-state.js";
+ import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+ import {
+   compareWithLatestRelease,
+@@ -4491,7 +4492,7 @@ class ClaudeAgentSession implements AgentSession {
+       this.runtimeSafety.reset();
+       this.dispatchEvents([{ type: "background_work", provider: "claude", items: null }]);
+       this.clearRecentStderr();
+-      this.resultMeter.queryStarted();
++      this.resultMeter.queryStarted(this.readRestoredTotals(built.options.resume));
+       query = claudeQuery(
+         { prompt: input.iterable, options: built.options },
+         {
+@@ -5549,6 +5550,9 @@ class ClaudeAgentSession implements AgentSession {
+     // Bookkeeping that never reaches the timeline.
+     if (message.type === "system" && message.subtype === "session_state_changed") return;
+ 
++    // Not awaited: the first result of a resumed session waits for its transcript to be read.
++    if (message.type === "result") void this.reportSpent(message);
++
+     const turnId = this.turnIdFor(owner);
+     const identifiers = readEventIdentifiers(message);
+     this.rememberTranscriptProgress(message, readTranscriptUuid(message));
+@@ -6952,6 +6956,23 @@ class ClaudeAgentSession implements AgentSession {
+     }
+   }
+ 
++  private async reportSpent(result: Extract<SDKMessage, { type: "result" }>): Promise<void> {
++    const spent = await this.resultMeter.spent(result);
++    if (spent.length > 0) {
++      this.dispatchEvents([{ type: "usage_spent", provider: "claude", spent }]);
++    }
++  }
++
++  private async readRestoredTotals(resumed: string | undefined): Promise<ClaudeModelTotals> {
++    try {
++      const transcriptPath = resumed ? await this.resolveHistoryPath(resumed) : null;
++      return transcriptPath ? await readClaudeRestoredTotals(transcriptPath) : new Map();
++    } catch (error) {
++      this.logger.warn({ err: error }, "Could not read what the resumed session had spent");
++      return new Map();
++    }
++  }
++
+   private async resolveHistoryPath(sessionId: string): Promise<string | null> {
+     const cwd = this.config.cwd;
+     if (!cwd) return null;
+diff --git a/packages/server/src/server/agent/providers/claude/cost-state.test.ts b/packages/server/src/server/agent/providers/claude/cost-state.test.ts
+new file mode 100644
+index 0000000000..113ede2787
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/claude/cost-state.test.ts
+@@ -0,0 +1,77 @@
++import { writeFileSync } from "node:fs";
++import path from "node:path";
++import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
++import { expect, test } from "vitest";
++import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
++import { readClaudeRestoredTotals } from "./cost-state.js";
++import { ClaudeResultMeter } from "./metrics.js";
++
++const MODEL = "claude-opus-5-6";
++
++function modelUsage(output: number, model = MODEL) {
++  return {
++    [model]: {
++      inputTokens: output,
++      outputTokens: output,
++      cacheReadInputTokens: output,
++      cacheCreationInputTokens: 0,
++      costUSD: output,
++    },
++  };
++}
++
++function result(usage: Record<string, unknown>) {
++  return { type: "result", modelUsage: usage } as unknown as SDKResultMessage;
++}
++
++function transcript(lines: unknown[]) {
++  const file = path.join(createTempDirSync("cost-state-"), "session.jsonl");
++  writeFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
++  return file;
++}
++
++const saved = (output: number) => ({ type: "cost-state", modelUsage: modelUsage(output) });
++const message = (length: number) => ({ type: "user", message: { content: "x".repeat(length) } });
++
++async function outputs(meter: ClaudeResultMeter, usage: Record<string, unknown>) {
++  const spent = await meter.spent(result(usage));
++  return spent.map(({ model, tokens, costUsd }) => [model, tokens.output, costUsd]);
++}
++
++test("a resumed session, a fork and an import count on from the totals Claude Code restores", async () => {
++  // The totals sit across the border between two read chunks, with a quoted copy after them.
++  const chunk = 1024 * 1024;
++  const quoted = { type: "user", message: { content: JSON.stringify(saved(9)) } };
++  const tail = [quoted, message(chunk)].map((line) => `${JSON.stringify(line)}\n`).join("").length;
++  const border = message(chunk - (tail % chunk) - JSON.stringify(message(0)).length - 6);
++  const file = transcript([saved(3), message(10), saved(5), border, quoted, message(chunk)]);
++
++  const meter = new ClaudeResultMeter();
++  meter.queryStarted(readClaudeRestoredTotals(file));
++  // The second result can arrive while the transcript is still being read.
++  const [first, second] = await Promise.all([
++    outputs(meter, modelUsage(6)),
++    outputs(meter, { ...modelUsage(8), ...modelUsage(1, "claude-haiku-5-5") }),
++  ]);
++  expect(first).toEqual([[MODEL, 1, 1]]);
++  expect(second).toEqual([
++    [MODEL, 2, 2],
++    ["claude-haiku-5-5", 1, 1],
++  ]);
++  // A crash reports nothing, and the next result goes on from before it.
++  expect(await outputs(meter, {})).toEqual([]);
++  expect(
++    (await outputs(meter, { ...modelUsage(9), ...modelUsage(1, "claude-haiku-5-5") }))[0],
++  ).toEqual([MODEL, 1, 1]);
++});
++
++test("totals that fell began again, and all of them is new", async () => {
++  const meter = new ClaudeResultMeter();
++  meter.queryStarted(readClaudeRestoredTotals(transcript([saved(5)])));
++  expect(await outputs(meter, modelUsage(2))).toEqual([[MODEL, 2, 2]]);
++  // Killed before it saved totals: the transcript has none.
++  meter.queryStarted(readClaudeRestoredTotals(transcript([message(1)])));
++  expect(await outputs(meter, modelUsage(4))).toEqual([[MODEL, 4, 4]]);
++  meter.queryStarted(readClaudeRestoredTotals("/nonexistent/session.jsonl"));
++  expect(await outputs(meter, modelUsage(7))).toEqual([[MODEL, 7, 7]]);
++});
+diff --git a/packages/server/src/server/agent/providers/claude/cost-state.ts b/packages/server/src/server/agent/providers/claude/cost-state.ts
+new file mode 100644
+index 0000000000..4be2727d5d
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/claude/cost-state.ts
+@@ -0,0 +1,87 @@
++import { open } from "node:fs/promises";
++import { z } from "zod";
++import type { SpentUsage } from "../../agent-sdk-types.js";
++
++/** Running totals per model, as Claude Code names it. */
++export type ClaudeModelTotals = ReadonlyMap<string, SpentUsage>;
++
++const CHUNK_BYTES = 1024 * 1024;
++const COST_STATE = Buffer.from('{"type":"cost-state"');
++
++const modelUsageSchema = z.record(
++  z.string(),
++  z.object({
++    inputTokens: z.number(),
++    outputTokens: z.number(),
++    cacheReadInputTokens: z.number().default(0),
++    cacheCreationInputTokens: z.number().default(0),
++    costUSD: z.number().nullish(),
++  }),
++);
++const costStateSchema = z.object({ modelUsage: modelUsageSchema });
++
++/** Null when the totals do not have the shape this reads. */
++export function readClaudeModelUsage(modelUsage: unknown): ClaudeModelTotals | null {
++  const parsed = modelUsageSchema.safeParse(modelUsage).data;
++  if (!parsed) return null;
++  return new Map(
++    Object.entries(parsed).map(([model, usage]) => [
++      model,
++      {
++        model,
++        tokens: {
++          input: usage.inputTokens,
++          output: usage.outputTokens,
++          cacheRead: usage.cacheReadInputTokens,
++          cacheWrite: usage.cacheCreationInputTokens,
++        },
++        costUsd: usage.costUSD ?? null,
++      },
++    ]),
++  );
++}
++
++/**
++ * The totals Claude Code goes on counting from when it resumes this transcript. It writes them
++ * there each time it exits, and not when it is killed. Empty when there are none.
++ */
++export async function readClaudeRestoredTotals(transcriptPath: string): Promise<ClaudeModelTotals> {
++  const line = await findLastCostState(transcriptPath);
++  if (line === null) return new Map();
++  return readClaudeModelUsage(costStateSchema.parse(JSON.parse(line)).modelUsage) ?? new Map();
++}
++
++/** Reads from the end, where an exit left it. */
++async function findLastCostState(transcriptPath: string): Promise<string | null> {
++  const file = await open(transcriptPath).catch((error: NodeJS.ErrnoException) => {
++    if (error.code === "ENOENT") return null;
++    throw error;
++  });
++  if (!file) return null;
++  try {
++    const { size } = await file.stat();
++    for (let end = size; end > 0; ) {
++      const start = Math.max(0, end - CHUNK_BYTES);
++      // Reads a little of the next chunk again, for a line that starts across the border.
++      const length = Math.min(size, end + COST_STATE.length) - start;
++      const { buffer } = await file.read(Buffer.alloc(length), 0, length, start);
++      const found = buffer.lastIndexOf(COST_STATE);
++      if (found !== -1) return await readLine(file, start + found, size);
++      end = start;
++    }
++    return null;
++  } finally {
++    await file.close();
++  }
++}
++
++async function readLine(
++  file: Awaited<ReturnType<typeof open>>,
++  start: number,
++  size: number,
++): Promise<string> {
++  const length = Math.min(CHUNK_BYTES, size - start);
++  const { buffer } = await file.read(Buffer.alloc(length), 0, length, start);
++  const end = buffer.indexOf(10);
++  return buffer.toString("utf8", 0, end === -1 ? length : end);
++}
+diff --git a/packages/server/src/server/agent/providers/claude/metrics.ts b/packages/server/src/server/agent/providers/claude/metrics.ts
+index 95d9620747..1dbab8bceb 100644
+--- a/packages/server/src/server/agent/providers/claude/metrics.ts
++++ b/packages/server/src/server/agent/providers/claude/metrics.ts
+@@ -1,6 +1,8 @@
+ import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+-import type { AgentMetric } from "../../agent-sdk-types.js";
++import type { AgentMetric, SpentUsage } from "../../agent-sdk-types.js";
+ import { formatMetricDuration } from "../metrics.js";
++import { type ClaudeModelTotals, readClaudeModelUsage } from "./cost-state.js";
++import { resolveObservedClaudeModelId } from "./models.js";
+ import { cacheMetric, costMetric, type MeasuredTokens, tokensMetric } from "../turn-metrics.js";
+ 
+ /**
+@@ -57,10 +59,45 @@ export interface ClaudeResultMetrics {
+  */
+ export class ClaudeResultMeter {
+   private totalCostUsd: number | null = null;
++  /** The totals already counted as spent, or the ones a new query counts on from. */
++  private counted: ClaudeModelTotals | Promise<ClaudeModelTotals> = new Map();
+ 
+   /** A new query() may start its running total from a saved one, so no change is known yet. */
+-  queryStarted(): void {
++  queryStarted(restored: ClaudeModelTotals | Promise<ClaudeModelTotals> = new Map()): void {
+     this.totalCostUsd = null;
++    this.counted = restored;
++  }
++
++  /** What the session spent since the last result. Unlike a turn's cost, no result is left out. */
++  async spent(result: SDKResultMessage): Promise<SpentUsage[]> {
++    const totals = readClaudeModelUsage(result.modelUsage);
++    // A crashed run reports nothing; keep counting from the last real totals.
++    if (!totals || totals.size === 0) return [];
++    const counted = this.counted;
++    this.counted = totals;
++    const before = await counted;
++    // Totals that fell began again from nothing, for example in a Claude Code without them.
++    const continues = Array.from(before).every(([model, { tokens }]) => {
++      const now = totals.get(model)?.tokens;
++      return now && now.input >= tokens.input && now.output >= tokens.output;
++    });
++    return Array.from(totals.values()).flatMap(({ model, tokens, costUsd }) => {
++      const earlier = continues ? before.get(model!) : undefined;
++      const spent = {
++        input: tokens.input - (earlier?.tokens.input ?? 0),
++        output: tokens.output - (earlier?.tokens.output ?? 0),
++        cacheRead: tokens.cacheRead - (earlier?.tokens.cacheRead ?? 0),
++        cacheWrite: tokens.cacheWrite - (earlier?.tokens.cacheWrite ?? 0),
++      };
++      if (Object.values(spent).every((count) => count === 0)) return [];
++      return [
++        {
++          model: resolveObservedClaudeModelId(model),
++          tokens: spent,
++          costUsd: costUsd === null ? null : costUsd - (earlier?.costUsd ?? 0),
++        },
++      ];
++    });
+   }
+ 
+   observe(result: SDKResultMessage, model: string | null): ClaudeResultMetrics {
+diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+index a3645fe99a..2b1b08b3d5 100644
+--- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
++++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
+@@ -5,6 +5,8 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
+ import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+ import { backgroundCommandId, CodexBackgroundInventory } from "./codex/background-inventory.js";
+ import { CodexUnreadResults } from "./codex/unread-results.js";
++import { CodexUsageMeter } from "./codex/usage-meter.js";
++import type { MeasuredTokens } from "./turn-metrics.js";
+ import { isUnreadCommandOutputPrompt } from "../agent-messages/index.js";
+ import {
+   type CodexPromptInput,
+@@ -4114,6 +4116,9 @@ export class CodexAppServerAgentSession implements AgentSession {
+   /** Where Codex said it records the thread. */
+   private rollout: { threadId: string; path: string } | null = null;
+   private threadRollbackAvailable = true;
++  private readonly usageMeter = new CodexUsageMeter();
++  /** Of the root thread. */
++  private lastReplyTokens: MeasuredTokens | null = null;
+   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+   private startupEvents: AgentStreamEvent[] | null = null;
+   /** How the opened session differs from the options it was given; reported at first subscribe. */
+@@ -7060,6 +7065,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+       }
+       return;
+     }
++    this.reportSpent(method, params);
+     const parsed = CodexNotificationSchema.parse({ method, params });
+     this.traceParsedNotification(method, params, parsed);
+     if (parsed.kind === "hook_completed") {
+@@ -7093,6 +7099,26 @@ export class CodexAppServerAgentSession implements AgentSession {
+     await this.dispatchParsedNotification(parsed);
+   }
+ 
++  // Subagents' requests count too, so this sees the notifications of every thread.
++  private reportSpent(method: string, params: unknown): void {
++    const request = this.usageMeter.observe(method, params);
++    if (!request) return;
++    const { threadId, model, tokens, costUsd } = request;
++    if (threadId === this.currentThreadId) this.lastReplyTokens = tokens;
++    this.notifySubscribers({
++      type: "usage_spent",
++      provider: CODEX_PROVIDER,
++      spent: [
++        {
++          model: model ?? this.cachedRuntimeInfo?.model ?? this.config.model ?? null,
++          tokens,
++          costUsd,
++        },
++      ],
++      openAi: { serviceTier: this.serviceTier, lastReply: this.lastReplyTokens },
++    });
++  }
++
+   // Sees every thread's notifications in the order Codex sent them, before those of a
+   // sub-agent that is not known yet are held back.
+   private observeUnreadResults(parsed: ParsedCodexNotification): void {
+diff --git a/packages/server/src/server/agent/providers/codex/usage-meter.test.ts b/packages/server/src/server/agent/providers/codex/usage-meter.test.ts
+new file mode 100644
+index 0000000000..e98333f9f8
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex/usage-meter.test.ts
+@@ -0,0 +1,43 @@
++import { expect, test } from "vitest";
++import { CodexUsageMeter } from "./usage-meter.js";
++
++function usage(threadId: string, turnId: string, total: number) {
++  const last = {
++    inputTokens: 100,
++    cachedInputTokens: 60,
++    cacheWriteInputTokens: 10,
++    outputTokens: 5,
++  };
++  return { threadId, turnId, tokenUsage: { total: { ...last, inputTokens: total }, last } };
++}
++
++test("counts each request of a thread and its subagents once, and none of an earlier session", () => {
++  const meter = new CodexUsageMeter();
++  const request = (params: unknown) => meter.observe("thread/tokenUsage/updated", params);
++
++  // Codex repeats the last count when it resumes or forks a thread.
++  expect(request(usage("root", "old-turn", 100))).toBeNull();
++
++  meter.observe("thread/settings/updated", {
++    threadId: "root",
++    threadSettings: { model: "gpt-a" },
++  });
++  meter.observe("turn/started", { threadId: "root", turn: { id: "turn" } });
++  const counted = {
++    threadId: "root",
++    model: "gpt-a",
++    tokens: { input: 30, output: 5, cacheRead: 60, cacheWrite: 10 },
++    costUsd: null,
++  };
++  expect(request(usage("root", "turn", 200))).toEqual(counted);
++  expect(request(usage("root", "turn", 200))).toBeNull();
++  expect(request(usage("root", "turn", 300))).toEqual(counted);
++
++  meter.observe("thread/started", { thread: { id: "child", model: "gpt-b" } });
++  meter.observe("turn/started", { threadId: "child", turn: { id: "child-turn" } });
++  expect(request(usage("child", "child-turn", 200))).toEqual({
++    ...counted,
++    threadId: "child",
++    model: "gpt-b",
++  });
++});
+diff --git a/packages/server/src/server/agent/providers/codex/usage-meter.ts b/packages/server/src/server/agent/providers/codex/usage-meter.ts
+new file mode 100644
+index 0000000000..ec9d641593
+--- /dev/null
++++ b/packages/server/src/server/agent/providers/codex/usage-meter.ts
+@@ -0,0 +1,83 @@
++import { z } from "zod";
++import { codexTokens } from "../../agent-usage/index.js";
++import type { SpentUsage } from "../../agent-sdk-types.js";
++
++const breakdownSchema = z.object({
++  inputTokens: z.number(),
++  cachedInputTokens: z.number().default(0),
++  cacheWriteInputTokens: z.number().default(0),
++  outputTokens: z.number(),
++});
++const turnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
++const threadStartedSchema = z.object({
++  thread: z.object({ id: z.string(), model: z.string().nullish() }),
++});
++const settingsUpdatedSchema = z.object({
++  threadId: z.string(),
++  threadSettings: z.object({ model: z.string() }),
++});
++const tokenUsageSchema = z.object({
++  threadId: z.string(),
++  turnId: z.string(),
++  tokenUsage: z.object({ total: breakdownSchema, last: breakdownSchema }),
++});
++
++export interface CodexSpentRequest extends SpentUsage {
++  threadId: string;
++}
++
++/** Counts the model requests of a thread and its subagents from Codex's notifications. */
++export class CodexUsageMeter {
++  private readonly models = new Map<string, string>();
++  private readonly turns = new Map<string, string>();
++  private readonly counted = new Map<string, string>();
++
++  /** The request a notification reports, if it reports one that was not counted yet. */
++  observe(method: string, params: unknown): CodexSpentRequest | null {
++    switch (method) {
++      case "thread/started": {
++        const thread = threadStartedSchema.safeParse(params).data?.thread;
++        if (thread?.model) this.models.set(thread.id, thread.model);
++        return null;
++      }
++      case "thread/settings/updated": {
++        const update = settingsUpdatedSchema.safeParse(params).data;
++        if (update) this.models.set(update.threadId, update.threadSettings.model);
++        return null;
++      }
++      case "turn/started": {
++        const started = turnStartedSchema.safeParse(params).data;
++        if (started) this.turns.set(started.threadId, started.turn.id);
++        return null;
++      }
++      case "thread/tokenUsage/updated":
++        return this.request(params);
++      default:
++        return null;
++    }
++  }
++
++  private request(params: unknown): CodexSpentRequest | null {
++    const usage = tokenUsageSchema.safeParse(params).data;
++    if (!usage) return null;
++    const { threadId, turnId, tokenUsage } = usage;
++    // Codex repeats the last count of an earlier turn when it resumes or forks a thread, and the
++    // last count of this one when nothing was requested since.
++    if (this.turns.get(threadId) !== turnId) return null;
++    const total = JSON.stringify(tokenUsage.total);
++    if (this.counted.get(threadId) === total) return null;
++    this.counted.set(threadId, total);
++    const { last } = tokenUsage;
++    return {
++      threadId,
++      model: this.models.get(threadId) ?? null,
++      tokens: codexTokens({
++        input: last.inputTokens,
++        cacheRead: last.cachedInputTokens,
++        cacheWrite: last.cacheWriteInputTokens,
++        output: last.outputTokens,
++      }),
++      costUsd: null,
++    };
++  }
++}
+diff --git a/packages/server/src/server/agent/providers/metrics.ts b/packages/server/src/server/agent/providers/metrics.ts
+index 93661c630c..9e0ce740e5 100644
+--- a/packages/server/src/server/agent/providers/metrics.ts
++++ b/packages/server/src/server/agent/providers/metrics.ts
+@@ -47,6 +47,21 @@ export function formatTokenPair(input: number, output: number): string {
+   return `${formatMetricTokens(input)} ↑ · ${formatMetricTokens(output)} ↓`;
+ }
+ 
++/** Reads back what `formatTokenPair` wrote, to the precision it shows. */
++export function parseTokenPair(text: string): { input: number; output: number } | null {
++  const match = /^([\d.]+)([KM]?) ↑ · ([\d.]+)([KM]?) ↓$/.exec(text);
++  if (!match) return null;
++  const count = (digits: string, unit: string) =>
++    Math.round(Number(digits) * ({ K: 1_000, M: 1_000_000 }[unit] ?? 1));
++  return { input: count(match[1]!, match[2]!), output: count(match[3]!, match[4]!) };
++}
++
++/** Reads back what `formatMetricCost` wrote. */
++export function parseMetricCost(text: string): number | null {
++  const match = /^<?\$(\d+(?:\.\d+)?)$/.exec(text);
++  return match ? Number(match[1]) : null;
++}
++
+ /** Rates above the plausibility cap come from a bad timestamp, not a fast model. */
+ export function formatMetricRate(tokensPerSecond: number): string | null {
+   if (!Number.isFinite(tokensPerSecond) || tokensPerSecond > MAX_PLAUSIBLE_TOKENS_PER_SECOND) {
+diff --git a/packages/server/src/server/agent/providers/omp/agent.ts b/packages/server/src/server/agent/providers/omp/agent.ts
+index 54a7bfcbc2..a648c212da 100644
+--- a/packages/server/src/server/agent/providers/omp/agent.ts
++++ b/packages/server/src/server/agent/providers/omp/agent.ts
+@@ -144,7 +144,12 @@ import { OmpQuestionUi } from "./question-ui.js";
+ import { mapOmpToolDetail } from "./tool-call-mapper.js";
+ import { OmpUsagePoller, type OmpUsagePollScheduler } from "./usage-poller.js";
+ import { ompReplyStep, ompSessionMetrics } from "./metrics.js";
+-import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
++import {
++  type MeasuredStep,
++  measuredTurnMetrics,
++  qualifiedModelId,
++  TurnMeter,
++} from "../turn-metrics.js";
+ import { createSessionMetricsReporter } from "../metrics.js";
+ import {
+   buildOmpRpcUiPermissionResponse,
+@@ -2470,9 +2475,16 @@ export class OmpAgentSession implements AgentSession {
+ 
+   private observeReply(message: OmpAgentMessage): void {
+     const step = ompReplyStep(message);
+-    if (!step) return;
++    if (!step || message.role !== "assistant") return;
+     this.turnMeter.step(step, Date.now());
+     this.lastReply = step;
++    if (!step.tokens) return;
++    const { tokens, costUsd } = step;
++    this.emit({
++      type: "usage_spent",
++      provider: this.provider,
++      spent: [{ model: qualifiedModelId(message), tokens, costUsd }],
++    });
+   }
+ 
+   private handleMessageEnd(
+diff --git a/packages/server/src/server/agent/providers/omp/metrics.test.ts b/packages/server/src/server/agent/providers/omp/metrics.test.ts
+index 296fee0fb4..08df8b1bfa 100644
+--- a/packages/server/src/server/agent/providers/omp/metrics.test.ts
++++ b/packages/server/src/server/agent/providers/omp/metrics.test.ts
+@@ -147,6 +147,15 @@ describe("OMP metrics through the session", () => {
+     expect(metric(metrics, "Cost")).toBe("$0.024");
+     expect(metrics?.some((entry) => entry.label === "Elapsed")).toBe(true);
+ 
++    const spent = {
++      model: "anthropic/claude-sonnet",
++      tokens: { input: 1_000, output: 600, cacheRead: 3_000, cacheWrite: 0 },
++      costUsd: 0.012,
++    };
++    expect(events.filter((event) => event.type === "usage_spent")).toEqual([
++      { type: "usage_spent", provider: "omp", spent: [spent] },
++      { type: "usage_spent", provider: "omp", spent: [spent] },
++    ]);
+     await expect
+       .poll(() => lastEvent(events, "session_metrics_updated"))
+       .toMatchObject({
+diff --git a/packages/server/src/server/agent/providers/opencode/v2/metrics.test.ts b/packages/server/src/server/agent/providers/opencode/v2/metrics.test.ts
+index 129f6341aa..a22eaf09df 100644
+--- a/packages/server/src/server/agent/providers/opencode/v2/metrics.test.ts
++++ b/packages/server/src/server/agent/providers/opencode/v2/metrics.test.ts
+@@ -1,10 +1,10 @@
+ import type { SessionInfo, SessionMessageInfo, TokenUsageInfo } from "@opencode/client";
+-import { describe, expect, test } from "vitest";
++import { describe, expect, onTestFinished, test } from "vitest";
+ import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+ import type { AgentMetric, AgentStreamEvent } from "../../../agent-sdk-types.js";
+ import { V2Harness } from "../test-utils/v2-harness.js";
+ import { OpenCodeV2AgentClient } from "./agent.js";
+-import { latestTurnMetrics, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
++import { latestTurnMetrics, replayedTurnMetrics, sessionMetrics, spentSince } from "./metrics.js";
+ import { retainParentHistory } from "./history.js";
+ import { STRUCTURED_OUTPUT_TOOL, structuredOutput } from "./structured-output.js";
+ 
+@@ -313,6 +313,39 @@ describe("OpenCode v2 metrics through the session", () => {
+     return harness;
+   }
+ 
++  test("a turn spends what the session's counters grew by, not what they held on opening", async () => {
++    const harness = answeredHarness();
++    const answer = harness.prompt;
++    harness.prompt = async (input) => {
++      harness.info.model = { providerID: "anthropic", id: "claude-sonnet" };
++      harness.info.tokens = tokens(2_300, 1_100, { read: 9_000 });
++      harness.info.cost = 0.75;
++      await answer(input);
++    };
++    const client = new OpenCodeV2AgentClient({
++      logger: createTestLogger(),
++      runtime: harness.runtime,
++    });
++    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
++    onTestFinished(() => session.close());
++    const events: AgentStreamEvent[] = [];
++    session.subscribe((event) => events.push(event));
++    await session.run("answer");
++    expect(events.filter((event) => event.type === "usage_spent")).toEqual([
++      {
++        type: "usage_spent",
++        provider: "opencode",
++        spent: [
++          {
++            model: "anthropic/claude-sonnet",
++            tokens: { input: 300, output: 100, cacheRead: 1_000, cacheWrite: 0 },
++            costUsd: 0.25,
++          },
++        ],
++      },
++    ]);
++  });
++
+   test("a completed turn carries its metrics and the session reports its totals", async () => {
+     const harness = answeredHarness();
+     const client = new OpenCodeV2AgentClient({
+@@ -496,3 +529,13 @@ describe("OpenCode v2 metrics through the session", () => {
+     expect(() => validator.assert(retained)).not.toThrow();
+   });
+ });
++
++test("a session's spending is what its counters grew by, and a rewind takes nothing back", () => {
++  const before = { tokens: tokens(10, 5), cost: 1 };
++  expect(spentSince(before, { tokens: tokens(30, 6), cost: 1.5 })).toEqual({
++    tokens: { input: 20, output: 1, cacheRead: 0, cacheWrite: 0 },
++    costUsd: 0.5,
++  });
++  expect(spentSince(before, before)).toBeNull();
++  expect(spentSince(before, { tokens: tokens(2, 1), cost: 0.1 })).toBeNull();
++});
+diff --git a/packages/server/src/server/agent/providers/opencode/v2/metrics.ts b/packages/server/src/server/agent/providers/opencode/v2/metrics.ts
+index 20cbb3302b..b27a5ecbbb 100644
+--- a/packages/server/src/server/agent/providers/opencode/v2/metrics.ts
++++ b/packages/server/src/server/agent/providers/opencode/v2/metrics.ts
+@@ -146,8 +146,12 @@ function responseRate(step: Step): string | null {
+   return rate(generated(step.tokens), streamed - firstToken);
+ }
+ 
++export function modelId(model: Step["model"]) {
++  return `${model.providerID}/${model.id}`;
++}
++
+ function modelName(model: Step["model"]) {
+-  const name = `${model.providerID}/${model.id}`;
++  const name = modelId(model);
+   return model.variant ? `${name} (${model.variant})` : name;
+ }
+ 
+@@ -256,6 +260,26 @@ export function findLastReplyTokens(
+   return lastReply?.tokens;
+ }
+ 
++/**
++ * What a session's own counters grew by. Null when they did not: a rewind may lower them, and
++ * what was spent stays spent.
++ */
++export function spentSince(
++  before: Pick<SessionInfo, "tokens" | "cost">,
++  now: Pick<SessionInfo, "tokens" | "cost">,
++): { tokens: MeasuredTokens; costUsd: number } | null {
++  const [from, to] = [measured(before.tokens), measured(now.tokens)];
++  const tokens = {
++    input: to.input - from.input,
++    output: to.output - from.output,
++    cacheRead: to.cacheRead - from.cacheRead,
++    cacheWrite: to.cacheWrite - from.cacheWrite,
++  };
++  const counts = Object.values(tokens);
++  if (counts.some((count) => count < 0) || counts.every((count) => count === 0)) return null;
++  return { tokens, costUsd: Math.max(0, now.cost - before.cost) };
++}
++
+ export function sessionMetrics(
+   info: Pick<SessionInfo, "tokens" | "cost">,
+   messages: readonly SessionMessageInfo[],
+diff --git a/packages/server/src/server/agent/providers/opencode/v2/session.ts b/packages/server/src/server/agent/providers/opencode/v2/session.ts
+index 7e22b3fcfc..1640e8ed2c 100644
+--- a/packages/server/src/server/agent/providers/opencode/v2/session.ts
++++ b/packages/server/src/server/agent/providers/opencode/v2/session.ts
+@@ -49,7 +49,13 @@ import { messages, retainParentHistory, syncTailMessages } from "./history.js";
+ import { SessionPermissions } from "./permissions.js";
+ import { SessionUsage } from "./usage.js";
+ import { createSessionMetricsReporter } from "../../metrics.js";
+-import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
++import {
++  findLastReplyTokens,
++  modelId,
++  replayedTurnMetrics,
++  sessionMetrics,
++  spentSince,
++} from "./metrics.js";
+ import type { SessionMcp } from "./session-mcp.js";
+ 
+ /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
+@@ -116,6 +122,8 @@ export class OpenCodeV2Session implements AgentSession {
+   );
+   private connection: V2Connection;
+   private info: SessionInfo;
++  /** Its counters up to here are reported as spent, or are from before this session was opened. */
++  private countedInfo: SessionInfo;
+   private readonly config: AgentSessionConfig;
+   private readonly logger: Logger;
+   private readonly persist: boolean;
+@@ -134,6 +142,7 @@ export class OpenCodeV2Session implements AgentSession {
+     const { info, config, bindChild } = options;
+     this.connection = options.connection;
+     this.info = info;
++    this.countedInfo = info;
+     this.config = config;
+     this.logger = options.logger;
+     this.persist = options.persist;
+@@ -652,6 +661,12 @@ export class OpenCodeV2Session implements AgentSession {
+     if (latestTokens) this.lastReplyTokens = latestTokens;
+     this.history = retainParentHistory(synced.history);
+     this.reportSessionMetrics(sessionMetrics(this.info, this.history, this.lastReplyTokens));
++    const spent = spentSince(this.countedInfo, this.info);
++    this.countedInfo = this.info;
++    if (spent) {
++      const model = this.info.model ? modelId(this.info.model) : null;
++      this.emit({ type: "usage_spent", provider: "opencode", spent: [{ model, ...spent }] });
++    }
+     await this.permissions.reconcile(this.id);
+   }
+   private async reconcile() {
+diff --git a/packages/server/src/server/agent/providers/pi/agent.ts b/packages/server/src/server/agent/providers/pi/agent.ts
+index 456627b883..6d2cbd0ac9 100644
+--- a/packages/server/src/server/agent/providers/pi/agent.ts
++++ b/packages/server/src/server/agent/providers/pi/agent.ts
+@@ -128,7 +128,12 @@ import type {
+ } from "./rpc-types.js";
+ import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
+ import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
+-import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
++import {
++  type MeasuredStep,
++  measuredTurnMetrics,
++  qualifiedModelId,
++  TurnMeter,
++} from "../turn-metrics.js";
+ import {
+   renderPiPaseoToolsExtensionBridge,
+   startPiPaseoToolBridge,
+@@ -2707,6 +2712,19 @@ export class PiRpcAgentSession implements AgentSession {
+     }
+   }
+ 
++  private emitSpent(
++    reply: Extract<PiAgentMessage, { role: "assistant" }>,
++    step: MeasuredStep,
++  ): void {
++    if (!step.tokens) return;
++    const { tokens, costUsd } = step;
++    this.emit({
++      type: "usage_spent",
++      provider: this.provider,
++      spent: [{ model: qualifiedModelId(reply), tokens, costUsd }],
++    });
++  }
++
+   private handleMessageEnd(
+     event: Extract<PiAgentSessionEvent, { type: "message_end" }>,
+     turnId: string | undefined,
+@@ -2718,6 +2736,7 @@ export class PiRpcAgentSession implements AgentSession {
+       if (step) {
+         this.turnMeter.step(step, Date.now());
+         this.lastReply = step;
++        this.emitSpent(event.message, step);
+       }
+       return;
+     }
+diff --git a/packages/server/src/server/agent/providers/pi/metrics.test.ts b/packages/server/src/server/agent/providers/pi/metrics.test.ts
+index f288b01faa..e433d15c26 100644
+--- a/packages/server/src/server/agent/providers/pi/metrics.test.ts
++++ b/packages/server/src/server/agent/providers/pi/metrics.test.ts
+@@ -285,6 +285,15 @@ describe("Pi metrics through the session", () => {
+       { label: "Cache", value: "75%", tone: "ok" },
+       { label: "Cost", value: "$0.024" },
+     ]);
++    const spent = {
++      model: "anthropic/claude-sonnet",
++      tokens: { input: 1_000, output: 600, cacheRead: 3_000, cacheWrite: 0 },
++      costUsd: 0.012,
++    };
++    expect(events.filter((event) => event.type === "usage_spent")).toEqual([
++      { type: "usage_spent", provider: "pi", spent: [spent] },
++      { type: "usage_spent", provider: "pi", spent: [spent] },
++    ]);
+     await expect
+       .poll(() => lastEvent(events, "session_metrics_updated"))
+       .toMatchObject({
+diff --git a/packages/server/src/server/agent/providers/turn-metrics.ts b/packages/server/src/server/agent/providers/turn-metrics.ts
+index 63ae129a7a..a734dd43bf 100644
+--- a/packages/server/src/server/agent/providers/turn-metrics.ts
++++ b/packages/server/src/server/agent/providers/turn-metrics.ts
+@@ -27,6 +27,12 @@ export interface MeasuredTokens {
+   cacheWrite: number;
+ }
+ 
++/** A model as the pickers of Pi and OMP list it. */
++export function qualifiedModelId(reply: { provider?: string; model?: string }): string | null {
++  if (!reply.model) return null;
++  return reply.provider ? `${reply.provider}/${reply.model}` : reply.model;
++}
++
+ /** One model request. A null field is one the provider did not report. */
+ export interface MeasuredStep {
+   model: string | null;
+@@ -123,6 +129,25 @@ export function sessionTotalsMetrics(
+   ];
+ }
+ 
++/** The rows for Codex, whose sums the daemon keeps. A lone subagent reply leaves the cache row. */
++export function codexSessionMetrics(
++  usage: {
++    totals: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
++    lastReply: MeasuredTokens | null;
++  },
++  shown: readonly AgentMetric[] | undefined,
++): AgentMetric[] {
++  const { totals, lastReply } = usage;
++  const label = "Cache (last reply)";
++  return [
++    ...tokensMetric({ input: totals.inputTokens ?? 0, output: totals.outputTokens ?? 0 }),
++    ...(lastReply
++      ? cacheMetric(lastReply, label)
++      : (shown ?? []).filter((row) => row.label === label)),
++    ...costMetric(totals.costUsd),
++  ];
++}
++
+ export function measuredTurnMetrics(turn: MeasuredTurn): AgentMetric[] {
+   const { steps } = turn;
+   const last = steps.at(-1);
+diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
+index e2c73e23c3..445628375e 100644
+--- a/packages/server/src/server/authorization/operation-permissions.ts
++++ b/packages/server/src/server/authorization/operation-permissions.ts
+@@ -67,6 +67,7 @@ const INBOUND_PERMISSION = {
+   "agent.config.apply.request": ["workspace.write", "hub.execute"],
+   "agent.detach.request": "workspace.write",
+   "agent.fork_context.request": "workspace.read",
++  "agent.tree_usage.get.request": "workspace.read",
+   "agent.provider_subagents.list.request": "workspace.read",
+   "agent.provider_subagents.archive.request": "workspace.write",
+   "agent.background_work.list.request": "workspace.read",
+@@ -375,6 +376,7 @@ const OUTBOUND_PERMISSION = {
+   "agent.config.apply.response": ["workspace.write", "hub.execute"],
+   "agent.detach.response": "workspace.write",
+   "agent.fork_context.response": "workspace.read",
++  "agent.tree_usage.get.response": "workspace.read",
+   "agent.provider_subagents.list.response": "workspace.read",
+   "agent.provider_subagents.archive.response": "workspace.write",
+   "agent.provider_subagents.timeline.get.response": "workspace.read",
+diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
+index 2bc2fed4bc..8f958a7f89 100644
+--- a/packages/server/src/server/bootstrap.ts
++++ b/packages/server/src/server/bootstrap.ts
+@@ -140,6 +140,8 @@ import { createUnreadOutputHandler } from "./agent/unread-output.js";
+ import { messageReceiptsSchema } from "./message-receipts/index.js";
+ import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
+ import { agentSummarySchema } from "./agent/agent-summary-table.js";
++import { AgentUsageLedger, agentUsageSchema } from "./agent/agent-usage/index.js";
++import { resolveCodexHomeDir } from "./agent/providers/codex/home.js";
+ import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
+ import { AccessService, accessSchema } from "./access/index.js";
+ import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
+@@ -704,6 +706,7 @@ export async function createPaseoDaemon(
+         messageReceiptsSchema,
+         agentStorageSchema,
+         agentSummarySchema,
++        agentUsageSchema,
+         providerInstancesSchema,
+       ],
+       logger: rootLogger.child({ module: "database" }),
+@@ -1342,6 +1345,12 @@ async function assemblePaseoDaemon({
+     clients: initialAgentManagerState.clients,
+     providerDefinitions: initialAgentManagerState.providerDefinitions,
+     registry: agentStorage,
++    usage: new AgentUsageLedger({
++      database,
++      paseoHome: config.paseoHome,
++      codexHome: resolveCodexHomeDir(process.env),
++      logger,
++    }),
+     timeline,
+     appendSystemPrompt: config.appendSystemPrompt,
+     defaultSystemPromptEnabled: config.defaultSystemPrompt,
+diff --git a/packages/server/src/server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts b/packages/server/src/server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts
+index 387cd0cd21..c6c9c36813 100644
+--- a/packages/server/src/server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts
++++ b/packages/server/src/server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts
+@@ -2,7 +2,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+ import { expect, test } from "vitest";
+ import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
++import {
++  FORMER_PARENT_AGENT_ID_LABEL,
++  PARENT_AGENT_ID_LABEL,
++} from "@getpaseo/protocol/agent-labels";
+ 
+ import { createTempDirSync } from "../../test-utils/temp-dir.js";
+ import { DaemonClient } from "../test-utils/daemon-client.js";
+@@ -61,10 +64,11 @@ test.each([false, true])(
+ 
+       const survivor = await actor.fetchAgent({ agentId: "child-survivor" });
+       expect(survivor?.agent.archivedAt).toBeNull();
+-      expect(survivor?.agent.labels).toEqual({});
++      const survivorLabels = { [FORMER_PARENT_AGENT_ID_LABEL]: "parent" };
++      expect(survivor?.agent.labels).toEqual(survivorLabels);
+       await expect
+         .poll(() => updates.findLast((update) => update.id === "child-survivor")?.labels)
+-        .toEqual({});
++        .toEqual(survivorLabels);
+       const update = updates.findLast((item) => item.id === "child-survivor");
+       expect(update?.runtimeInfo).toEqual(RUNTIME_INFO);
+       expect(update?.effectiveThinkingOptionId).toBe("medium");
+@@ -72,6 +76,18 @@ test.each([false, true])(
+       const manual = await actor.fetchAgent({ agentId: "child-manual" });
+       expect(manual?.agent.archivedAt).toBeNull();
+       expect(manual?.agent.labels).toEqual({});
++
++      const nothing = { inputTokens: null, outputTokens: null, costUsd: null };
++      expect(await actor.getAgentTreeUsage("parent")).toMatchObject({
++        total: 1,
++        levels: [1],
++        withoutUsage: 1,
++        groups: [{ provider: "codex", agents: 1, usage: nothing, models: [] }],
++        totals: nothing,
++        own: null,
++        error: null,
++      });
++      await expect(actor.getAgentTreeUsage("nobody")).rejects.toThrow("Agent not found: nobody");
+     } finally {
+       await observer?.close().catch(() => undefined);
+       await actor?.close().catch(() => undefined);
+diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
+index 3d166a1f4a..90e4f25567 100644
+--- a/packages/server/src/server/session.ts
++++ b/packages/server/src/server/session.ts
+@@ -232,6 +232,7 @@ import {
+   assertPluginTimelineKind,
+ } from "./agent/agent-timeline-content.js";
+ import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
++import type { AgentTreeUsage } from "./agent/agent-usage/index.js";
+ import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
+ import {
+   buildAgentPrompt,
+@@ -4144,6 +4145,8 @@ export class Session {
+ 
+   private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+     switch (msg.type) {
++      case "agent.tree_usage.get.request":
++        return this.handleAgentTreeUsageRequest(msg);
+       case "agent.detach.request":
+         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+       default:
+@@ -11205,6 +11208,39 @@ export class Session {
+     }
+   }
+ 
++  private async handleAgentTreeUsageRequest(
++    msg: Extract<SessionInboundMessage, { type: "agent.tree_usage.get.request" }>,
++  ): Promise<void> {
++    const nothing = { inputTokens: null, outputTokens: null, costUsd: null };
++    let usage: AgentTreeUsage | null = null;
++    let failure = `Agent not found: ${msg.agentId}`;
++    try {
++      usage = this.agentManager.readTreeUsage(msg.agentId);
++    } catch (error) {
++      this.sessionLogger.error(
++        { err: error, agentId: msg.agentId },
++        "Failed to handle agent.tree_usage.get.request",
++      );
++      failure = error instanceof Error ? error.message : String(error);
++    }
++    this.emit({
++      type: "agent.tree_usage.get.response",
++      payload: {
++        requestId: msg.requestId,
++        agentId: msg.agentId,
++        ...(usage ?? {
++          total: 0,
++          levels: [],
++          withoutUsage: 0,
++          groups: [],
++          totals: nothing,
++          own: null,
++        }),
++        error: usage ? null : failure,
++      },
++    });
++  }
++
+   private async handleAgentForkContextRequest(
+     msg: Extract<SessionInboundMessage, { type: "agent.fork_context.request" }>,
+   ): Promise<void> {
+diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
+index c764c67a56..cba349bcb5 100644
+--- a/packages/server/src/server/session/session-scope-guard.ts
++++ b/packages/server/src/server/session/session-scope-guard.ts
+@@ -489,6 +489,7 @@ export const INBOUND_SCOPE_CHECKERS: {
+   "agent.config.apply.request": loc,
+   "agent.detach.request": loc,
+   "agent.fork_context.request": loc,
++  "agent.tree_usage.get.request": loc,
+   "agent.provider_subagents.list.request": loc,
+   "agent.provider_subagents.archive.request": loc,
+   "agent.background_work.list.request": loc,
+@@ -919,6 +920,7 @@ const OUTBOUND_FILTERS: {
+   "agent.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
+   "agent.detach.response": "unrestricted",
+   "agent.fork_context.response": "unrestricted",
++  "agent.tree_usage.get.response": "unrestricted",
+   "agent.metadata.update.response": "unrestricted",
+   "agent.provider.switch.response": "unrestricted",
+   "agent.provider_subagents.archive.response": "unrestricted",
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+index ef95827d89..72821c7f05 100644
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -3855,6 +3855,8 @@ export class VoiceAssistantWebSocketServer {
+         daemonSelfUpdate: this.daemonRuntimeConfig?.desktopManaged !== true,
+         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
+         terminalsSurviveRestart: true,
++        // COMPAT(agentTreeUsage): added in v0.23.0, remove gate after 2027-06-29.
++        agentTreeUsage: true,
+         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
+         agentForkContext: true,
+         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
+-- 
+2.43.0
+
