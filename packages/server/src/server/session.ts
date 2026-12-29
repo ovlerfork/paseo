@@ -222,6 +222,7 @@ import {
   assertPluginTimelineKind,
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
+import type { AgentTreeUsage } from "./agent/agent-usage/index.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
 import {
   buildAgentPrompt,
@@ -4131,6 +4132,8 @@ export class Session {
 
   private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.tree_usage.get.request":
+        return this.handleAgentTreeUsageRequest(msg);
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
       default:
@@ -10816,6 +10819,39 @@ export class Session {
         source,
       );
     }
+  }
+
+  private async handleAgentTreeUsageRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.tree_usage.get.request" }>,
+  ): Promise<void> {
+    const nothing = { inputTokens: null, outputTokens: null, costUsd: null };
+    let usage: AgentTreeUsage | null = null;
+    let failure = `Agent not found: ${msg.agentId}`;
+    try {
+      usage = this.agentManager.readTreeUsage(msg.agentId);
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, agentId: msg.agentId },
+        "Failed to handle agent.tree_usage.get.request",
+      );
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    this.emit({
+      type: "agent.tree_usage.get.response",
+      payload: {
+        requestId: msg.requestId,
+        agentId: msg.agentId,
+        ...(usage ?? {
+          total: 0,
+          levels: [],
+          withoutUsage: 0,
+          groups: [],
+          totals: nothing,
+          own: null,
+        }),
+        error: usage ? null : failure,
+      },
+    });
   }
 
   private async handleAgentForkContextRequest(
