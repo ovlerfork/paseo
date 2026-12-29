@@ -135,6 +135,16 @@ LISTED = (
     "Tracking of task x is still being handled, so this session changed nothing. The user can ask again later.",
     'MCP server "x" is disabled — re-enable it via /mcp to use its tools',
     "the edit may or may not have applied — read it back before retrying",
+    "The main conversation was not messaged.",
+    "Remote Control is not connected, so the session inbox is unreachable right now.",
+    "Not sent: you already delivered a report, and only the first one counts.",
+    "Artifacts are off in settings.",
+    "build-7 was stopped by the user before the task handle arrived. A cancel was sent to the server; no result will follow.",
+    "This agent is isolated in the worktree /w, but this command is too complex to verify that it stays inside it.",
+    "This session has not opted into automatic comment replies, so there is nothing a resume could re-enable.",
+    "Reading a type: copying another artifact's assets (`from_url`) is not available in this session",
+    "No project memory is available in this session. It may be turned off, or this server may not serve it yet.",
+    "<tool_use_error>File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.</tool_use_error>",
 )
 # and for the refusals about a worktree's path and the links in it that no session here sends the model: those
 # `claude --worktree --tmux` prints in the terminal, and those of states a session here does not reach
@@ -193,6 +203,9 @@ LOOKALIKES = (
     "The runner is offline, so sandboxed commands are refused",
     "The command did not run: docker is not installed",
     "Deploy failed: releases/current is a symlink. Remove the symlink below the checkout root and retry.",
+    "Error: the session is not available right now",
+    "Artifact upload failed: connection reset by peer",
+    "Report not saved in time: the storage service is busy, try again later",
 )
 # the error of an MCP server's own tool, in general words that notices use too
 SERVER_ERROR = "The query was not run: the server refused the request, so nothing was changed. Try again later."
