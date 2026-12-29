@@ -16,6 +16,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostReportsUsage } from "@/usage";
 import type { Theme } from "@/styles/theme";
 import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
@@ -168,11 +169,17 @@ export function ContextWindowMeter({
 }: ContextWindowMeterProps) {
   const { t, i18n } = useTranslation();
   const { width } = useWindowDimensions();
-  // Usage cards and session metrics need a wider popover; without them it keeps the plain tooltip
-  // shape.
+  // Usage cards, session metrics and the agents below the session need a wider popover; without
+  // them it keeps the plain tooltip shape. The last is asked for only once the popover is open, so
+  // the host's support for it decides.
   const showsUsage = useHostReportsUsage(serverId);
-  const isWide = showsUsage || sessionMetrics.length > 0;
+  const showsTreeUsage = useHostFeature(serverId, "agentTreeUsage");
+  const isWide = showsUsage || showsTreeUsage || sessionMetrics.length > 0;
   const popoverWidth = Math.min(USAGE_POPOVER_WIDTH, width - 24);
+  const hoverCardStyle = useMemo(
+    () => (isWide ? { width: popoverWidth } : undefined),
+    [isWide, popoverWidth],
+  );
   // Compact screens and touch-first browsers open the details in a sheet, which can hold a
   // pressable Refresh.
   const isCompact = useIsCompactFormFactor();
@@ -256,9 +263,10 @@ export function ContextWindowMeter({
     );
   }
 
+  const popoverContentStyle = isWide ? styles.usagePopover : styles.plainPopover;
   const popoverStyle = isWide
-    ? [styles.usagePopover, { width: popoverWidth }]
-    : styles.plainPopover;
+    ? [popoverContentStyle, { width: popoverWidth }]
+    : popoverContentStyle;
 
   // Wide touch screens have no hover, so the details open in a tooltip on press. The tooltip
   // takes no presses, so its usage cards have no Refresh.
@@ -317,7 +325,9 @@ export function ContextWindowMeter({
         role="dialog"
         accessibilityLabel={t("contextWindow.title")}
         testID="context-window-details"
-        style={popoverStyle}
+        style={hoverCardStyle}
+        // Scrolls where the window is too low for it, as with the agents below the session open.
+        scrollContentStyle={popoverContentStyle}
       >
         <ContextWindowDetails
           serverId={serverId}

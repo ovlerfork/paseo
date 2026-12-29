@@ -144,7 +144,12 @@ import { OmpQuestionUi } from "./question-ui.js";
 import { mapOmpToolDetail } from "./tool-call-mapper.js";
 import { OmpUsagePoller, type OmpUsagePollScheduler } from "./usage-poller.js";
 import { ompReplyStep, ompSessionMetrics } from "./metrics.js";
-import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
+import {
+  type MeasuredStep,
+  measuredTurnMetrics,
+  qualifiedModelId,
+  TurnMeter,
+} from "../turn-metrics.js";
 import { createSessionMetricsReporter } from "../metrics.js";
 import {
   buildOmpRpcUiPermissionResponse,
@@ -2465,9 +2470,16 @@ export class OmpAgentSession implements AgentSession {
 
   private observeReply(message: OmpAgentMessage): void {
     const step = ompReplyStep(message);
-    if (!step) return;
+    if (!step || message.role !== "assistant") return;
     this.turnMeter.step(step, Date.now());
     this.lastReply = step;
+    if (!step.tokens) return;
+    const { tokens, costUsd } = step;
+    this.emit({
+      type: "usage_spent",
+      provider: this.provider,
+      spent: [{ model: qualifiedModelId(message), tokens, costUsd }],
+    });
   }
 
   private handleMessageEnd(
