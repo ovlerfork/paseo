@@ -27,6 +27,12 @@ export interface MeasuredTokens {
   cacheWrite: number;
 }
 
+/** A model as the pickers of Pi and OMP list it. */
+export function qualifiedModelId(reply: { provider?: string; model?: string }): string | null {
+  if (!reply.model) return null;
+  return reply.provider ? `${reply.provider}/${reply.model}` : reply.model;
+}
+
 /** One model request. A null field is one the provider did not report. */
 export interface MeasuredStep {
   model: string | null;
@@ -119,6 +125,25 @@ export function sessionTotalsMetrics(
   return [
     ...tokensMetric(totals),
     ...(lastReply?.tokens ? cacheMetric(lastReply.tokens, "Cache (last reply)") : []),
+    ...costMetric(totals.costUsd),
+  ];
+}
+
+/** The rows for Codex, whose sums the daemon keeps. A lone subagent reply leaves the cache row. */
+export function codexSessionMetrics(
+  usage: {
+    totals: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
+    lastReply: MeasuredTokens | null;
+  },
+  shown: readonly AgentMetric[] | undefined,
+): AgentMetric[] {
+  const { totals, lastReply } = usage;
+  const label = "Cache (last reply)";
+  return [
+    ...tokensMetric({ input: totals.inputTokens ?? 0, output: totals.outputTokens ?? 0 }),
+    ...(lastReply
+      ? cacheMetric(lastReply, label)
+      : (shown ?? []).filter((row) => row.label === label)),
     ...costMetric(totals.costUsd),
   ];
 }

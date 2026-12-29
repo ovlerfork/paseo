@@ -47,6 +47,21 @@ export function formatTokenPair(input: number, output: number): string {
   return `${formatMetricTokens(input)} ↑ · ${formatMetricTokens(output)} ↓`;
 }
 
+/** Reads back what `formatTokenPair` wrote, to the precision it shows. */
+export function parseTokenPair(text: string): { input: number; output: number } | null {
+  const match = /^([\d.]+)([KM]?) ↑ · ([\d.]+)([KM]?) ↓$/.exec(text);
+  if (!match) return null;
+  const count = (digits: string, unit: string) =>
+    Math.round(Number(digits) * ({ K: 1_000, M: 1_000_000 }[unit] ?? 1));
+  return { input: count(match[1]!, match[2]!), output: count(match[3]!, match[4]!) };
+}
+
+/** Reads back what `formatMetricCost` wrote. */
+export function parseMetricCost(text: string): number | null {
+  const match = /^<?\$(\d+(?:\.\d+)?)$/.exec(text);
+  return match ? Number(match[1]) : null;
+}
+
 /** Rates above the plausibility cap come from a bad timestamp, not a fast model. */
 export function formatMetricRate(tokensPerSecond: number): string | null {
   if (!Number.isFinite(tokensPerSecond) || tokensPerSecond > MAX_PLAUSIBLE_TOKENS_PER_SECOND) {
