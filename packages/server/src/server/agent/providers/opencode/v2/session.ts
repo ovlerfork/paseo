@@ -49,7 +49,13 @@ import { messages, retainParentHistory, syncTailMessages } from "./history.js";
 import { SessionPermissions } from "./permissions.js";
 import { SessionUsage } from "./usage.js";
 import { createSessionMetricsReporter } from "../../metrics.js";
-import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
+import {
+  findLastReplyTokens,
+  modelId,
+  replayedTurnMetrics,
+  sessionMetrics,
+  spentSince,
+} from "./metrics.js";
 import type { SessionMcp } from "./session-mcp.js";
 
 /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
@@ -116,6 +122,8 @@ export class OpenCodeV2Session implements AgentSession {
   );
   private connection: V2Connection;
   private info: SessionInfo;
+  /** Its counters up to here are reported as spent, or are from before this session was opened. */
+  private countedInfo: SessionInfo;
   private readonly config: AgentSessionConfig;
   private readonly logger: Logger;
   private readonly persist: boolean;
@@ -134,6 +142,7 @@ export class OpenCodeV2Session implements AgentSession {
     const { info, config, bindChild } = options;
     this.connection = options.connection;
     this.info = info;
+    this.countedInfo = info;
     this.config = config;
     this.logger = options.logger;
     this.persist = options.persist;
@@ -652,6 +661,12 @@ export class OpenCodeV2Session implements AgentSession {
     if (latestTokens) this.lastReplyTokens = latestTokens;
     this.history = retainParentHistory(synced.history);
     this.reportSessionMetrics(sessionMetrics(this.info, this.history, this.lastReplyTokens));
+    const spent = spentSince(this.countedInfo, this.info);
+    this.countedInfo = this.info;
+    if (spent) {
+      const model = this.info.model ? modelId(this.info.model) : null;
+      this.emit({ type: "usage_spent", provider: "opencode", spent: [{ model, ...spent }] });
+    }
     await this.permissions.reconcile(this.id);
   }
   private async reconcile() {
