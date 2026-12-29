@@ -140,6 +140,8 @@ import { createUnreadOutputHandler } from "./agent/unread-output.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
 import { agentSummarySchema } from "./agent/agent-summary-table.js";
+import { AgentUsageLedger, agentUsageSchema } from "./agent/agent-usage/index.js";
+import { resolveCodexHomeDir } from "./agent/providers/codex/home.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
@@ -704,6 +706,7 @@ export async function createPaseoDaemon(
         messageReceiptsSchema,
         agentStorageSchema,
         agentSummarySchema,
+        agentUsageSchema,
         providerInstancesSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
@@ -1342,6 +1345,12 @@ async function assemblePaseoDaemon({
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
+    usage: new AgentUsageLedger({
+      database,
+      paseoHome: config.paseoHome,
+      codexHome: resolveCodexHomeDir(process.env),
+      logger,
+    }),
     timeline,
     appendSystemPrompt: config.appendSystemPrompt,
     defaultSystemPromptEnabled: config.defaultSystemPrompt,

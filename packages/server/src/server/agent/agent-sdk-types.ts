@@ -1,4 +1,5 @@
 import type { TimelineDelivery } from "./timeline-delivery.js";
+import type { MeasuredTokens } from "./providers/turn-metrics.js";
 export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
@@ -164,6 +165,31 @@ export interface HistoryReply {
   status: "completed" | "unsuccessful" | "non_final";
 }
 
+/** What requests to one model used. */
+export interface SpentUsage {
+  /** Null when the provider does not say. */
+  model: string | null;
+  tokens: MeasuredTokens;
+  /** Null when the provider does not say. */
+  costUsd: number | null;
+}
+
+/**
+ * What the agent used since the last such event. The daemon adds these up, so a provider reports
+ * each request once: never again on resume, and nothing a session brought from before it was
+ * imported or forked. Only for live events, not for replayed history.
+ */
+export interface UsageSpentEvent {
+  type: "usage_spent";
+  provider: AgentProvider;
+  spent: SpentUsage[];
+  /**
+   * For a provider that reports requests to OpenAI models without their cost, one request per
+   * entry of `spent`: the daemon prices them, and shows its own sums as the session's metrics.
+   */
+  openAi?: { serviceTier: string | null; lastReply: MeasuredTokens | null };
+}
+
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
@@ -180,6 +206,7 @@ export type AgentStreamEvent =
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
+  | UsageSpentEvent
   | {
       type: "mode_changed";
       provider: AgentProvider;
