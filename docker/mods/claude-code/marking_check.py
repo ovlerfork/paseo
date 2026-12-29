@@ -148,6 +148,7 @@ WORKTREE_PATHS = (
     "Cannot create worktree: failed to verify containment of /w",
     "No worktree was made or entered: the .git in /w keeps this repository's git folder in /w/.claude/worktrees/g",
     "The .git in /w points into /w/.claude/worktrees, where Claude Code puts worktrees. Use a plain clone instead.",
+    "Git was not run: the repository's config could not be read",
     "git was not run: a registered worktree cannot be vetted before git lists them (/w/.git is a link, or cannot be probed)",
     "the stored worktree path is a symlink — remove the link itself to clear this session",
     "a component of the stored worktree path could not be verified — check its permissions, then retry",
