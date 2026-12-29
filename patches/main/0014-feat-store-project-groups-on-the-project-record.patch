@@ -17,10 +17,10 @@ already carry groups load and save without losing them.
   replica cache
 
 diff --git a/packages/app/src/hooks/use-open-project.test.ts b/packages/app/src/hooks/use-open-project.test.ts
-index d01602354d..aab2665891 100644
+index 67511c945..740347c7c 100644
 --- a/packages/app/src/hooks/use-open-project.test.ts
 +++ b/packages/app/src/hooks/use-open-project.test.ts
-@@ -97,6 +97,7 @@ describe("openProjectDirectly", () => {
+@@ -98,6 +98,7 @@ describe("openProjectDirectly", () => {
            projectDisplayName: "project",
            projectCustomName: null,
            projectCustomIconRevision: null,
@@ -28,7 +28,7 @@ index d01602354d..aab2665891 100644
            projectKind: "git",
            projectRootPath: PROJECT_PATH,
          },
-@@ -195,6 +196,7 @@ describe("cloneGithubProjectDirectly", () => {
+@@ -217,6 +218,7 @@ describe("cloneGithubProjectDirectly", () => {
            projectCustomName: null,
            projectKey: null,
            projectCustomIconRevision: null,
@@ -37,7 +37,7 @@ index d01602354d..aab2665891 100644
        },
      ]);
 diff --git a/packages/app/src/runtime/directory-sync/workspace-replica.ts b/packages/app/src/runtime/directory-sync/workspace-replica.ts
-index 0d245b6249..190e47c622 100644
+index 0d245b624..190e47c62 100644
 --- a/packages/app/src/runtime/directory-sync/workspace-replica.ts
 +++ b/packages/app/src/runtime/directory-sync/workspace-replica.ts
 @@ -141,6 +141,7 @@ export class WorkspaceDirectoryReplica {
@@ -49,26 +49,26 @@ index 0d245b6249..190e47c622 100644
            projectKind: project.projectKind,
          },
 diff --git a/packages/app/src/runtime/replica-cache/index.ts b/packages/app/src/runtime/replica-cache/index.ts
-index 054457470b..0d8435ef1c 100644
+index 4c77a475e..309c329ee 100644
 --- a/packages/app/src/runtime/replica-cache/index.ts
 +++ b/packages/app/src/runtime/replica-cache/index.ts
-@@ -352,6 +352,7 @@ const StoredWorkspaceSchema = z.strictObject({
-   projectDisplayName: z.string().nullable(),
-   projectCustomName: z.string().nullable(),
-   projectCustomIconRevision: z.string().nullable(),
-+  projectGroupName: z.string().nullable().optional(),
-   projectRootPath: z.string().nullable(),
-   workspaceDirectory: z.string(),
-   worktreeSlug: z.string().optional(),
-@@ -393,6 +394,7 @@ const StoredProjectSchema = z.strictObject({
-   projectDisplayName: z.string(),
-   projectCustomName: z.string().nullable(),
-   projectCustomIconRevision: z.string().nullable(),
-+  projectGroupName: z.string().nullable().optional(),
-   projectIconRevision: z.string().optional(),
-   projectRootPath: z.string(),
-   projectKind: z.enum(["git", "non_git", "directory"]),
-@@ -867,6 +869,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
+@@ -444,6 +444,7 @@ function isStoredWorkspaceIdentity(raw: Record<string, unknown>): boolean {
+     isNullableString(raw.projectDisplayName) &&
+     isNullableString(raw.projectCustomName) &&
+     isNullableString(raw.projectCustomIconRevision) &&
++    (raw.projectGroupName === undefined || isNullableString(raw.projectGroupName)) &&
+     isNullableString(raw.projectRootPath) &&
+     (raw.parentWorkspaceId === undefined || typeof raw.parentWorkspaceId === "string") &&
+     typeof raw.workspaceDirectory === "string" &&
+@@ -542,6 +543,7 @@ function parseStoredProject(payload: string, expectedId: string): StoredProject
+     typeof raw.projectDisplayName !== "string" ||
+     !isNullableString(raw.projectCustomName) ||
+     !isNullableString(raw.projectCustomIconRevision) ||
++    (raw.projectGroupName !== undefined && !isNullableString(raw.projectGroupName)) ||
+     typeof raw.projectRootPath !== "string" ||
+     typeof raw.projectKind !== "string" ||
+     !PROJECT_KINDS.has(raw.projectKind)
+@@ -989,6 +991,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
      projectDisplayName: workspace.projectDisplayName,
      projectCustomName: workspace.projectCustomName ?? null,
      projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
@@ -76,7 +76,7 @@ index 054457470b..0d8435ef1c 100644
      projectRootPath: workspace.projectRootPath,
      workspaceDirectory: workspace.workspaceDirectory,
      worktreeSlug: workspace.worktreeSlug,
-@@ -914,6 +917,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
+@@ -1036,6 +1039,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
      projectDisplayName: project.projectDisplayName,
      projectCustomName: project.projectCustomName,
      projectCustomIconRevision: project.projectCustomIconRevision ?? null,
@@ -85,10 +85,10 @@ index 054457470b..0d8435ef1c 100644
      projectRootPath: project.projectRootPath,
      projectKind: project.projectKind,
 diff --git a/packages/app/src/stores/session-store.ts b/packages/app/src/stores/session-store.ts
-index ff327dc203..7df94c4d9c 100644
+index a98287e1d..39401c006 100644
 --- a/packages/app/src/stores/session-store.ts
 +++ b/packages/app/src/stores/session-store.ts
-@@ -130,6 +130,7 @@ export interface WorkspaceDescriptor {
+@@ -136,6 +136,7 @@ export interface WorkspaceDescriptor {
    projectDisplayName: string | null;
    projectCustomName?: string | null;
    projectCustomIconRevision?: string | null;
@@ -96,7 +96,7 @@ index ff327dc203..7df94c4d9c 100644
    projectRootPath: string | null;
    workspaceDirectory: string;
    worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
-@@ -195,6 +196,7 @@ export function normalizeWorkspaceDescriptor(
+@@ -201,6 +202,7 @@ export function normalizeWorkspaceDescriptor(
      projectDisplayName: payload.projectDisplayName,
      projectCustomName: payload.projectCustomName ?? null,
      projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
@@ -104,7 +104,7 @@ index ff327dc203..7df94c4d9c 100644
      projectRootPath: payload.projectRootPath,
      // Canonicalize the workspace directory once, at the store boundary, so every
      // consumer can read workspace.workspaceDirectory directly. Empty means "no
-@@ -235,6 +237,7 @@ export interface ProjectDescriptor {
+@@ -241,6 +243,7 @@ export interface ProjectDescriptor {
    projectDisplayName: string;
    projectCustomName: string | null;
    projectCustomIconRevision?: string | null;
@@ -112,7 +112,7 @@ index ff327dc203..7df94c4d9c 100644
    projectIconRevision?: string;
    projectRootPath: string;
    projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
-@@ -249,6 +252,7 @@ export function normalizeProjectDescriptor(
+@@ -255,6 +258,7 @@ export function normalizeProjectDescriptor(
      projectDisplayName: payload.projectDisplayName,
      projectCustomName: payload.projectCustomName ?? null,
      projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
@@ -121,10 +121,10 @@ index ff327dc203..7df94c4d9c 100644
      projectRootPath: payload.projectRootPath,
      projectKind: payload.projectKind,
 diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
-index 007cf753e0..e8349609e3 100644
+index 158287e31..e2aac2b8d 100644
 --- a/packages/client/src/daemon-client-core.ts
 +++ b/packages/client/src/daemon-client-core.ts
-@@ -4307,6 +4307,17 @@ export class DaemonClientCore {
+@@ -4752,6 +4752,17 @@ export class DaemonClientCore {
      return { customName: payload.customName };
    }
  
@@ -144,7 +144,7 @@ index 007cf753e0..e8349609e3 100644
      source: ProjectIconSource,
 diff --git a/packages/client/src/daemon-client.project-groups.test.ts b/packages/client/src/daemon-client.project-groups.test.ts
 new file mode 100644
-index 0000000000..3aca0869d7
+index 000000000..3aca0869d
 --- /dev/null
 +++ b/packages/client/src/daemon-client.project-groups.test.ts
 @@ -0,0 +1,118 @@
@@ -267,7 +267,7 @@ index 0000000000..3aca0869d7
 +  });
 +});
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index c75878860a..be6586b979 100644
+index 503b76b91..691289268 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
 @@ -1,4 +1,9 @@
@@ -280,7 +280,7 @@ index c75878860a..be6586b979 100644
  import {
    AgentQueueCollection,
    ArchivedAgentHead,
-@@ -4125,6 +4130,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+@@ -4386,6 +4391,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
    CloseItemsRequestMessageSchema,
    UpdateAgentRequestMessageSchema,
    ProjectRenameRequestSchema,
@@ -288,7 +288,7 @@ index c75878860a..be6586b979 100644
    ProjectIconSetRequestSchema,
    ProjectRemoveRequestSchema,
    WorkspaceTitleSetRequestSchema,
-@@ -4687,6 +4693,7 @@ export const ServerInfoStatusPayloadSchema = z
+@@ -4979,6 +4985,7 @@ export const ServerInfoStatusPayloadSchema = z
          projectRemove: z.boolean().optional(),
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: z.boolean().optional(),
@@ -296,7 +296,7 @@ index c75878860a..be6586b979 100644
          // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
          worktreeRestore: z.boolean().optional(),
          // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
-@@ -5142,6 +5149,7 @@ export const WorkspaceDescriptorPayloadSchema = z
+@@ -5449,6 +5456,7 @@ export const WorkspaceDescriptorPayloadSchema = z
      // Identifies the project's stored custom icon; null means automatic.
      // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
      projectCustomIconRevision: z.string().nullable().optional(),
@@ -304,7 +304,7 @@ index c75878860a..be6586b979 100644
      projectRootPath: z.string().nullable(),
      workspaceDirectory: z.string().optional(),
      // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
-@@ -5353,6 +5361,7 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
+@@ -5662,6 +5670,7 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
    projectCustomName: z.string().nullable().optional(),
    // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
    projectCustomIconRevision: z.string().nullable().optional(),
@@ -312,7 +312,7 @@ index c75878860a..be6586b979 100644
    // Fingerprints the effective icon, including automatic discovery and the
    // absence of an icon. Clients may persist icon results against this value.
    // COMPAT(projectIconCache): added in v0.2.7, remove optional after 2027-02-12.
-@@ -8785,6 +8794,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+@@ -9219,6 +9228,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
    AgentRewindResponseMessageSchema,
    UpdateAgentResponseMessageSchema,
    ProjectRenameResponseSchema,
@@ -322,7 +322,7 @@ index c75878860a..be6586b979 100644
    WorkspaceTitleSetResponseSchema,
 diff --git a/packages/protocol/src/project-groups.test.ts b/packages/protocol/src/project-groups.test.ts
 new file mode 100644
-index 0000000000..c1c6574104
+index 000000000..c1c657410
 --- /dev/null
 +++ b/packages/protocol/src/project-groups.test.ts
 @@ -0,0 +1,89 @@
@@ -417,7 +417,7 @@ index 0000000000..c1c6574104
 +});
 diff --git a/packages/protocol/src/project-groups.ts b/packages/protocol/src/project-groups.ts
 new file mode 100644
-index 0000000000..189826dd9f
+index 000000000..189826dd9
 --- /dev/null
 +++ b/packages/protocol/src/project-groups.ts
 @@ -0,0 +1,28 @@
@@ -450,10 +450,10 @@ index 0000000000..189826dd9f
 +export type ProjectGroupSetRequest = z.infer<typeof ProjectGroupSetRequestSchema>;
 +export type ProjectGroupSetResponse = z.infer<typeof ProjectGroupSetResponseSchema>;
 diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
-index c4014edac8..ed59843a76 100644
+index 145eb636a..9cdb2c1c3 100644
 --- a/packages/server/src/server/authorization/operation-permissions.ts
 +++ b/packages/server/src/server/authorization/operation-permissions.ts
-@@ -187,6 +187,7 @@ const INBOUND_PERMISSION = {
+@@ -224,6 +224,7 @@ const INBOUND_PERMISSION = {
    "project.create_directory.request": "workspace.manage",
    "project.github.clone.request": "workspace.manage",
    "project.icon.get.request": "workspace.read",
@@ -461,7 +461,7 @@ index c4014edac8..ed59843a76 100644
    "project.icon.set.request": "workspace.manage",
    "project.list.request": ["workspace.read", "hub.execute"],
    "project.suggestions.request": "workspace.read",
-@@ -483,6 +484,7 @@ const OUTBOUND_PERMISSION = {
+@@ -548,6 +549,7 @@ const OUTBOUND_PERMISSION = {
    "project.create_directory.response": "workspace.manage",
    "project.github.clone.response": "workspace.manage",
    "project.icon.get.response": "workspace.read",
@@ -471,7 +471,7 @@ index c4014edac8..ed59843a76 100644
    "project.suggestions.response": "workspace.read",
 diff --git a/packages/server/src/server/project-groups.test.ts b/packages/server/src/server/project-groups.test.ts
 new file mode 100644
-index 0000000000..7b492ec726
+index 000000000..7b492ec72
 --- /dev/null
 +++ b/packages/server/src/server/project-groups.test.ts
 @@ -0,0 +1,230 @@
@@ -707,7 +707,7 @@ index 0000000000..7b492ec726
 +});
 diff --git a/packages/server/src/server/project-groups.ts b/packages/server/src/server/project-groups.ts
 new file mode 100644
-index 0000000000..4fb90c38c2
+index 000000000..4fb90c38c
 --- /dev/null
 +++ b/packages/server/src/server/project-groups.ts
 @@ -0,0 +1,46 @@
@@ -758,10 +758,10 @@ index 0000000000..4fb90c38c2
 +  }
 +}
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index c83cec6139..5ac34fe762 100644
+index 80e5bd640..8cf1867e1 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -154,6 +154,7 @@ import type {
+@@ -177,6 +177,7 @@ import type {
    WorkspaceGitSnapshotOptions,
  } from "./workspace-git-service.js";
  import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
@@ -769,7 +769,7 @@ index c83cec6139..5ac34fe762 100644
  import {
    CLIENT_SHUTDOWN_RPC_REASON,
    normalizeClientRestartRpcReason,
-@@ -4261,6 +4262,8 @@ export class Session {
+@@ -4541,6 +4542,8 @@ export class Session {
          return this.handleWorkspaceLabelDelete(msg);
        case "workspace.label.delete.inspect.request":
          return this.handleWorkspaceLabelDeleteInspection(msg);
@@ -778,7 +778,7 @@ index c83cec6139..5ac34fe762 100644
        default:
          return undefined;
      }
-@@ -7672,6 +7675,7 @@ export class Session {
+@@ -8080,6 +8083,7 @@ export class Session {
          : result.workspace.projectId,
        projectCustomName: projectRecord?.customName ?? null,
        projectCustomIconRevision: projectRecord?.customIconRevision ?? null,
@@ -786,7 +786,7 @@ index c83cec6139..5ac34fe762 100644
        projectRootPath: projectRecord?.rootPath ?? result.repoRoot,
        workspaceDirectory: result.workspace.cwd,
        setupStatus: this.workspaceSetupObservation.status(result.workspace),
-@@ -7958,6 +7962,7 @@ export class Session {
+@@ -8209,6 +8213,7 @@ export class Session {
        projectDisplayName: resolveProjectDisplayName(project),
        projectCustomName: project.customName ?? null,
        projectCustomIconRevision: project.customIconRevision ?? null,
@@ -795,10 +795,10 @@ index c83cec6139..5ac34fe762 100644
        projectRootPath: project.rootPath,
        projectKind: project.kind,
 diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
-index 78ea5d9cf4..a33435967c 100644
+index b49c6b005..170651068 100644
 --- a/packages/server/src/server/session/session-scope-guard.ts
 +++ b/packages/server/src/server/session/session-scope-guard.ts
-@@ -604,6 +604,7 @@ export const INBOUND_SCOPE_CHECKERS: {
+@@ -669,6 +669,7 @@ export const INBOUND_SCOPE_CHECKERS: {
      ctx.allowsRawPath(msg.targetDirectory)
        ? ALLOW
        : deny("Clone target directory is outside session scope"),
@@ -806,7 +806,7 @@ index 78ea5d9cf4..a33435967c 100644
    "project.icon.get.request": loc,
    "project.icon.set.request": loc,
    "project.list.request": "unrestricted",
-@@ -1087,6 +1088,7 @@ const OUTBOUND_FILTERS: {
+@@ -1179,6 +1180,7 @@ const OUTBOUND_FILTERS: {
    "project.add.response": "unrestricted",
    "project.create_directory.response": "unrestricted",
    "project.github.clone.response": "unrestricted",
@@ -815,10 +815,10 @@ index 78ea5d9cf4..a33435967c 100644
    "project.icon.set.response": "unrestricted",
    "project.list.response": (msg, ctx) => ({
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 56440804f4..5fa809f903 100644
+index 94ae4cdf1..e0dd6aff2 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -2769,6 +2769,7 @@ export class VoiceAssistantWebSocketServer {
+@@ -3813,6 +3813,7 @@ export class VoiceAssistantWebSocketServer {
          projectRemove: true,
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: true,
@@ -827,10 +827,10 @@ index 56440804f4..5fa809f903 100644
          projectList: true,
          // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
 diff --git a/packages/server/src/server/workspace-directory.ts b/packages/server/src/server/workspace-directory.ts
-index 348bc64c01..c0df232c0e 100644
+index 9c2cc1a35..565e81100 100644
 --- a/packages/server/src/server/workspace-directory.ts
 +++ b/packages/server/src/server/workspace-directory.ts
-@@ -994,6 +994,7 @@ export class WorkspaceDirectory {
+@@ -1015,6 +1015,7 @@ export class WorkspaceDirectory {
          projectDisplayName: resolveProjectDisplayName(project),
          projectCustomName: project.customName ?? null,
          projectCustomIconRevision: project.customIconRevision ?? null,
@@ -838,7 +838,7 @@ index 348bc64c01..c0df232c0e 100644
          projectRootPath: project.rootPath,
          projectKind: project.kind,
        }));
-@@ -1644,6 +1645,7 @@ function resolveDescriptorProjectFields(
+@@ -1665,6 +1666,7 @@ function resolveDescriptorProjectFields(
        : workspace.projectId,
      projectCustomName: resolvedProjectRecord?.customName ?? null,
      projectCustomIconRevision: resolvedProjectRecord?.customIconRevision ?? null,
@@ -847,10 +847,10 @@ index 348bc64c01..c0df232c0e 100644
      projectKind: ((resolvedProjectRecord?.kind ?? "directory") === "git" ? "git" : "non_git") as
        | "git"
 diff --git a/packages/server/src/server/workspace-registry.ts b/packages/server/src/server/workspace-registry.ts
-index 45d254f917..b1429102cc 100644
+index 576d93654..3f280cc5f 100644
 --- a/packages/server/src/server/workspace-registry.ts
 +++ b/packages/server/src/server/workspace-registry.ts
-@@ -49,6 +49,7 @@ const PersistedProjectRecordSchema = z.object({
+@@ -47,6 +47,7 @@ const PersistedProjectRecordSchema = z.object({
      .nullable()
      .optional()
      .transform((value) => value ?? null),
