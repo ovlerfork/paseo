@@ -21,7 +21,7 @@ at most once a day.
 Archiving a parent detaches children in other workspaces. They now keep a
 label with the former parent, so they still count below it.
 ---
- .../app/src/components/agent-tree-usage.tsx   | 355 ++++++++++++++
+ .../app/src/components/agent-tree-usage.tsx   | 361 ++++++++++++++
  .../src/components/agent-tree-usage.utils.ts  |  34 ++
  .../context-window-details.browser.test.tsx   | 229 ++++++++-
  .../src/components/context-window-details.tsx |  10 +-
@@ -76,7 +76,7 @@ label with the former parent, so they still count below it.
  packages/server/src/server/session.ts         |  36 ++
  .../src/server/session/session-scope-guard.ts |   2 +
  .../server/src/server/websocket-server.ts     |   2 +
- 55 files changed, 3138 insertions(+), 51 deletions(-)
+ 55 files changed, 3144 insertions(+), 51 deletions(-)
  create mode 100644 packages/app/src/components/agent-tree-usage.tsx
  create mode 100644 packages/app/src/components/agent-tree-usage.utils.ts
  create mode 100644 packages/app/src/components/use-agent-tree-usage.ts
@@ -94,10 +94,10 @@ label with the former parent, so they still count below it.
 
 diff --git a/packages/app/src/components/agent-tree-usage.tsx b/packages/app/src/components/agent-tree-usage.tsx
 new file mode 100644
-index 0000000000..339c121b52
+index 0000000000..d7b817b60c
 --- /dev/null
 +++ b/packages/app/src/components/agent-tree-usage.tsx
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,361 @@
 +import type { AgentTreeUsagePayload } from "@getpaseo/client/internal/daemon-client";
 +import type { AgentUsageAmounts } from "@getpaseo/protocol/messages";
 +import { useCallback } from "react";
@@ -240,10 +240,10 @@ index 0000000000..339c121b52
 +      <Text style={styles.label} numberOfLines={1}>
 +        {label}
 +      </Text>
++      {children}
 +      <Text style={styles.value} numberOfLines={1}>
 +        {value}
 +      </Text>
-+      {children}
 +    </View>
 +  );
 +}
@@ -353,9 +353,15 @@ index 0000000000..339c121b52
 +          />
 +          <NameAndAgents name={name} agents={agents} />
 +          <Text style={styles.cost}>{formatTreeCost(usage.costUsd)}</Text>
-+          <View style={styles.arrow}>{canOpen ? <Chevron open={open} /> : null}</View>
 +        </View>
-+        <Text style={[styles.note, styles.indented]}>{formatTreeTokens(usage)}</Text>
++        <View style={[styles.rowHead, styles.indented]}>
++          <Text style={styles.tokens}>{formatTreeTokens(usage)}</Text>
++          {canOpen ? (
++            <View style={styles.arrow}>
++              <Chevron open={open} />
++            </View>
++          ) : null}
++        </View>
 +      </PressHighlight>
 +      {open ? children : null}
 +    </View>
@@ -379,8 +385,6 @@ index 0000000000..339c121b52
 +      <View style={styles.rowHead}>
 +        <NameAndAgents name={name} agents={agents} muted />
 +        <Text style={styles.cost}>{formatTreeCost(usage.costUsd)}</Text>
-+        {/* Keeps the costs in one column with the providers', which end in an arrow. */}
-+        {nested ? <View style={styles.arrow} /> : null}
 +      </View>
 +      <Text style={styles.note}>{formatTreeTokens(usage)}</Text>
 +    </View>
@@ -436,8 +440,8 @@ index 0000000000..339c121b52
 +    rows: { gap: theme.spacing[1.5], borderRadius: theme.borderRadius.md },
 +    pressed: { backgroundColor: theme.colors.surface2 },
 +    summaryRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
-+    label: { ...muted, flexShrink: 1, marginRight: theme.spacing[6] },
-+    value: { ...number, flex: 1 },
++    label: { ...muted, flexShrink: 1 },
++    value: { ...number, flex: 1, marginLeft: theme.spacing[4] },
 +    details: { gap: theme.spacing[2] },
 +    note: muted,
 +    group: { gap: theme.spacing[2] },
@@ -450,7 +454,9 @@ index 0000000000..339c121b52
 +    modelName: { ...muted, flexShrink: 1 },
 +    agents: { ...muted, fontVariant: ["tabular-nums"] },
 +    cost: number,
-+    arrow: { width: CHEVRON_SIZE, alignItems: "center" },
++    tokens: { ...muted, flex: 1 },
++    // The chevron's strokes stop short of its box; this brings them to the edge of the numbers.
++    arrow: { marginRight: -theme.spacing[1] },
 +  };
 +});
 diff --git a/packages/app/src/components/agent-tree-usage.utils.ts b/packages/app/src/components/agent-tree-usage.utils.ts
