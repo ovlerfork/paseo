@@ -3091,6 +3091,14 @@ export const ptBR: TranslationResources = {
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Custo da sessão {{cost}}",
     accessibility: "Janela de contexto {{percentage}}% usada",
+    tree: {
+      title: "Subagentes",
+      counts: "{{direct}} diretos · {{total}} no total",
+      tokens: "Tokens",
+      cost: "Custo",
+      withoutUsage: "{{count}} sem dados de uso",
+      totalWithSession: "Total com esta sessão",
+    },
   },
   review: {
     feedback: {

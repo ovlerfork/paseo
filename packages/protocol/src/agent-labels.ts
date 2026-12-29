@@ -1,6 +1,11 @@
 import type { AgentAddress } from "./addresses.js";
 export const PARENT_SERVER_ID_LABEL = "paseo.parent-server-id";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+/**
+ * The parent of an agent that archiving this parent detached. It is no parent any more, but what
+ * the agent used still counts for it.
+ */
+export const FORMER_PARENT_AGENT_ID_LABEL = "paseo.former-parent-agent-id";
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 
 export function getOpenAgentTabLabel(clientId: string): string {
