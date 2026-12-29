@@ -43,6 +43,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
+  FORMER_PARENT_AGENT_ID_LABEL,
   PARENT_AGENT_ID_LABEL,
   PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
@@ -108,6 +109,8 @@ import {
   normalizeThinkingOptionId,
   toStoredAgentRecord,
 } from "./agent-projections.js";
+import type { AgentTreeUsage, AgentUsageLedger, CodexUsage } from "./agent-usage/index.js";
+import { codexSessionMetrics } from "./providers/turn-metrics.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -818,6 +821,7 @@ export interface AgentManagerOptions {
   providerDefinitions?: ProviderEnabledMap;
   idFactory?: () => string;
   registry?: AgentStorage;
+  usage?: AgentUsageLedger;
   onAgentAttention?: AgentAttentionCallback;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
@@ -1434,9 +1438,21 @@ function shouldDetachFromArchivedParent(
   return isCrossWorkspace || hasOpenAgentTab(child.labels);
 }
 
-function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
+function hasAnyParentLabel(labels: Record<string, string>): boolean {
+  return Boolean(
+    getParentAgentIdFromLabels(labels) ||
+    labels[PARENT_SERVER_ID_LABEL] ||
+    labels[FORMER_PARENT_AGENT_ID_LABEL],
+  );
+}
+
+function detachedAgentLabelPatch(
+  labels: Record<string, string>,
+  formerParentAgentId: string | null,
+): AgentLabelPatch {
   const patch: AgentLabelPatch = {
     [PARENT_AGENT_ID_LABEL]: null,
+    [FORMER_PARENT_AGENT_ID_LABEL]: formerParentAgentId,
     [PARENT_SERVER_ID_LABEL]: null,
   };
   for (const label of Object.keys(labels)) {
@@ -1659,6 +1675,7 @@ export class AgentManager {
   private readonly usageListeners = new Set<UsageObservedListener>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
+  private readonly usage?: AgentUsageLedger;
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
@@ -1730,6 +1747,8 @@ export class AgentManager {
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
+    this.usage = options.usage;
+    this.followCodexUsage();
     this.onAgentAttention = options?.onAgentAttention;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
@@ -4812,7 +4831,7 @@ export class AgentManager {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
-          const detached = await this.detachAgentUnlocked(currentChild.id);
+          const detached = await this.detachAgentUnlocked(currentChild.id, parentAgentId);
           if (!detached.live) {
             this.dispatchStoredAgentUpdated(detached.record);
           }
@@ -5441,7 +5460,11 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, () => this.detachAgentUnlocked(agentId));
   }
 
-  private async detachAgentUnlocked(agentId: string): Promise<{
+  /** `formerParentAgentId` is the parent whose archiving detaches the agent, if that is why. */
+  private async detachAgentUnlocked(
+    agentId: string,
+    formerParentAgentId: string | null = null,
+  ): Promise<{
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
@@ -5450,8 +5473,7 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       const previousParentAgentId = getParentAgentIdFromLabels(liveAgent.labels);
-      const hasParentServer = Boolean(liveAgent.labels[PARENT_SERVER_ID_LABEL]);
-      if (!previousParentAgentId && !hasParentServer) {
+      if (!hasAnyParentLabel(liveAgent.labels)) {
         await this.persistSnapshot(liveAgent);
         const record = await registry.get(agentId);
         if (!record) {
@@ -5460,7 +5482,10 @@ export class AgentManager {
         return { record, live: true, previousParentAgentId: null };
       }
 
-      const { record } = await this.writeLabels(agentId, detachedAgentLabelPatch(liveAgent.labels));
+      const { record } = await this.writeLabels(
+        agentId,
+        detachedAgentLabelPatch(liveAgent.labels, formerParentAgentId),
+      );
       if (!record) {
         throw new Error(`Agent not found in storage after detach: ${agentId}`);
       }
@@ -5473,12 +5498,14 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
     const previousParentAgentId = getParentAgentIdFromLabels(record.labels);
-    const hasParentServer = Boolean(record.labels?.[PARENT_SERVER_ID_LABEL]);
-    if (!previousParentAgentId && !hasParentServer) {
+    if (!hasAnyParentLabel(record.labels)) {
       return { record, live: false, previousParentAgentId: null };
     }
 
-    const result = await this.writeLabels(agentId, detachedAgentLabelPatch(record.labels));
+    const result = await this.writeLabels(
+      agentId,
+      detachedAgentLabelPatch(record.labels, formerParentAgentId),
+    );
     if (!result.record) {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
@@ -8673,10 +8700,7 @@ export class AgentManager {
       this.publishProviderSubagent(update);
       return;
     }
-    if (event.type === "usage_observed") {
-      for (const listener of this.usageListeners) listener(agent.id, event);
-      return;
-    }
+    if (this.observeUsage(agent.id, event)) return;
     if (event.type === "command_finished") {
       this.refreshWorkspaceAfterCommand(agent.id, event.command);
       return;
@@ -9122,6 +9146,55 @@ export class AgentManager {
       },
       "agent.manager.handle_stream_event.end",
     );
+  }
+
+  /** Handles the events that only say what was used. Clients do not get them. */
+  private observeUsage(agentId: string, event: AgentStreamEvent): boolean {
+    if (event.type === "usage_observed") {
+      for (const listener of this.usageListeners) listener(agentId, event);
+      return true;
+    }
+    if (event.type !== "usage_spent") return false;
+    const recorded = this.usage?.record(agentId, event).catch((error: unknown) => {
+      this.logger.warn({ err: error, agentId }, "Failed to record what the agent used");
+    });
+    if (recorded) this.trackBackgroundTask(recorded);
+    return true;
+  }
+
+  private followCodexUsage(): void {
+    this.usage?.onCodexUsage((agentId, usage) => {
+      // Archiving reads a record and writes it whole; the lane keeps the two apart.
+      const shown = this.runLifecycleMutation(agentId, () =>
+        this.showCodexUsage(agentId, usage),
+      ).catch((error: unknown) => {
+        this.logger.warn({ err: error, agentId }, "Failed to show what the agent used");
+      });
+      this.trackBackgroundTask(shown);
+    });
+  }
+
+  /** Codex has no session metrics of its own, so it shows the daemon's sums. */
+  private async showCodexUsage(agentId: string, usage: CodexUsage): Promise<void> {
+    const live = this.agents.get(agentId);
+    if (live) {
+      if (live.provider !== "codex") return;
+      live.sessionMetrics = codexSessionMetrics(usage, live.sessionMetrics);
+      this.emitState(live);
+      return;
+    }
+    const registry = this.registry;
+    if (!registry) return;
+    const record = await registry.get(agentId);
+    if (record?.provider !== "codex") return;
+    await registry.setSessionMetrics(agentId, codexSessionMetrics(usage, record.sessionMetrics));
+    const updated = await registry.get(agentId);
+    if (updated) this.dispatchStoredAgentUpdated(updated);
+  }
+
+  /** What the agents below this one used. Null for an unknown agent. */
+  readTreeUsage(agentId: string): AgentTreeUsage | null {
+    return this.usage?.readTree(agentId) ?? null;
   }
 
   private onStreamModeChanged(
