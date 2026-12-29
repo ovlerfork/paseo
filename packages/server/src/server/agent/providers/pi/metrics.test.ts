@@ -285,6 +285,15 @@ describe("Pi metrics through the session", () => {
       { label: "Cache", value: "75%", tone: "ok" },
       { label: "Cost", value: "$0.024" },
     ]);
+    const spent = {
+      model: "anthropic/claude-sonnet",
+      tokens: { input: 1_000, output: 600, cacheRead: 3_000, cacheWrite: 0 },
+      costUsd: 0.012,
+    };
+    expect(events.filter((event) => event.type === "usage_spent")).toEqual([
+      { type: "usage_spent", provider: "pi", spent: [spent] },
+      { type: "usage_spent", provider: "pi", spent: [spent] },
+    ]);
     await expect
       .poll(() => lastEvent(events, "session_metrics_updated"))
       .toMatchObject({
