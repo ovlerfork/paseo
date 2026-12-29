@@ -128,7 +128,12 @@ import type {
 } from "./rpc-types.js";
 import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
 import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
-import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
+import {
+  type MeasuredStep,
+  measuredTurnMetrics,
+  qualifiedModelId,
+  TurnMeter,
+} from "../turn-metrics.js";
 import {
   renderPiPaseoToolsExtensionBridge,
   startPiPaseoToolBridge,
@@ -2707,6 +2712,19 @@ export class PiRpcAgentSession implements AgentSession {
     }
   }
 
+  private emitSpent(
+    reply: Extract<PiAgentMessage, { role: "assistant" }>,
+    step: MeasuredStep,
+  ): void {
+    if (!step.tokens) return;
+    const { tokens, costUsd } = step;
+    this.emit({
+      type: "usage_spent",
+      provider: this.provider,
+      spent: [{ model: qualifiedModelId(reply), tokens, costUsd }],
+    });
+  }
+
   private handleMessageEnd(
     event: Extract<PiAgentSessionEvent, { type: "message_end" }>,
     turnId: string | undefined,
@@ -2718,6 +2736,7 @@ export class PiRpcAgentSession implements AgentSession {
       if (step) {
         this.turnMeter.step(step, Date.now());
         this.lastReply = step;
+        this.emitSpent(event.message, step);
       }
       return;
     }

@@ -366,6 +366,7 @@ describe("translation resources", () => {
 
     expect(matchingKeys).toEqual(
       [
+        "contextWindow.tree.tokens",
         "desktop.daemon.status.pid",
         "devices.auth.hub",
         "devices.kind.hub",
