@@ -3,6 +3,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { AgentUsage } from "@/usage";
+import { AgentTreeUsageBlock } from "./agent-tree-usage";
 import { formatTokenCount } from "./context-window-meter.utils";
 import { MetricsList } from "./metrics-list";
 
@@ -19,13 +20,17 @@ interface ContextWindowDetailsProps {
   sessionMetrics: AgentMetric[];
   /** The hover card and tooltip title themselves; the sheet's header carries the title instead. */
   showTitle: boolean;
-  /** Whether the usage cards have a Refresh button; without one they show their freshness. */
+  /**
+   * Whether the surface takes presses: the usage cards then have a Refresh button, without one they
+   * show their freshness, and the agents below the session can be opened.
+   */
   refreshable: boolean;
 }
 
 /**
  * What the context window meter opens: how full the window is, what the provider reports about the
- * session, then the usage of the agent's account. The desktop hover card, the native wide tooltip, and the compact sheet all render it.
+ * session, what the agents below it used, then the usage of the agent's account. The desktop hover
+ * card, the native wide tooltip, and the compact sheet all render it.
  */
 export function ContextWindowDetails({
   serverId,
@@ -64,6 +69,7 @@ export function ContextWindowDetails({
         ) : null}
       </View>
       {sessionMetrics.length > 0 ? <MetricsList metrics={sessionMetrics} /> : null}
+      <AgentTreeUsageBlock serverId={serverId} agentId={agentId} expandable={refreshable} />
       <AgentUsage serverId={serverId} agentId={agentId} refreshable={refreshable} />
     </>
   );
