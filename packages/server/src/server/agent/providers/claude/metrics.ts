@@ -1,6 +1,8 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentMetric } from "../../agent-sdk-types.js";
+import type { AgentMetric, SpentUsage } from "../../agent-sdk-types.js";
 import { formatMetricDuration } from "../metrics.js";
+import { type ClaudeModelTotals, readClaudeModelUsage } from "./cost-state.js";
+import { resolveObservedClaudeModelId } from "./models.js";
 import { cacheMetric, costMetric, type MeasuredTokens, tokensMetric } from "../turn-metrics.js";
 
 /**
@@ -57,10 +59,45 @@ export interface ClaudeResultMetrics {
  */
 export class ClaudeResultMeter {
   private totalCostUsd: number | null = null;
+  /** The totals already counted as spent, or the ones a new query counts on from. */
+  private counted: ClaudeModelTotals | Promise<ClaudeModelTotals> = new Map();
 
   /** A new query() may start its running total from a saved one, so no change is known yet. */
-  queryStarted(): void {
+  queryStarted(restored: ClaudeModelTotals | Promise<ClaudeModelTotals> = new Map()): void {
     this.totalCostUsd = null;
+    this.counted = restored;
+  }
+
+  /** What the session spent since the last result. Unlike a turn's cost, no result is left out. */
+  async spent(result: SDKResultMessage): Promise<SpentUsage[]> {
+    const totals = readClaudeModelUsage(result.modelUsage);
+    // A crashed run reports nothing; keep counting from the last real totals.
+    if (!totals || totals.size === 0) return [];
+    const counted = this.counted;
+    this.counted = totals;
+    const before = await counted;
+    // Totals that fell began again from nothing, for example in a Claude Code without them.
+    const continues = Array.from(before).every(([model, { tokens }]) => {
+      const now = totals.get(model)?.tokens;
+      return now && now.input >= tokens.input && now.output >= tokens.output;
+    });
+    return Array.from(totals.values()).flatMap(({ model, tokens, costUsd }) => {
+      const earlier = continues ? before.get(model!) : undefined;
+      const spent = {
+        input: tokens.input - (earlier?.tokens.input ?? 0),
+        output: tokens.output - (earlier?.tokens.output ?? 0),
+        cacheRead: tokens.cacheRead - (earlier?.tokens.cacheRead ?? 0),
+        cacheWrite: tokens.cacheWrite - (earlier?.tokens.cacheWrite ?? 0),
+      };
+      if (Object.values(spent).every((count) => count === 0)) return [];
+      return [
+        {
+          model: resolveObservedClaudeModelId(model),
+          tokens: spent,
+          costUsd: costUsd === null ? null : costUsd - (earlier?.costUsd ?? 0),
+        },
+      ];
+    });
   }
 
   observe(result: SDKResultMessage, model: string | null): ClaudeResultMetrics {
