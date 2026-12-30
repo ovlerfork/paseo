@@ -89,7 +89,7 @@ index c6f0b955d..f3abc0b68 100644
    const session = await createSession();
    const internal: SessionStateInternals = asInternals(session);
 diff --git a/packages/server/src/server/agent/providers/claude/agent.ts b/packages/server/src/server/agent/providers/claude/agent.ts
-index 4631dd48f..714a73fd7 100644
+index c9e1db79c..2d8124f34 100644
 --- a/packages/server/src/server/agent/providers/claude/agent.ts
 +++ b/packages/server/src/server/agent/providers/claude/agent.ts
 @@ -80,6 +80,7 @@ import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
@@ -109,7 +109,7 @@ index 4631dd48f..714a73fd7 100644
    private readonly resultMeter = new ClaudeResultMeter();
    private compactionMarkerOpen = false;
    private queryRestartNeeded = false;
-@@ -5500,16 +5503,26 @@ class ClaudeAgentSession implements AgentSession {
+@@ -5501,16 +5504,26 @@ class ClaudeAgentSession implements AgentSession {
    }
  
    /**
@@ -774,7 +774,7 @@ index 000000000..7d6192f90
 +  });
 +}
 diff --git a/packages/server/src/server/plugins/usage-sources/index.ts b/packages/server/src/server/plugins/usage-sources/index.ts
-index b0bfe348c..b9905fccb 100644
+index 019d113ff..150a6fd33 100644
 --- a/packages/server/src/server/plugins/usage-sources/index.ts
 +++ b/packages/server/src/server/plugins/usage-sources/index.ts
 @@ -20,6 +20,7 @@ import {
@@ -785,7 +785,7 @@ index b0bfe348c..b9905fccb 100644
  import { selectProviderUsageEnv } from "./provider-env.js";
  
  /** A session scope for a source that may not receive the provider's launch command. */
-@@ -236,6 +237,7 @@ export class UsageSourceRegistry {
+@@ -237,6 +238,7 @@ export class UsageSourceRegistry {
      private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
      private readonly deadlineMs = 20_000,
      private readonly discoveryTtlMs = 0,
@@ -793,7 +793,7 @@ index b0bfe348c..b9905fccb 100644
    ) {}
  
    register(source: UsageSource): void {
-@@ -358,10 +360,16 @@ export class UsageSourceRegistry {
+@@ -359,10 +361,16 @@ export class UsageSourceRegistry {
     * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
     * fetches them. An observation carries data only: it never fetches, so an agent's work never
     * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
@@ -812,7 +812,7 @@ index b0bfe348c..b9905fccb 100644
      const reports =
        this.listeners.size > 0 || this.byTarget.size > 0
          ? await this.observedReports(agentId, observation.sourceId)
-@@ -375,6 +383,87 @@ export class UsageSourceRegistry {
+@@ -376,6 +384,87 @@ export class UsageSourceRegistry {
      }
    }
  
@@ -900,7 +900,7 @@ index b0bfe348c..b9905fccb 100644
    private hasMergeableCache(sourceId: string): boolean {
      for (const [cacheKey, cached] of this.cache) {
        if (cached.entry.sourceId !== sourceId) continue;
-@@ -435,16 +524,38 @@ export class UsageSourceRegistry {
+@@ -436,16 +525,38 @@ export class UsageSourceRegistry {
      }
    }
  
@@ -944,7 +944,7 @@ index b0bfe348c..b9905fccb 100644
          const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
          this.cache.set(cacheKey, { ...cached, entry: next });
          this.successful.set(cacheKey, { fetchedAt: at, report });
-@@ -452,9 +563,8 @@ export class UsageSourceRegistry {
+@@ -453,9 +564,8 @@ export class UsageSourceRegistry {
        } else if (entry.report.status === "error") {
          const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
          if (!prior) continue;
@@ -955,7 +955,7 @@ index b0bfe348c..b9905fccb 100644
          const lastSuccessful = { fetchedAt: at, report };
          const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
          this.cache.set(cacheKey, { ...cached, entry: next });
-@@ -1483,7 +1593,7 @@ export class UsageSourceRegistry {
+@@ -1488,7 +1598,7 @@ export class UsageSourceRegistry {
        const fetchedAt = new Date(this.now()).toISOString();
        const outcome = await this.fetchWithFallback(known, discoveredReports);
        const completedMs = this.now();
@@ -964,7 +964,7 @@ index b0bfe348c..b9905fccb 100644
        const scheduled =
          known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
        const priorSuccessful = this.successful.get(cacheKey);
-@@ -1523,7 +1633,7 @@ export class UsageSourceRegistry {
+@@ -1528,7 +1638,7 @@ export class UsageSourceRegistry {
          if (entry.report.status === "available") {
            entry.successfulAt = completedAt;
          } else {
@@ -973,7 +973,7 @@ index b0bfe348c..b9905fccb 100644
          }
        }
        if (
-@@ -1601,6 +1711,10 @@ export class UsageSourceRegistry {
+@@ -1606,6 +1716,10 @@ export class UsageSourceRegistry {
        const nextCheck = Math.min(retryAt, graceExpiresAt);
        return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
      }
@@ -984,7 +984,7 @@ index b0bfe348c..b9905fccb 100644
      if (entry.report.status !== "error") return ttlMs;
      const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
      const backoff = Math.min(ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
-@@ -1787,10 +1901,17 @@ function replacePrefixed<T>(
+@@ -1792,10 +1906,17 @@ function replacePrefixed<T>(
    for (const [key, value] of entries) map.set(key, value);
  }
  
@@ -1002,7 +1002,7 @@ index b0bfe348c..b9905fccb 100644
  ): Extract<UsageReport, { status: "available" }> | null {
    let matched = false;
    const windows = report.windows.map((window) => {
-@@ -1806,6 +1927,11 @@ function mergeObservedReport(
+@@ -1811,6 +1932,11 @@ function mergeObservedReport(
        tone: update.tone ?? toneFromUsedPct(update.usedPct),
      };
    });

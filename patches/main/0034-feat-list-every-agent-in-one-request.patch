@@ -278,10 +278,10 @@ index 62b35cd9a..ac86f6ee3 100644
      return {
        type: "list",
 diff --git a/packages/client/src/daemon-client-core.ts b/packages/client/src/daemon-client-core.ts
-index 22ec16b64..2dab9d144 100644
+index e2aac2b8d..165dc818b 100644
 --- a/packages/client/src/daemon-client-core.ts
 +++ b/packages/client/src/daemon-client-core.ts
-@@ -42,7 +42,11 @@ import {
+@@ -65,7 +65,11 @@ import {
    type TimelineSubscription,
  } from "./connection/index.js";
  import { CreationClient } from "./creation/index.js";
@@ -294,7 +294,7 @@ index 22ec16b64..2dab9d144 100644
  import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
  import {
    type CollectionState,
-@@ -8160,6 +8164,35 @@ export class DaemonClientCore {
+@@ -8715,6 +8719,35 @@ export class DaemonClientCore {
      }
    }
  
@@ -331,10 +331,10 @@ index 22ec16b64..2dab9d144 100644
    async listCommands(agentId: string, requestId?: string): Promise<ListCommandsPayload>;
    async listCommands(
 diff --git a/packages/client/src/daemon-client.test.ts b/packages/client/src/daemon-client.test.ts
-index eda11319d..08ccb39c5 100644
+index b9e2eef3b..e70d712d3 100644
 --- a/packages/client/src/daemon-client.test.ts
 +++ b/packages/client/src/daemon-client.test.ts
-@@ -10227,6 +10227,54 @@ test.each([
+@@ -10905,6 +10905,54 @@ test.each([
    expect(supportsUsageReports(features)).toBe(expected);
  });
  
@@ -390,10 +390,10 @@ index eda11319d..08ccb39c5 100644
    const mock = createMockTransport();
    const client = new DaemonClient({
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index 77e467553..869ec1886 100644
+index f9ef2c97a..2ea2023f5 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
-@@ -1235,6 +1235,29 @@ export const AgentListItemPayloadSchema = z.object({
+@@ -1247,6 +1247,29 @@ export const AgentListItemPayloadSchema = z.object({
  
  export type AgentListItemPayload = z.infer<typeof AgentListItemPayloadSchema>;
  
@@ -423,7 +423,7 @@ index 77e467553..869ec1886 100644
  export type AgentStreamEventPayload = z.infer<typeof AgentStreamEventPayloadSchema>;
  
  export const RecentProviderSessionDescriptorPayloadSchema = z.object({
-@@ -2367,6 +2390,12 @@ export const ProviderUsageListRequestMessageSchema = z.object({
+@@ -2399,6 +2422,12 @@ export const ProviderUsageListRequestMessageSchema = z.object({
    requestId: z.string(),
  });
  
@@ -436,7 +436,7 @@ index 77e467553..869ec1886 100644
  export const UsageListReportsRequestMessageSchema = z.object({
    type: z.literal("usage.list_reports.request"),
    agentId: z.string().optional(),
-@@ -4395,6 +4424,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+@@ -4473,6 +4502,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
    ProviderInstallationUpdateSubscribeRequestMessageSchema,
    ProviderInstanceSecretsSetRequestMessageSchema,
    ProviderUsageListRequestMessageSchema,
@@ -444,7 +444,7 @@ index 77e467553..869ec1886 100644
    UsageListReportsRequestMessageSchema,
    ResumeAgentRequestMessageSchema,
    ImportAgentRequestMessageSchema,
-@@ -4896,6 +4926,8 @@ export const ServerInfoStatusPayloadSchema = z
+@@ -4987,6 +5017,8 @@ export const ServerInfoStatusPayloadSchema = z
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: z.boolean().optional(),
          projectGroups: z.boolean().optional(),
@@ -453,7 +453,7 @@ index 77e467553..869ec1886 100644
          // COMPAT(worktreeRestore): added in v0.1.97, drop the gate when floor >= v0.1.97
          worktreeRestore: z.boolean().optional(),
          // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
-@@ -8257,6 +8289,16 @@ export const UsageReportChangedStatusPayloadSchema = z.object({
+@@ -8442,6 +8474,16 @@ export const UsageReportChangedStatusPayloadSchema = z.object({
    report: UsageReportEntrySchema,
  });
  export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
@@ -470,7 +470,7 @@ index 77e467553..869ec1886 100644
  export const UsageListReportsUpdateMessageSchema = z.object({
    type: z.literal("usage.list_reports.update"),
    payload: z.object({ requestId: z.string(), report: UsageReportEntrySchema }),
-@@ -9128,6 +9170,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+@@ -9318,6 +9360,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
    ProviderInstallationUpdateProgressMessageSchema,
    ProviderInstallationUpdateClearedMessageSchema,
    ProviderUsageListResponseMessageSchema,
@@ -480,10 +480,10 @@ index 77e467553..869ec1886 100644
    UsageListReportsResponseMessageSchema,
    ListCommandsResponseSchema,
 diff --git a/packages/server/src/server/agent/agent-projections.ts b/packages/server/src/server/agent/agent-projections.ts
-index 0c8882e73..33f9589d5 100644
+index ee954fe7f..6e0709426 100644
 --- a/packages/server/src/server/agent/agent-projections.ts
 +++ b/packages/server/src/server/agent/agent-projections.ts
-@@ -2,9 +2,11 @@ import { isSameOrDescendantPath } from "../path-utils.js";
+@@ -3,9 +3,11 @@ import { compareUtf8Binary } from "../pagination/sortable-pager.js";
  import type {
    AgentListItemPayload,
    AgentSnapshotPayload,
@@ -495,7 +495,7 @@ index 0c8882e73..33f9589d5 100644
  import type {
    AgentCapabilityFlags,
    AgentOptionControl,
-@@ -524,6 +526,61 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
+@@ -525,6 +527,61 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
    };
  }
  
@@ -558,10 +558,10 @@ index 0c8882e73..33f9589d5 100644
    id: string;
    status: AgentSnapshotPayload["status"];
 diff --git a/packages/server/src/server/agent/agent-storage-table.ts b/packages/server/src/server/agent/agent-storage-table.ts
-index d2068e90f..fea1f6132 100644
+index 2681a8739..139e0965d 100644
 --- a/packages/server/src/server/agent/agent-storage-table.ts
 +++ b/packages/server/src/server/agent/agent-storage-table.ts
-@@ -506,6 +506,24 @@ export class AgentStorageTable {
+@@ -981,6 +981,24 @@ export class AgentStorageTable {
      );
    }
  
@@ -587,7 +587,7 @@ index d2068e90f..fea1f6132 100644
    writeIfChanged(record: StoredAgentRecord): boolean {
      const json = encodeAgentRecord(record);
 diff --git a/packages/server/src/server/agent/agent-storage.ts b/packages/server/src/server/agent/agent-storage.ts
-index 5470a6b4a..f111618f8 100644
+index adc211bf8..fc974a641 100644
 --- a/packages/server/src/server/agent/agent-storage.ts
 +++ b/packages/server/src/server/agent/agent-storage.ts
 @@ -1,3 +1,4 @@
@@ -595,9 +595,9 @@ index 5470a6b4a..f111618f8 100644
  import { z } from "zod";
  import type { Logger } from "pino";
  import type { JsonValue } from "@getpaseo/protocol/agent-types";
-@@ -23,6 +24,11 @@ import {
-   type AgentOrderBatch,
-   type AgentOrderQuery,
+@@ -26,6 +27,11 @@ import {
+   type AgentRowBatch,
+   type AgentRowQuery,
  } from "./agent-storage-table.js";
 +import {
 +  readArchivedAgentSummaries,
@@ -607,7 +607,7 @@ index 5470a6b4a..f111618f8 100644
  import type { ManagedAgent } from "./agent-manager.js";
  import {
    type AgentCapabilityFlags,
-@@ -35,6 +41,9 @@ import { AgentOwnerSchema, type DaemonAgentOwner } from "./agent-owner.js";
+@@ -38,6 +44,9 @@ import { AgentOwnerSchema, type DaemonAgentOwner } from "./agent-owner.js";
  import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
  import { foldFeatureValues } from "./option-controls.js";
  
@@ -617,7 +617,7 @@ index 5470a6b4a..f111618f8 100644
  const SERIALIZABLE_CONFIG_SCHEMA = z
    .object({
      modeId: z.string().nullable().optional(),
-@@ -341,6 +350,9 @@ export class AgentStorage {
+@@ -354,6 +363,9 @@ export class AgentStorage {
    /** Unarchived records. */
    private readonly active = new Map<string, StoredAgentRecord>();
    private readonly activeIdsByWorkspace = new Map<string, Set<string>>();
@@ -627,8 +627,8 @@ index 5470a6b4a..f111618f8 100644
    private readonly database: DaemonDatabase;
    private table: AgentStorageTable | null = null;
    private loadPromise: Promise<AgentStorageTable> | null = null;
-@@ -401,6 +413,52 @@ export class AgentStorage {
-     return table.readOrdered(query);
+@@ -439,6 +451,52 @@ export class AgentStorage {
+     return result;
    }
  
 +  /**
@@ -680,7 +680,7 @@ index 5470a6b4a..f111618f8 100644
    /** Archived records that still say a turn was under way, for startup to close. */
    async listArchivedMidTurn(): Promise<StoredAgentRecord[]> {
      const table = await this.load();
-@@ -539,8 +597,11 @@ export class AgentStorage {
+@@ -592,8 +650,11 @@ export class AgentStorage {
      // editing its record from editing the stored one. A record no read could parse, say from a
      // provider's stray value, is kept as written rather than failing the write.
      const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
@@ -695,10 +695,10 @@ index 5470a6b4a..f111618f8 100644
    }
 diff --git a/packages/server/src/server/agent/agent-summary-table.test.ts b/packages/server/src/server/agent/agent-summary-table.test.ts
 new file mode 100644
-index 000000000..805662a0d
+index 000000000..ec3e97403
 --- /dev/null
 +++ b/packages/server/src/server/agent/agent-summary-table.test.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +import path from "node:path";
 +import { expect, test } from "vitest";
 +
@@ -773,10 +773,11 @@ index 000000000..805662a0d
 +    });
 +  const listedIds = async (storage: AgentStorage) => {
 +    const { archived } = await storage.listSummaryBatch({ after: "", limit: 10 });
-+    expect((await storage.listAll()).map((record) => record.id)).toEqual(
-+      archived.map((row) => row.id),
-+    );
-+    return archived.map((row) => row.id);
++    const ids = archived.map((row) => row.id);
++    // A storage of its own reads the records from the database, not from what was just written.
++    const read = await openStorage().getMany(["a", "b", "c"]);
++    expect([...read.keys()].toSorted()).toEqual(ids);
++    return ids;
 +  };
 +  // Valid JSON, and nothing a summary shows is wrong with it.
 +  const misfit = { ...archivedRecord("b"), lastError: 7 } as unknown as StoredAgentRecord;
@@ -951,11 +952,33 @@ index 000000000..4afc31cc6
 +    thinkingOptionId,
 +  };
 +}
+diff --git a/packages/server/src/server/agent/bounded-agent-queries-guardrail.test.ts b/packages/server/src/server/agent/bounded-agent-queries-guardrail.test.ts
+index 929381fbf..fa5d3fee9 100644
+--- a/packages/server/src/server/agent/bounded-agent-queries-guardrail.test.ts
++++ b/packages/server/src/server/agent/bounded-agent-queries-guardrail.test.ts
+@@ -151,6 +151,9 @@ const APPROVED_BOUNDED_AGENTS_PATTERNS: readonly RegExp[] = [
+   /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+workspace_id\s+IS\s+NULL$/i,
+ ];
+ 
++/** Reads in batches with a `LIMIT ?`, outside the storage table. */
++const OWN_AGENT_READERS = new Set(["server/agent/agent-summary-table.ts"]);
++
+ /**
+  * Bounded / aggregate SQL shapes allowed on `agents` inside `agent-storage-table.ts`.
+  * Any new `SELECT ... FROM agents` statement that omits a `LIMIT`, key/workspace predicate,
+@@ -367,6 +370,7 @@ describe("Bounded agent queries permanent regression guardrails", () => {
+ 
+       for (const expr of strings) {
+         if (!/\bSELECT\b[\s\S]*\bFROM\s+agents\b/i.test(expr)) continue;
++        if (OWN_AGENT_READERS.has(rel)) continue;
+         if (rel !== AGENT_STORAGE_TABLE_REL) {
+           violations.push(
+             `${rel}: raw SELECT ... FROM agents outside ${AGENT_STORAGE_TABLE_REL}: ${expr}`,
 diff --git a/packages/server/src/server/agent/directory.test.ts b/packages/server/src/server/agent/directory.test.ts
-index 8dc892ed3..de8672b43 100644
+index b59dced5b..54176ee39 100644
 --- a/packages/server/src/server/agent/directory.test.ts
 +++ b/packages/server/src/server/agent/directory.test.ts
-@@ -24,6 +24,7 @@ import {
+@@ -28,6 +28,7 @@ import {
    parseStoredAgentRecord,
    type StoredAgentRecord,
  } from "./agent-storage.js";
@@ -963,8 +986,8 @@ index 8dc892ed3..de8672b43 100644
  import { AgentStorageTable } from "./agent-storage-table.js";
  import { createManagedAgent } from "./test-utils/managed-agent.js";
  
-@@ -732,6 +733,52 @@ test("a scan places a live agent by its live timestamp, once, on its side of the
-   expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
+@@ -771,6 +772,53 @@ test("queryAgentHistory places a live agent by its live timestamp, once, on its
+   expect(older.entries.map((entry) => entry.agent.id)).toEqual(["middle", "visible"]);
  });
  
 +test("summaries hold what the snapshots of the whole directory say, each agent once", async () => {
@@ -997,13 +1020,14 @@ index 8dc892ed3..de8672b43 100644
 +  const listed = [];
 +  for await (const batch of history.summaries(new Set(["open", "hidden"]))) listed.push(...batch);
 +
-+  const candidates = await history.listCandidates({
++  const everyAgent = await history.queryAgentHistory({
 +    includeArchived: true,
 +    includeBackground: true,
++    limit: 10_000,
 +  });
-+  const expected = candidates
-+    .filter((row) => row.workspaceId)
-+    .map((row) => toAgentSummary(row.snapshot()));
++  const expected = everyAgent.entries
++    .filter((entry) => entry.agent.workspaceId)
++    .map((entry) => toAgentSummary(entry.agent));
 +  const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1);
 +  expect(listed.toSorted(byId)).toEqual(expected.toSorted(byId));
 +  expect(listed.length).toBeGreaterThan(1000);
@@ -1013,64 +1037,58 @@ index 8dc892ed3..de8672b43 100644
 +  expect(find(running.id)?.title).toBe(running.title);
 +});
 +
- test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
+ test("queryAgentHistory decodes only page winners, and never a subagent or lookahead row", async () => {
    const database = openDaemonDatabase({
      path: ":memory:",
-@@ -763,6 +810,7 @@ test("a scan decodes a record only when it is loaded, and never a subagent it le
-     storage: {
-       get: async (id) => table.get(id),
-       listOrdered: async (query) => table.readOrdered(query),
-+      listSummaryBatch: (query) => storage.listSummaryBatch(query),
+@@ -805,6 +853,7 @@ test("queryAgentHistory decodes only page winners, and never a subagent or looka
+       queryRows: async (query) => table.queryRows(query),
+       countByWorkspace: async (filter) => table.countByWorkspace(filter),
        listActive: () => storage.listActive(),
++      listSummaryBatch: (query) => storage.listSummaryBatch(query),
        listByWorkspaces: (ids) => storage.listByWorkspaces(ids),
        lastUserMessageAtByWorkspace: (ids) => storage.lastUserMessageAtByWorkspace(ids),
+     },
 diff --git a/packages/server/src/server/agent/directory.ts b/packages/server/src/server/agent/directory.ts
-index 8f7e9cafc..1a9254d8e 100644
+index 7666c1510..45c61d441 100644
 --- a/packages/server/src/server/agent/directory.ts
 +++ b/packages/server/src/server/agent/directory.ts
-@@ -6,7 +6,7 @@ import {
-   textFieldsMatchClass,
-   type MatchClass,
- } from "@getpaseo/protocol/search/text-match";
+@@ -4,7 +4,7 @@ import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol
+ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+ import { textFieldsMatchClass, type MatchClass } from "@getpaseo/protocol/search/text-match";
+ import { prepareAgentHistoryQuery } from "../agent-history-search.js";
 -import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 +import type { AgentSnapshotPayload, AgentSummary, ProjectPlacementPayload } from "../messages.js";
  import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
- import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
  import {
-@@ -20,8 +20,10 @@ import { projectStoredStatus } from "./agent-projections.js";
+   SortablePager,
+@@ -22,8 +22,10 @@ import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-r
+ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
  import {
    AGENT_STATUS_SORT_ORDER,
-   compareAgentListItems,
 +  projectArchivedSummary,
    resolveAgentListActivityTime,
    resolveEffectiveThinkingOptionId,
 +  toAgentSummary,
  } from "./agent-projections.js";
- import type {
-   AgentListRow,
-@@ -30,6 +32,7 @@ import type {
-   AgentStorage,
-   StoredAgentRecord,
+ import {
+   MAX_AGENT_QUERY_LIMIT,
+@@ -35,6 +37,7 @@ import {
+   type AgentStorage,
+   type StoredAgentRecord,
  } from "./agent-storage.js";
 +import type { AgentSummaryBatch, ArchivedAgentSummaryRow } from "./agent-summary-table.js";
  
  /**
   * Which background agents a discovery read admits. An agent is effectively background when
-@@ -510,7 +513,12 @@ export class AgentDirectory {
-       manager: Pick<AgentManager, "listAgents">;
-       storage: Pick<
-         AgentStorage,
--        "get" | "listActive" | "listByWorkspaces" | "listOrdered" | "lastUserMessageAtByWorkspace"
-+        | "get"
-+        | "listActive"
-+        | "listByWorkspaces"
-+        | "listOrdered"
+@@ -733,6 +736,7 @@ export class AgentDirectory {
+         | "countByWorkspace"
+         | "listActive"
+         | "listByWorkspaces"
 +        | "listSummaryBatch"
-+        | "lastUserMessageAtByWorkspace"
+         | "lastUserMessageAtByWorkspace"
        >;
-       workspaces: Pick<WorkspaceRegistry, "get">;
-       listWorkspaceProjectKeys?(
-@@ -758,6 +766,43 @@ export class AgentDirectory {
+       workspaces: Pick<WorkspaceRegistry, "get" | "listMetadataByIds" | "listWorkspaceIdsByFilter">;
+@@ -1393,6 +1397,45 @@ export class AgentDirectory {
      }
    }
  
@@ -1090,12 +1108,14 @@ index 8f7e9cafc..1a9254d8e 100644
 +    const isListed = (agent: StoredAgentRecord | ArchivedAgentSummaryRow) =>
 +      isFiled(agent) && this.listsStored(agent, listing);
 +    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
-+    const liveListed = await this.liveCandidates(
-+      live,
-+      (agent) => !agent.internal && isFiled(agent),
-+      project,
++    const projected = await Promise.all(
++      live
++        .filter((agent) => !agent.internal && isFiled(agent))
++        .map((agent) => this.deps.projectLive(agent)),
 +    );
-+    yield liveListed.map((agent) => toAgentSummary(agent.snapshot()));
++    yield projected
++      .filter((agent) => isFiled(agent) && this.deps.isProviderVisible(agent.provider))
++      .map(toAgentSummary);
 +
 +    for (let after: string | null = ""; after !== null; ) {
 +      const batch: AgentSummaryBatch = await this.deps.storage.listSummaryBatch({
@@ -1111,14 +1131,14 @@ index 8f7e9cafc..1a9254d8e 100644
 +    }
 +  }
 +
-   private async loadStored(
-     agentId: string,
-     project: (record: StoredAgentRecord) => AgentSnapshotPayload,
+   /**
+    * Single owner of workspace membership validation and slim-row search filtering shared by sorted
+    * pages, history pages, ranked query buckets, and search/JS counts.
 diff --git a/packages/server/src/server/authorization/operation-permissions.ts b/packages/server/src/server/authorization/operation-permissions.ts
-index ef6b95f7e..c334b6a60 100644
+index 9cdb2c1c3..e2c73e23c 100644
 --- a/packages/server/src/server/authorization/operation-permissions.ts
 +++ b/packages/server/src/server/authorization/operation-permissions.ts
-@@ -77,6 +77,7 @@ const INBOUND_PERMISSION = {
+@@ -83,6 +83,7 @@ const INBOUND_PERMISSION = {
    "agent.skills.reconcile.request": "daemon.manage",
    "agent.skills.save_selection.request": "daemon.manage",
    "agent.skills.uninstall.request": "daemon.manage",
@@ -1126,7 +1146,7 @@ index ef6b95f7e..c334b6a60 100644
    "agent.timeline.search.request": "workspace.read",
    "agent.timeline.list_prompts.request": "workspace.read",
    "agent.timeline.append.request": "workspace.write",
-@@ -384,6 +385,8 @@ const OUTBOUND_PERMISSION = {
+@@ -394,6 +395,8 @@ const OUTBOUND_PERMISSION = {
    "agent.skills.reconcile.response": "daemon.manage",
    "agent.skills.save_selection.response": "daemon.manage",
    "agent.skills.uninstall.response": "daemon.manage",
@@ -1136,10 +1156,10 @@ index ef6b95f7e..c334b6a60 100644
    "agent.timeline.list_prompts.response": "workspace.read",
    "agent.timeline.append.response": "workspace.write",
 diff --git a/packages/server/src/server/authorization/session-scope.test.ts b/packages/server/src/server/authorization/session-scope.test.ts
-index 15b020dec..f9379b409 100644
+index d3d4126b1..cc0014e1b 100644
 --- a/packages/server/src/server/authorization/session-scope.test.ts
 +++ b/packages/server/src/server/authorization/session-scope.test.ts
-@@ -221,6 +221,35 @@ function makeTestResolver(
+@@ -222,6 +222,35 @@ function makeTestResolver(
    });
  }
  
@@ -1176,10 +1196,10 @@ index 15b020dec..f9379b409 100644
    const root = path.resolve("/srv/owned");
    const inside = path.join(root, "src");
 diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
-index 461ba414b..a4c1b1da5 100644
+index c0e58ed1d..b7ea5d972 100644
 --- a/packages/server/src/server/bootstrap.ts
 +++ b/packages/server/src/server/bootstrap.ts
-@@ -139,6 +139,7 @@ import { creationStoreSchema } from "./creation/index.js";
+@@ -135,6 +135,7 @@ import { creationStoreSchema } from "./creation/index.js";
  import { createUnreadOutputHandler } from "./agent/unread-output.js";
  import { messageReceiptsSchema } from "./message-receipts/index.js";
  import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
@@ -1187,7 +1207,7 @@ index 461ba414b..a4c1b1da5 100644
  import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
  import { AccessService, accessSchema } from "./access/index.js";
  import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
-@@ -689,6 +690,7 @@ export async function createPaseoDaemon(
+@@ -646,6 +647,7 @@ export async function createPaseoDaemon(
          creationStoreSchema,
          messageReceiptsSchema,
          agentStorageSchema,
@@ -1195,7 +1215,7 @@ index 461ba414b..a4c1b1da5 100644
          providerInstancesSchema,
        ],
        logger: rootLogger.child({ module: "database" }),
-@@ -2577,6 +2579,10 @@ async function assemblePaseoDaemon({
+@@ -2521,6 +2523,10 @@ async function assemblePaseoDaemon({
        // model loading doesn't block the server from accepting connections.
        speechService.start();
        scriptHealthMonitor.start();
@@ -1207,10 +1227,10 @@ index 461ba414b..a4c1b1da5 100644
        // First, as in stop(): the resumes not yet started stay owed to the next start.
        restartRecovery.close();
 diff --git a/packages/server/src/server/session.ts b/packages/server/src/server/session.ts
-index 4329bb510..993c810a4 100644
+index f9ba40b8a..f132ebce4 100644
 --- a/packages/server/src/server/session.ts
 +++ b/packages/server/src/server/session.ts
-@@ -4369,6 +4369,8 @@ export class Session {
+@@ -4242,6 +4242,8 @@ export class Session {
          return this.handleFetchAgents(msg);
        case "fetch_agent_history_request":
          return this.handleFetchAgentHistory(msg);
@@ -1219,7 +1239,7 @@ index 4329bb510..993c810a4 100644
        case "fetch_recent_provider_sessions_request":
          return this.handleFetchRecentProviderSessions(msg);
        case "fetch_agent_request":
-@@ -9033,6 +9035,46 @@ export class Session {
+@@ -8083,6 +8085,46 @@ export class Session {
      }
    }
  
@@ -1267,10 +1287,10 @@ index 4329bb510..993c810a4 100644
      request: Extract<SessionInboundMessage, { type: "fetch_agent_history_request" }>,
    ): Promise<void> {
 diff --git a/packages/server/src/server/session.workspaces.test.ts b/packages/server/src/server/session.workspaces.test.ts
-index 45a732aa5..1ef0281a7 100644
+index abcff8fee..32356267e 100644
 --- a/packages/server/src/server/session.workspaces.test.ts
 +++ b/packages/server/src/server/session.workspaces.test.ts
-@@ -3567,6 +3567,49 @@ async function historySession(ids: string[], registeredProviders: string[]) {
+@@ -3582,6 +3582,49 @@ async function historySession(ids: string[], registeredProviders: string[]) {
    return { session, emitted, projected, store };
  }
  
@@ -1333,10 +1353,10 @@ index fc91c748e..ec412fbba 100644
    // Transcription belongs to the explicitly retained voice operation, not a request ID.
    transcription_result: [],
 diff --git a/packages/server/src/server/session/session-scope-guard.ts b/packages/server/src/server/session/session-scope-guard.ts
-index 78d0ff414..7c6887f11 100644
+index 170651068..2ce422aaa 100644
 --- a/packages/server/src/server/session/session-scope-guard.ts
 +++ b/packages/server/src/server/session/session-scope-guard.ts
-@@ -483,6 +483,7 @@ export const INBOUND_SCOPE_CHECKERS: {
+@@ -504,6 +504,7 @@ export const INBOUND_SCOPE_CHECKERS: {
    "agent.skills.reconcile.request": "unrestricted",
    "agent.skills.save_selection.request": "unrestricted",
    "agent.skills.uninstall.request": "unrestricted",
@@ -1344,7 +1364,7 @@ index 78d0ff414..7c6887f11 100644
    "agent.timeline.search.request": loc,
    "agent.timeline.list_prompts.request": loc,
    "agent.timeline.append.request": loc,
-@@ -891,6 +892,16 @@ const OUTBOUND_FILTERS: {
+@@ -939,6 +940,16 @@ const OUTBOUND_FILTERS: {
    "agent.skills.reconcile.response": "unrestricted",
    "agent.skills.save_selection.response": "unrestricted",
    "agent.skills.uninstall.response": "unrestricted",
@@ -1362,7 +1382,7 @@ index 78d0ff414..7c6887f11 100644
    "agent.timeline.list_prompts.response": "unrestricted",
    "agent.timeline.replacement": filterByAgentId,
 diff --git a/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts b/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
-index f61569ae6..5fbea968d 100644
+index 890674349..84a175604 100644
 --- a/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
 +++ b/packages/server/src/server/session/workspace-provisioning/workspace-provisioning-service.test.ts
 @@ -557,6 +557,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
@@ -1371,13 +1391,13 @@ index f61569ae6..5fbea968d 100644
      countAll: () => workspaceRegistry.countAll(),
 +    listProjectIds: () => workspaceRegistry.listProjectIds(),
      listArchived: (query) => workspaceRegistry.listArchived(query),
-     listUntrusted: () => workspaceRegistry.listUntrusted(),
-     listByDirectories: async () => (reads++ === 0 ? archived : []),
+     listMetadataByIds: (workspaceIds) => workspaceRegistry.listMetadataByIds(workspaceIds),
+     listWorkspaceIdsByFilter: (filter) => workspaceRegistry.listWorkspaceIdsByFilter(filter),
 diff --git a/packages/server/src/server/sqlite-workspace-registry.ts b/packages/server/src/server/sqlite-workspace-registry.ts
-index 8c9445b44..46beea16e 100644
+index 0a38ccde1..ff9a26cdc 100644
 --- a/packages/server/src/server/sqlite-workspace-registry.ts
 +++ b/packages/server/src/server/sqlite-workspace-registry.ts
-@@ -90,6 +90,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
+@@ -92,6 +92,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
      return this.table.count();
    }
  
@@ -1390,10 +1410,10 @@ index 8c9445b44..46beea16e 100644
      await this.initialize();
      return this.table.readArchived(query);
 diff --git a/packages/server/src/server/test-utils/workspace-reads.ts b/packages/server/src/server/test-utils/workspace-reads.ts
-index 6fe84586b..7a8b12c1c 100644
+index 06b022986..6b1aed911 100644
 --- a/packages/server/src/server/test-utils/workspace-reads.ts
 +++ b/packages/server/src/server/test-utils/workspace-reads.ts
-@@ -41,6 +41,9 @@ export const workspaceReadsFromListAll = {
+@@ -45,6 +45,9 @@ export const workspaceReadsFromListAll = {
    async countAll(this: ListingRegistry) {
      return (await this.listAll()).length;
    },
@@ -1404,18 +1424,18 @@ index 6fe84586b..7a8b12c1c 100644
      return queryListed(this, (table) => table.readArchived(query));
    },
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 464178c22..39a0e5bf2 100644
+index 7c57eacdd..f7a98b744 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
-@@ -581,6 +581,7 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
+@@ -599,6 +599,7 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
      listAll: async () => [],
      listActive: async () => [],
      countAll: async () => 0,
 +    listProjectIds: async () => new Map(),
      listArchived: async () => [],
-     listUntrusted: async () => [],
-     listByDirectories: async () => [],
-@@ -3778,6 +3779,8 @@ export class VoiceAssistantWebSocketServer {
+     listMetadataByIds: async () => new Map(),
+     listWorkspaceIdsByFilter: async () => [],
+@@ -3816,6 +3817,8 @@ export class VoiceAssistantWebSocketServer {
          // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
          projectAdd: true,
          projectGroups: true,
@@ -1425,11 +1445,11 @@ index 464178c22..39a0e5bf2 100644
          projectList: true,
          // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
 diff --git a/packages/server/src/server/workspace-registry-table.ts b/packages/server/src/server/workspace-registry-table.ts
-index b93863123..78fc4e126 100644
+index bd1cbf092..70c8d79aa 100644
 --- a/packages/server/src/server/workspace-registry-table.ts
 +++ b/packages/server/src/server/workspace-registry-table.ts
-@@ -246,6 +246,15 @@ export class WorkspaceRegistryTable {
-     }));
+@@ -319,6 +319,15 @@ export class WorkspaceRegistryTable {
+       .map((row) => row.workspace_id);
    }
  
 +  readProjectIds(): Map<string, string | null> {
@@ -1445,10 +1465,10 @@ index b93863123..78fc4e126 100644
      return this.database.read(
        (sql) => sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM workspaces")?.count ?? 0,
 diff --git a/packages/server/src/server/workspace-registry.ts b/packages/server/src/server/workspace-registry.ts
-index 3f280cc5f..56f208c7e 100644
+index 00aee5752..f02eee65b 100644
 --- a/packages/server/src/server/workspace-registry.ts
 +++ b/packages/server/src/server/workspace-registry.ts
-@@ -246,6 +246,8 @@ export interface WorkspaceRegistry {
+@@ -278,6 +278,8 @@ export interface WorkspaceRegistry {
    listAll(): Promise<PersistedWorkspaceRecord[]>;
    listActive(): Promise<PersistedWorkspaceRecord[]>;
    countAll(): Promise<number>;
@@ -1456,4 +1476,4 @@ index 3f280cc5f..56f208c7e 100644
 +  listProjectIds(): Promise<Map<string, string | null>>;
    /** Archived records, latest archive first, then by workspace ID. */
    listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
-   /**
+   /** Column-only metadata for `workspaceIds`, without reading `record_json`. */
