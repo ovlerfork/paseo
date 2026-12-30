@@ -226,6 +226,21 @@ RUN set -eux; \
     uv --version; \
     rm -rf /var/lib/apt/lists/*
 
+# The Ubuntu sandbox image also carries Google Chrome, for agents that drive
+# a browser, and CJK fonts, so that pages in Chinese, Japanese and Korean render.
+RUN set -eux; \
+    . /etc/os-release; \
+    if [ "${ID}" = ubuntu ]; then \
+      apt-get update; \
+      chrome_tmp="$(mktemp -d)"; \
+      chrome_deb="${chrome_tmp}/google-chrome.deb"; \
+      curl -fsSL "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" -o "${chrome_deb}"; \
+      chmod 755 "${chrome_tmp}"; \
+      apt-get install -y --no-install-recommends "${chrome_deb}" fonts-noto-cjk; \
+      google-chrome --version; \
+      rm -rf "${chrome_tmp}" /var/lib/apt/lists/*; \
+    fi
+
 COPY --from=source-pack /tmp/paseo-packs /tmp/paseo-packs
 RUN set -eux; \
     npm install -g --omit=optional /tmp/paseo-packs/*.tgz; \
