@@ -10,6 +10,9 @@ image: libncurses6, binutils, gcc, g++, make, clang, lld, cmake,
 pkg-config, libsqlite3-dev, zlib1g-dev, libssl-dev and libc6-dev,
 without recommended packages.
 
+Screenshots of Chinese, Japanese and Korean pages need fonts that have
+those characters, so install fonts-noto-cjk too.
+
 The build compiles and runs a C and a C++ program, and builds the C
 program once more with CMake, clang and lld, to check the toolchain.
 Images based on another distribution are not changed.
@@ -18,11 +21,12 @@ diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
 index e8d6c39b3..c5b2bf112 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -83,6 +83,55 @@ ENV HOME=/home/paseo \
+@@ -83,6 +83,57 @@ ENV HOME=/home/paseo \
      PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}
  ENV PATH="${PNPM_HOME}/bin:${PNPM_HOME}:${PATH}"
  
-+# The Ubuntu sandbox image also carries a C and C++ toolchain.
++# The Ubuntu sandbox image also carries a C and C++ toolchain, and CJK fonts,
++# so that pages in Chinese, Japanese and Korean render.
 +RUN set -eux; \
 +    . /etc/os-release; \
 +    if [ "${ID}" = ubuntu ]; then \
@@ -31,6 +35,7 @@ index e8d6c39b3..c5b2bf112 100644
 +        binutils \
 +        clang \
 +        cmake \
++        fonts-noto-cjk \
 +        g++ \
 +        gcc \
 +        libc6-dev \
