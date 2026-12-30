@@ -3,20 +3,22 @@ From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 23:41:39 +0000
 Subject: [PATCH] fix(docker): add a C toolchain to the Ubuntu sandbox image
 
-Agents in the Ubuntu sandbox build and run C and C++ code, including
-code that links SQLite and zlib. Packages installed by hand are lost when
-the container is recreated, so install them in the image:
-libncurses6, binutils, gcc, g++, libsqlite3-dev, zlib1g-dev and
-libc6-dev, without recommended packages.
+Agents in the Ubuntu sandbox build and run C, C++ and Rust code,
+including code that links SQLite, zlib and OpenSSL. Packages installed
+by hand are lost when the container is recreated, so install them in the
+image: libncurses6, binutils, gcc, g++, make, clang, lld, cmake,
+pkg-config, libsqlite3-dev, zlib1g-dev, libssl-dev and libc6-dev,
+without recommended packages.
 
-The build compiles and runs a C and a C++ program to check the
-toolchain. Images based on another distribution are not changed.
+The build compiles and runs a C and a C++ program, and builds the C
+program once more with CMake, clang and lld, to check the toolchain.
+Images based on another distribution are not changed.
 
 diff --git a/docker/base/Dockerfile b/docker/base/Dockerfile
-index e8d6c39b3..1f31265ca 100644
+index e8d6c39b3..c5b2bf112 100644
 --- a/docker/base/Dockerfile
 +++ b/docker/base/Dockerfile
-@@ -83,6 +83,37 @@ ENV HOME=/home/paseo \
+@@ -83,6 +83,55 @@ ENV HOME=/home/paseo \
      PASEO_RUNTIME_USER=${PASEO_RUNTIME_USER}
  ENV PATH="${PNPM_HOME}/bin:${PNPM_HOME}:${PATH}"
  
@@ -27,11 +29,17 @@ index e8d6c39b3..1f31265ca 100644
 +      apt-get update; \
 +      apt-get install -y --no-install-recommends \
 +        binutils \
++        clang \
++        cmake \
 +        g++ \
 +        gcc \
 +        libc6-dev \
 +        libncurses6 \
 +        libsqlite3-dev \
++        libssl-dev \
++        lld \
++        make \
++        pkg-config \
 +        zlib1g-dev; \
 +      check_dir="$(mktemp -d)"; \
 +      printf '%s\n' \
@@ -48,6 +56,18 @@ index e8d6c39b3..1f31265ca 100644
 +      g++ "${check_dir}/check.cpp" -o "${check_dir}/check-cpp"; \
 +      "${check_dir}/check-c"; \
 +      "${check_dir}/check-cpp"; \
++      printf '%s\n' \
++        'cmake_minimum_required(VERSION 3.16)' \
++        'project(check C)' \
++        'find_package(PkgConfig REQUIRED)' \
++        'pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET openssl sqlite3 zlib)' \
++        'add_executable(check-cmake check.c)' \
++        'target_link_libraries(check-cmake PkgConfig::DEPS)' \
++        'target_link_options(check-cmake PRIVATE -fuse-ld=lld)' \
++        > "${check_dir}/CMakeLists.txt"; \
++      CC=clang cmake -S "${check_dir}" -B "${check_dir}/build"; \
++      cmake --build "${check_dir}/build"; \
++      "${check_dir}/build/check-cmake"; \
 +      rm -rf "${check_dir}" /var/lib/apt/lists/*; \
 +    fi
 +
