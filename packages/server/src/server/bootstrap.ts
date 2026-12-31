@@ -1292,6 +1292,14 @@ async function assemblePaseoDaemon({
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
+    onAgentUnarchived: async (workspaceId) => {
+      const workspace = await workspaceRegistry.get(workspaceId);
+      if (!workspace?.archivedAt) return;
+      // A removed directory is left to the workspace recovery the user starts, which recreates it.
+      if (!(await stat(workspace.cwd).catch(() => null))?.isDirectory()) return;
+      // null: the other agents archived with the workspace stay archived.
+      await workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, null);
+    },
     mcpTokenRegistry: agentMcpTokens,
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
