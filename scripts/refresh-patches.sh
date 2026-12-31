@@ -35,6 +35,9 @@ git format-patch \
   -o "$PATCH_DIR" \
   "$UPSTREAM_REF..HEAD"
 
+# apply-series.sh merges from this commit a patch that upstream has since moved under.
+git rev-parse "$(git merge-base "$UPSTREAM_REF" HEAD)" >"$PATCH_DIR/upstream-base"
+
 echo ""
 echo "Generated patches:"
 GENERATED_PATCHES=("$PATCH_DIR"/*.patch)

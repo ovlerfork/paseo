@@ -251,4 +251,62 @@ for f in docker/mixed.txt other/mixed.txt docker-extra/file.txt docs/other.md; d
   ! has_file "${f}" || fail "f: ${f} came from a patch that is not a Docker patch"
 done
 
+# --- (h) upstream changed a line near the second patch of a file: git am cannot merge that by itself
+lines() { seq 1 20 | sed "$1"; }
+git -C "${builder}" checkout -q -b merge-base-tests
+lines '' >"${builder}/list.txt"
+git -C "${builder}" add -A
+git -C "${builder}" commit -q -m list
+recorded="$(git -C "${builder}" rev-parse HEAD)"
+ps="${ws}/ps-h"
+mkdir -p "${ps}/patches/main"
+lines 's/^2$/two/' >"${builder}/list.txt"
+git -C "${builder}" commit -q -am first
+lines 's/^2$/two/;s/^10$/ten/' >"${builder}/list.txt"
+git -C "${builder}" commit -q -am second
+git -C "${builder}" format-patch -q --no-numbered -o "${ps}/patches/main" HEAD~2
+git -C "${builder}" reset -q --hard "${recorded}"
+
+# new_moved_target <name> <sed script>: upstream after the recorded commit, without the builder's
+# unreachable objects.
+new_moved_target() {
+  target="${ws}/$1"
+  git clone -q --no-local "${builder}" "${target}"
+  lines "$2" >"${target}/list.txt"
+  git -C "${target}" commit -q -am "upstream moves on"
+}
+
+new_moved_target h1 's/^12$/twelve/'
+run_series "${ps}"
+expect_eq "h1: without upstream-base the series stops" "${status}" 1
+expect_eq "h1: failed_patch" "$(out failed_patch)" 0002-second.patch
+
+echo "${recorded}" >"${ps}/patches/main/upstream-base"
+new_moved_target h2 's/^12$/twelve/'
+run_series "${ps}"
+expect_eq "h2: exit status" "${status}" 0
+expect_eq "h2: scope" "$(out scope)" full
+expect_eq "h2: applied" "$(out applied)" 2
+expect_eq "h2: merged content" "$(cat "${target}/list.txt")" "$(lines 's/^2$/two/;s/^10$/ten/;s/^12$/twelve/')"
+expect_eq "h2: commit subject kept" "$(git -C "${target}" log -1 --format=%s)" second
+expect_eq "h2: only the source worktree is left" "$(git -C "${target}" worktree list | wc -l)" 1
+first_head="$(git -C "${target}" rev-parse HEAD)"
+git -C "${target}" reset -q --hard HEAD~2
+sleep 1
+run_series "${ps}"
+expect_eq "h2: the same input gives the same commit" "$(git -C "${target}" rev-parse HEAD)" "${first_head}"
+
+new_moved_target h3 's/^10$/diez/'
+run_series "${ps}"
+expect_eq "h3: an overlapping change still stops the series" "${status}" 1
+expect_eq "h3: failed_patch" "$(out failed_patch)" 0002-second.patch
+[[ -z "$(git -C "${target}" status --porcelain)" ]] || fail "h3: tree not clean"
+[[ ! -e "${target}/.git/CHERRY_PICK_HEAD" ]] || fail "h3: cherry-pick left a session behind"
+
+echo 0000000000000000000000000000000000000001 >"${ps}/patches/main/upstream-base"
+new_moved_target h4 's/^12$/twelve/'
+run_series "${ps}"
+expect_eq "h4: an unknown upstream-base merges nothing" "${status}" 1
+grep -q 'which this checkout does not have' "${ws}/log" || fail "h4: warning missing"
+
 printf 'apply-series tests passed\n'

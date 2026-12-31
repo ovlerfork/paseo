@@ -785,7 +785,7 @@ index ae2c40d74..b9719ebea 100644
  export function measureElement(element: View): Promise<Rect> {
    return new Promise((resolve) => {
 diff --git a/packages/app/src/components/ui/hover-card.tsx b/packages/app/src/components/ui/hover-card.tsx
-index a7bdf7384..26ce83aec 100644
+index fedcbd072..b00c349e0 100644
 --- a/packages/app/src/components/ui/hover-card.tsx
 +++ b/packages/app/src/components/ui/hover-card.tsx
 @@ -17,7 +17,14 @@ import {
@@ -804,15 +804,15 @@ index a7bdf7384..26ce83aec 100644
  import { FadeIn, FadeOut } from "react-native-reanimated";
  import { StyleSheet } from "react-native-unistyles";
  import { Portal, usePortal } from "@gorhom/portal";
-@@ -31,6 +38,7 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
- import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
+@@ -32,6 +39,7 @@ import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-t
  import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+ import { useAnchorMoveDismiss } from "./anchor-move-listener";
  import {
 +  EDGE_PADDING,
    computePosition,
    measureElement,
    type Alignment,
-@@ -418,6 +426,11 @@ interface HoverCardContentProps {
+@@ -414,6 +422,11 @@ interface HoverCardContentProps {
    offset?: number;
    /** Layered over the default popover surface. */
    style?: StyleProp<ViewStyle>;
@@ -824,7 +824,7 @@ index a7bdf7384..26ce83aec 100644
    role?: Role;
    accessibilityLabel?: string;
    testID?: string;
-@@ -540,6 +553,15 @@ function isSameBridge(current: RectLike | null, next: RectLike | null): boolean
+@@ -536,6 +549,15 @@ function isSameBridge(current: RectLike | null, next: RectLike | null): boolean
    );
  }
  
@@ -840,7 +840,7 @@ index a7bdf7384..26ce83aec 100644
  // Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
  // first painted frame already sits beside the trigger.
  function HoverCardSurface({
-@@ -556,6 +578,7 @@ function HoverCardSurface({
+@@ -552,6 +574,7 @@ function HoverCardSurface({
    accessibilityLabel,
    testID,
    pointerHandlers,
@@ -848,7 +848,7 @@ index a7bdf7384..26ce83aec 100644
    children,
  }: HoverCardContentProps & {
    layer: number;
-@@ -568,6 +591,10 @@ function HoverCardSurface({
+@@ -564,6 +587,10 @@ function HoverCardSurface({
    const overlayRef = useRef<View>(null);
    const [position, setPosition] = useState<CardPosition | null>(null);
    const [bridge, setBridge] = useState<RectLike | null>(null);
@@ -859,7 +859,7 @@ index a7bdf7384..26ce83aec 100644
  
    useLayoutEffect(() => {
      if (!isWeb || !closing) return;
-@@ -591,21 +618,36 @@ function HoverCardSurface({
+@@ -587,21 +614,36 @@ function HoverCardSurface({
      if (!trigger || !overlay || !content) return;
      measureCardLayout(trigger, overlay, content, (layout) => {
        const { width, height } = Dimensions.get("window");
@@ -900,7 +900,7 @@ index a7bdf7384..26ce83aec 100644
              }
            : { left, top: y - layout.overlay.y };
        setPosition((current) => (isSamePosition(current, next) ? current : next));
-@@ -622,15 +664,15 @@ function HoverCardSurface({
+@@ -618,15 +660,15 @@ function HoverCardSurface({
            },
            {
              left,
@@ -919,7 +919,7 @@ index a7bdf7384..26ce83aec 100644
  
    useLayoutEffect(place, [place]);
  
-@@ -651,7 +693,10 @@ function HoverCardSurface({
+@@ -647,7 +689,10 @@ function HoverCardSurface({
          : null,
      [bridge],
    );
@@ -931,7 +931,7 @@ index a7bdf7384..26ce83aec 100644
  
    return (
      <View
-@@ -673,7 +718,13 @@ function HoverCardSurface({
+@@ -669,7 +714,13 @@ function HoverCardSurface({
          frameStyle={frameStyle}
          {...pointerHandlers}
        >
@@ -946,7 +946,7 @@ index a7bdf7384..26ce83aec 100644
        </FloatingSurface>
      </View>
    );
-@@ -688,6 +739,8 @@ const styles = StyleSheet.create((theme) => ({
+@@ -684,6 +735,8 @@ const styles = StyleSheet.create((theme) => ({
      left: 0,
      zIndex: 1000,
    },
@@ -1010,10 +1010,10 @@ index 493418b36..72385afd1 100644
          "devices.auth.hub",
          "devices.kind.hub",
 diff --git a/packages/app/src/i18n/resources/ar.ts b/packages/app/src/i18n/resources/ar.ts
-index f0f990b80..3d0d94092 100644
+index 22ac7b9b1..5ddb5e8d1 100644
 --- a/packages/app/src/i18n/resources/ar.ts
 +++ b/packages/app/src/i18n/resources/ar.ts
-@@ -3126,6 +3126,14 @@ export const ar: TranslationResources = {
+@@ -3127,6 +3127,14 @@ export const ar: TranslationResources = {
      tokens: "رموز{{used}}/{{max}}",
      sessionCost: "تكلفة الجلسة{{cost}}",
      accessibility: "تم استخدام نافذة السياق{{percentage}}%",
@@ -1029,10 +1029,10 @@ index f0f990b80..3d0d94092 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/en.ts b/packages/app/src/i18n/resources/en.ts
-index a9d3e9cbf..fd53dd1b7 100644
+index b5c6b657c..c6b008ea8 100644
 --- a/packages/app/src/i18n/resources/en.ts
 +++ b/packages/app/src/i18n/resources/en.ts
-@@ -3075,6 +3075,14 @@ export const en = {
+@@ -3076,6 +3076,14 @@ export const en = {
      tokens: "{{used}} / {{max}} tokens",
      sessionCost: "Session cost {{cost}}",
      accessibility: "Context window {{percentage}}% used",
@@ -1048,10 +1048,10 @@ index a9d3e9cbf..fd53dd1b7 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/es.ts b/packages/app/src/i18n/resources/es.ts
-index bdd1f4aba..f295a60de 100644
+index 867a8b973..5cb3af6b0 100644
 --- a/packages/app/src/i18n/resources/es.ts
 +++ b/packages/app/src/i18n/resources/es.ts
-@@ -3111,6 +3111,14 @@ export const es: TranslationResources = {
+@@ -3112,6 +3112,14 @@ export const es: TranslationResources = {
      tokens: "Fichas{{used}}/{{max}}",
      sessionCost: "Costo de la sesión{{cost}}",
      accessibility: "Ventana de contexto{{percentage}}% utilizada",
@@ -1067,10 +1067,10 @@ index bdd1f4aba..f295a60de 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/fr.ts b/packages/app/src/i18n/resources/fr.ts
-index f11086112..506916510 100644
+index 587c51dee..98aa2b442 100644
 --- a/packages/app/src/i18n/resources/fr.ts
 +++ b/packages/app/src/i18n/resources/fr.ts
-@@ -3139,6 +3139,14 @@ export const fr: TranslationResources = {
+@@ -3140,6 +3140,14 @@ export const fr: TranslationResources = {
      tokens: "{{used}} / {{max}} tokens",
      sessionCost: "Coût de la session : {{cost}}",
      accessibility: "Fenêtre de contexte : {{percentage}} % utilisés",
@@ -1086,10 +1086,10 @@ index f11086112..506916510 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/ja.ts b/packages/app/src/i18n/resources/ja.ts
-index 08cd12741..0aa842a02 100644
+index 289f47543..5f9c4965f 100644
 --- a/packages/app/src/i18n/resources/ja.ts
 +++ b/packages/app/src/i18n/resources/ja.ts
-@@ -3093,6 +3093,14 @@ export const ja: TranslationResources = {
+@@ -3094,6 +3094,14 @@ export const ja: TranslationResources = {
      tokens: "{{used}} / {{max}}トークン",
      sessionCost: "セッションコスト: {{cost}}",
      accessibility: "コンテキストウィンドウ{{percentage}}%使用",
@@ -1105,10 +1105,10 @@ index 08cd12741..0aa842a02 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/ko.ts b/packages/app/src/i18n/resources/ko.ts
-index 677efa5cf..8e207cc84 100644
+index 562e395e1..af8ae5d0d 100644
 --- a/packages/app/src/i18n/resources/ko.ts
 +++ b/packages/app/src/i18n/resources/ko.ts
-@@ -3084,6 +3084,14 @@ export const ko: TranslationResources = {
+@@ -3085,6 +3085,14 @@ export const ko: TranslationResources = {
      tokens: "{{used}} / {{max}} 토큰",
      sessionCost: "세션 비용 {{cost}}",
      accessibility: "컨텍스트 윈도우 {{percentage}}% 사용됨",
@@ -1124,10 +1124,10 @@ index 677efa5cf..8e207cc84 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/pt-BR.ts b/packages/app/src/i18n/resources/pt-BR.ts
-index b362c87f1..914da4224 100644
+index db819eb0f..5019ccb62 100644
 --- a/packages/app/src/i18n/resources/pt-BR.ts
 +++ b/packages/app/src/i18n/resources/pt-BR.ts
-@@ -3090,6 +3090,14 @@ export const ptBR: TranslationResources = {
+@@ -3091,6 +3091,14 @@ export const ptBR: TranslationResources = {
      tokens: "{{used}} / {{max}} tokens",
      sessionCost: "Custo da sessão {{cost}}",
      accessibility: "Janela de contexto {{percentage}}% usada",
@@ -1143,10 +1143,10 @@ index b362c87f1..914da4224 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/ru.ts b/packages/app/src/i18n/resources/ru.ts
-index 8d8f4eee7..77e3856a5 100644
+index 980ffd338..78a2f42c9 100644
 --- a/packages/app/src/i18n/resources/ru.ts
 +++ b/packages/app/src/i18n/resources/ru.ts
-@@ -3134,6 +3134,14 @@ export const ru: TranslationResources = {
+@@ -3135,6 +3135,14 @@ export const ru: TranslationResources = {
      tokens: "Токены: {{used}} / {{max}}",
      sessionCost: "Стоимость сессии: {{cost}}",
      accessibility: "Использовано {{percentage}}% контекстного окна",
@@ -1162,10 +1162,10 @@ index 8d8f4eee7..77e3856a5 100644
    review: {
      feedback: {
 diff --git a/packages/app/src/i18n/resources/zh-CN.ts b/packages/app/src/i18n/resources/zh-CN.ts
-index 4464ba563..432ae3923 100644
+index c4bc65726..ce13d358a 100644
 --- a/packages/app/src/i18n/resources/zh-CN.ts
 +++ b/packages/app/src/i18n/resources/zh-CN.ts
-@@ -3044,6 +3044,14 @@ export const zhCN: TranslationResources = {
+@@ -3045,6 +3045,14 @@ export const zhCN: TranslationResources = {
      tokens: "{{used}} / {{max}} 个 token",
      sessionCost: "会话费用 {{cost}}",
      accessibility: "上下文窗口已使用 {{percentage}}%",
@@ -3509,7 +3509,7 @@ index 95d962074..1dbab8bce 100644
  
    observe(result: SDKResultMessage, model: string | null): ClaudeResultMetrics {
 diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
-index f0ec31068..2be0b6ed9 100644
+index cfc55fcde..122630c81 100644
 --- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 +++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 @@ -5,6 +5,8 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
@@ -3531,7 +3531,7 @@ index f0ec31068..2be0b6ed9 100644
    private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
    private startupEvents: AgentStreamEvent[] | null = null;
    /** How the opened session differs from the options it was given; reported at first subscribe. */
-@@ -7107,6 +7112,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -7112,6 +7117,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        }
        return;
      }
@@ -3539,7 +3539,7 @@ index f0ec31068..2be0b6ed9 100644
      const parsed = CodexNotificationSchema.parse({ method, params });
      this.traceParsedNotification(method, params, parsed);
      if (parsed.kind === "hook_completed") {
-@@ -7140,6 +7146,26 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -7145,6 +7151,26 @@ export class CodexAppServerAgentSession implements AgentSession {
      await this.dispatchParsedNotification(parsed);
    }
  
@@ -4245,7 +4245,7 @@ index c764c67a5..cba349bcb 100644
    "agent.provider.switch.response": "unrestricted",
    "agent.provider_subagents.archive.response": "unrestricted",
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 03dcb6c2d..0534f3cc9 100644
+index 655f8f815..a80abf5c8 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
 @@ -3855,6 +3855,8 @@ export class VoiceAssistantWebSocketServer {

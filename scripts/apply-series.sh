@@ -4,6 +4,12 @@
 # Usage: apply-series.sh <patchset-dir>
 #
 # The series is chosen from the upstream tree, then applied in order with git am --3way.
+# --3way cannot merge by itself once upstream has changed a file a patch touches: the blobs the
+# patch names are then in no commit ("could not build fake ancestor"), so a changed line near a
+# patch is enough to stop it. <series>/upstream-base names the upstream commit the series was
+# written against. A patch that does not apply is replayed on that commit, after the patches
+# before it, and merged from there, so only changes that really overlap stop the series. The
+# source checkout needs that commit; without it, or without the file, nothing is merged.
 # Docker patches change only docker/ and docs/docker.md. When any other patch does not
 # apply, the tree is reset to the upstream commit and only the Docker patches are applied,
 # followed by the patches in <series>/docker-only/ (server changes the daemon needs to keep
@@ -13,7 +19,7 @@
 # A series may carry a variant of a patch as <series>/alt/<same file name>, for an upstream
 # tree whose anchors differ from the ones the main patch was written against (for example a
 # release that predates a change on upstream main). It is tried only when the main patch does
-# not apply; if the variant fails too, the patch counts as failed.
+# not apply; the merge from upstream-base comes after it.
 #
 # Writes series, scope (full or docker), applied and failed_patch to $GITHUB_OUTPUT when it
 # is set. Exits non-zero only when a Docker patch does not apply. When PATCH_ARTIFACTS_DIR is
@@ -53,28 +59,76 @@ save_conflict() {
   git status --short >"${PATCH_ARTIFACTS_DIR}/git-status.txt" || true
 }
 
-# Apply the given patches in order; on the first failure, set FAILED and stop. A patch that
-# does not apply is retried from <its directory>/alt/<same name> when that file exists.
+# The series as commits on the upstream commit it was written against: REPLAYED[<patch name>] is
+# the commit of that patch. Filled the first time a patch does not apply. It stops at the first
+# patch that does not apply there either, so the patches after it are not merged.
+declare -A REPLAYED=()
+replay_done=""
+replay_series() {
+  [[ -z "${replay_done}" ]] || return 0
+  replay_done=true
+  local recorded tree patch
+  recorded="$(cat "${patchset}/${series}/upstream-base" 2>/dev/null)" || return 0
+  if ! git cat-file -e "${recorded}^{commit}" 2>/dev/null; then
+    echo "::warning::${series}/upstream-base names ${recorded}, which this checkout does not have."
+    return 0
+  fi
+  tree="$(mktemp -d)"
+  git worktree add --quiet --detach "${tree}" "${recorded}"
+  for patch in "${patches[@]}"; do
+    if ! git -C "${tree}" am --quiet --3way --committer-date-is-author-date "${patch}" >/dev/null 2>&1; then
+      echo "::warning::$(basename "${patch}") does not apply to ${series}/upstream-base (${recorded})."
+      break
+    fi
+    REPLAYED["$(basename "${patch}")"]="$(git -C "${tree}" rev-parse HEAD)"
+  done
+  git worktree remove --force "${tree}"
+}
+
+# Merge the named patch into HEAD from the upstream commit the series was written against.
+merge_from_base() {
+  replay_series
+  local commit="${REPLAYED[$1]:-}"
+  [[ -n "${commit}" ]] || return 1
+  if ! GIT_COMMITTER_DATE="$(git log -1 --format=%aD "${commit}")" git cherry-pick "${commit}"; then
+    git cherry-pick --abort || true
+    return 1
+  fi
+}
+
+# Apply one patch: as it is, then its variant in <its directory>/alt/, then merged from the
+# upstream commit the series was written against.
+apply_patch() {
+  local patch="$1" name alt
+  name="$(basename "${patch}")"
+  git am --3way --committer-date-is-author-date "${patch}" && return 0
+  save_conflict
+  git am --abort || true
+  alt="$(dirname "${patch}")/alt/${name}"
+  if [[ -f "${alt}" ]]; then
+    echo "==== ${name} does not apply; trying the variant in alt/ ===="
+    if git am --3way --committer-date-is-author-date "${alt}"; then
+      echo "Applied the alt/ variant of ${name}."
+      return 0
+    fi
+    git am --abort || true
+  fi
+  echo "==== ${name} does not apply; merging it from the upstream commit it was written against ===="
+  merge_from_base "${name}" || return 1
+  echo "Merged ${name}."
+}
+
+# Apply the given patches in order; on the first failure, set FAILED and stop.
 FAILED=""
 APPLIED=0
 apply_patches() {
-  local patch alt
+  local patch
   APPLIED=0
   for patch in "$@"; do
     echo "==== Applying: $(basename "${patch}") ===="
-    if ! git am --3way --committer-date-is-author-date "${patch}"; then
+    if ! apply_patch "${patch}"; then
       FAILED="$(basename "${patch}")"
-      save_conflict
-      git am --abort || true
-      alt="$(dirname "${patch}")/alt/$(basename "${patch}")"
-      [[ -f "${alt}" ]] || return 1
-      echo "==== ${FAILED} does not apply; trying the variant in alt/ ===="
-      if ! git am --3way --committer-date-is-author-date "${alt}"; then
-        git am --abort || true
-        return 1
-      fi
-      echo "Applied the alt/ variant of ${FAILED}."
-      FAILED=""
+      return 1
     fi
     APPLIED=$((APPLIED + 1))
   done
