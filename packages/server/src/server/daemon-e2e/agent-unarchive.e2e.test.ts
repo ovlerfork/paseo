@@ -172,3 +172,37 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
     await daemon?.close();
   }
 }, 30_000);
+
+test("a message to an archived agent unarchives its workspace and leaves the other agents archived", async () => {
+  const cwd = await createTempDir("agent-unarchive-workspace-");
+  let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  let client: DaemonClient | undefined;
+  try {
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: path.join(cwd, "home"),
+      workDir: path.join(cwd, "static"),
+      cleanup: false,
+      pluginsEnabled: false,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    await client.connect();
+    const { workspace } = await client.createWorkspace({
+      source: { kind: "directory", path: cwd },
+    });
+    const config = { provider: "codex" as const, cwd };
+    const woken = await client.createAgent({ config, workspaceId: workspace!.id });
+    const other = await client.createAgent({ config, workspaceId: workspace!.id });
+    await client.archiveWorkspace(workspace!.id);
+
+    await client.sendMessage(woken.id, "again");
+    await client.waitForFinish(woken.id, 10_000);
+
+    const listed = await client.fetchAgents({ scope: "active" });
+    expect(listed.entries.map((entry) => entry.agent.id)).toEqual([woken.id]);
+    expect((await client.fetchAgent({ agentId: other.id }))?.agent.archivedAt).toBeTruthy();
+  } finally {
+    await client?.close();
+    await daemon?.close();
+  }
+}, 30_000);
