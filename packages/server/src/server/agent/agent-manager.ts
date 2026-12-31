@@ -839,6 +839,8 @@ export interface AgentManagerOptions {
   usage?: AgentUsageLedger;
   onAgentAttention?: AgentAttentionCallback;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+  /** Brings back the workspace of an agent that left the archive, if it is archived itself. */
+  onAgentUnarchived?: (workspaceId: string) => Promise<void>;
   timeline?: AgentTimeline;
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
@@ -1747,6 +1749,7 @@ export class AgentManager {
   private onAgentDetached?: AgentDetachedCallback;
   private archivedQueueBoundary?: ArchivedQueueBoundary;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+  private readonly onAgentUnarchived?: (workspaceId: string) => Promise<void>;
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
@@ -1766,6 +1769,7 @@ export class AgentManager {
     this.followCodexUsage();
     this.onAgentAttention = options?.onAgentAttention;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
+    this.onAgentUnarchived = options.onAgentUnarchived;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
@@ -5717,6 +5721,15 @@ export class AgentManager {
         this.emitState(closedAgent, { persist: "changes" });
       }
       throw error;
+    }
+
+    // Clients list the agents of active workspaces only, so one left archived hides the agent.
+    if (nextRecord.workspaceId) {
+      try {
+        await this.onAgentUnarchived?.(nextRecord.workspaceId);
+      } catch (err) {
+        this.logger.warn({ err, agentId }, "Failed to unarchive the agent's workspace");
+      }
     }
 
     if (this.getAgent(agentId)) {
