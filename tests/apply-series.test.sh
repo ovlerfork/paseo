@@ -283,7 +283,8 @@ expect_eq "h1: failed_patch" "$(out failed_patch)" 0002-second.patch
 
 echo "${recorded}" >"${ps}/patches/main/upstream-base"
 new_moved_target h2 's/^12$/twelve/'
-run_series "${ps}"
+# A relative path, as the workflows pass it.
+run_series ../ps-h
 expect_eq "h2: exit status" "${status}" 0
 expect_eq "h2: scope" "$(out scope)" full
 expect_eq "h2: applied" "$(out applied)" 2
@@ -293,7 +294,7 @@ expect_eq "h2: only the source worktree is left" "$(git -C "${target}" worktree 
 first_head="$(git -C "${target}" rev-parse HEAD)"
 git -C "${target}" reset -q --hard HEAD~2
 sleep 1
-run_series "${ps}"
+run_series ../ps-h
 expect_eq "h2: the same input gives the same commit" "$(git -C "${target}" rev-parse HEAD)" "${first_head}"
 
 new_moved_target h3 's/^10$/diez/'

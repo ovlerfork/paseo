@@ -26,7 +26,8 @@
 # set, the first failing patch, its conflicted files and the tree status are saved there.
 set -euo pipefail
 
-patchset="${1:?usage: apply-series.sh <patchset-dir>}"
+# Absolute: replay_series reads the patches from another directory.
+patchset="$(cd "${1:?usage: apply-series.sh <patchset-dir>}" && pwd)"
 output="${GITHUB_OUTPUT:-/dev/null}"
 
 # Trees without resolveDescriptorProjectFields (before v0.20.3) use the pre-0.20.3 series;
@@ -67,7 +68,7 @@ replay_done=""
 replay_series() {
   [[ -z "${replay_done}" ]] || return 0
   replay_done=true
-  local recorded tree patch
+  local recorded tree patch log
   recorded="$(cat "${patchset}/${series}/upstream-base" 2>/dev/null)" || return 0
   if ! git cat-file -e "${recorded}^{commit}" 2>/dev/null; then
     echo "::warning::${series}/upstream-base names ${recorded}, which this checkout does not have."
@@ -76,7 +77,8 @@ replay_series() {
   tree="$(mktemp -d)"
   git worktree add --quiet --detach "${tree}" "${recorded}"
   for patch in "${patches[@]}"; do
-    if ! git -C "${tree}" am --quiet --3way --committer-date-is-author-date "${patch}" >/dev/null 2>&1; then
+    if ! log="$(git -C "${tree}" am --quiet --3way --committer-date-is-author-date "${patch}" 2>&1)"; then
+      echo "${log}"
       echo "::warning::$(basename "${patch}") does not apply to ${series}/upstream-base (${recorded})."
       break
     fi
