@@ -558,7 +558,7 @@ index ee954fe7f..6e0709426 100644
    id: string;
    status: AgentSnapshotPayload["status"];
 diff --git a/packages/server/src/server/agent/agent-storage-table.ts b/packages/server/src/server/agent/agent-storage-table.ts
-index 2681a8739..139e0965d 100644
+index 962a04697..2caac9346 100644
 --- a/packages/server/src/server/agent/agent-storage-table.ts
 +++ b/packages/server/src/server/agent/agent-storage-table.ts
 @@ -981,6 +981,24 @@ export class AgentStorageTable {
@@ -587,7 +587,7 @@ index 2681a8739..139e0965d 100644
    writeIfChanged(record: StoredAgentRecord): boolean {
      const json = encodeAgentRecord(record);
 diff --git a/packages/server/src/server/agent/agent-storage.ts b/packages/server/src/server/agent/agent-storage.ts
-index adc211bf8..fc974a641 100644
+index 3f3f70e5e..2fd2dc923 100644
 --- a/packages/server/src/server/agent/agent-storage.ts
 +++ b/packages/server/src/server/agent/agent-storage.ts
 @@ -1,3 +1,4 @@
@@ -617,7 +617,7 @@ index adc211bf8..fc974a641 100644
  const SERIALIZABLE_CONFIG_SCHEMA = z
    .object({
      modeId: z.string().nullable().optional(),
-@@ -354,6 +363,9 @@ export class AgentStorage {
+@@ -360,6 +369,9 @@ export class AgentStorage {
    /** Unarchived records. */
    private readonly active = new Map<string, StoredAgentRecord>();
    private readonly activeIdsByWorkspace = new Map<string, Set<string>>();
@@ -627,7 +627,7 @@ index adc211bf8..fc974a641 100644
    private readonly database: DaemonDatabase;
    private table: AgentStorageTable | null = null;
    private loadPromise: Promise<AgentStorageTable> | null = null;
-@@ -439,6 +451,52 @@ export class AgentStorage {
+@@ -445,6 +457,52 @@ export class AgentStorage {
      return result;
    }
  
@@ -680,14 +680,16 @@ index adc211bf8..fc974a641 100644
    /** Archived records that still say a turn was under way, for startup to close. */
    async listArchivedMidTurn(): Promise<StoredAgentRecord[]> {
      const table = await this.load();
-@@ -592,8 +650,11 @@ export class AgentStorage {
+@@ -598,10 +656,13 @@ export class AgentStorage {
      // editing its record from editing the stored one. A record no read could parse, say from a
      // provider's stray value, is kept as written rather than failing the write.
      const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
 -    const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
 +    const readable = STORED_AGENT_SCHEMA.safeParse(copy).data;
 +    const next = readable ?? copy;
-     if (!table.writeIfChanged(next)) return;
+     const changed = table.writeIfChanged(next);
+     onStored?.();
+     if (!changed) return;
 +    if (readable) this.unreadableArchivedIds.delete(next.id);
 +    else if (next.archivedAt) this.unreadableArchivedIds.add(next.id);
      this.cacheRecord(next);
@@ -1424,7 +1426,7 @@ index 06b022986..6b1aed911 100644
      return queryListed(this, (table) => table.readArchived(query));
    },
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index 7c57eacdd..f7a98b744 100644
+index 32013890e..b677ac088 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
 @@ -599,6 +599,7 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
