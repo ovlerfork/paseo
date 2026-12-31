@@ -97,16 +97,6 @@ jobs:
           fi
           echo "scope=none" >> "$GITHUB_OUTPUT"
 
-      - name: Record the patch that does not apply
-        if: steps.apply.outputs.scope != 'full'
-        env:
-          FAILED_PATCH: ${{ steps.apply.outputs.failed_patch }}
-          TREE: ${{ matrix.label }}
-          TREE_SHA: ${{ steps.upstream.outputs.sha }}
-        run: |
-          mkdir -p /tmp/patch-artifacts
-          echo "${TREE}|${TREE_SHA}|${FAILED_PATCH:-unknown}" >/tmp/patch-artifacts/failure
-
       - name: Upload conflict artifacts
         if: steps.apply.outputs.scope != 'full'
         uses: actions/upload-artifact@v4
@@ -140,7 +130,6 @@ jobs:
           bash tests/apply-series.test.sh
           bash tests/docker-only-patch.test.sh
           bash tests/publish-mods-policy.test.sh
-          bash tests/report-patch-failures.test.sh
           bash tests/app-checks.test.sh
 
       - name: Dispatch development image publish
@@ -188,35 +177,3 @@ jobs:
             echo "::error::${FAILED_PATCH} does not apply to ${TREE} (${TREE_SHA})."
           fi
           exit 1
-
-  notify:
-    name: Tell the owner about patches that do not apply
-    needs: [resolve, apply]
-    # Only the series on patchset is what gets published.
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && github.ref == 'refs/heads/patchset' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-    concurrency:
-      group: patch-check-notify
-    steps:
-      - name: Checkout patchset revision
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts
-
-      - name: Download the recorded failures
-        uses: actions/download-artifact@v4
-        with:
-          pattern: patch-conflict-*
-          path: results
-
-      - name: Report on the issue
-        env:
-          APPLY_RESULT: ${{ needs.apply.result }}
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MENTION: Ovler-Young
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash scripts/report-patch-failures.sh results "${APPLY_RESULT}"

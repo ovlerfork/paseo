@@ -35,12 +35,6 @@ Once the newest Beta is v0.20.3 or later, delete `patches/pre-0.20.3` together w
 
 Set the file to the upstream commit you worked on whenever you edit a patch in `patches/main`; `scripts/refresh-patches.sh` writes it itself. `Patch Check` applies the series to that commit and goes red when a patch does not apply there, because nothing can be merged from a commit the series does not apply to. The source checkout needs the commit, so the workflows check out upstream with `fetch-depth: 0`. `patches/pre-0.20.3` has no such file: the Beta tree it patches does not move.
 
-## Being told about a patch that does not apply
-
-GitHub sends no notification for a failed run that `Upstream Sync` started, since the run belongs to `github-actions[bot]`. The `notify` job of `Patch Check` therefore keeps one issue, `补丁打不上上游`, in this repository (`scripts/report-patch-failures.sh`). It opens the issue with a mention of @Ovler-Young naming the trees and patches, comments when the set of failing patches changes, and closes it when every tree applies in full. Runs with the same failing patches only refresh the body. It runs on `patchset` only, and needs issues to stay enabled on the repository.
-
-The images and clients under the moving tags stay where the last full build left them; see the tags below.
-
 ## Docker patches and the Docker-only fallback
 
 Docker images should not wait for the app and desktop patches. A patch is a Docker patch when every path it changes is under `docker/` or is `docs/docker.md`; `scripts/apply-series.sh` decides this from the patch's own `diff --git` lines. The patches document the fork's image in a file of their own, `docker/fork-image.md`: upstream deleted `docs/docker.md` after v0.22.4 and the Beta still has it, so patches to that file could not apply to both. Both series currently have twelve of them: 0001 to 0005, 0008 to 0012, 0016 and 0033. Each series also has a `docker-only/` directory with one server patch, `0001-fix-keep-project-group-names-when-the-server-saves-projects.patch`; the one in `patches/pre-0.20.3/docker-only` links to the file in `patches/main/docker-only`. The full run does not read `docker-only/`; only the Docker-only retry applies it, after the Docker patches. A future Docker patch that also touches another path counts as a non-Docker patch, so it can block the Docker images when it fails.
