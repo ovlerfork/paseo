@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ovler <44089074+Ovler-Young@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 05:37:35 +0000
+Subject: [PATCH] fix: unarchive the workspace of an agent that is unarchived
+
+A message to an archived agent unarchived the agent only. Clients list the
+agents of active workspaces, so the agent stayed out of the list, and a client
+that learned of it from a live update could not open it.
+
+diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
+index cee056be6..9e23085ed 100644
+--- a/packages/server/src/server/agent/agent-manager.ts
++++ b/packages/server/src/server/agent/agent-manager.ts
+@@ -822,6 +822,8 @@ export interface AgentManagerOptions {
+   usage?: AgentUsageLedger;
+   onAgentAttention?: AgentAttentionCallback;
+   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
++  /** Brings back the workspace of an agent that left the archive, if it is archived itself. */
++  onAgentUnarchived?: (workspaceId: string) => Promise<void>;
+   timeline?: AgentTimeline;
+   terminalManager?: TerminalManager | null;
+   mcpBaseUrl?: string;
+@@ -1730,6 +1732,7 @@ export class AgentManager {
+   private onAgentDetached?: AgentDetachedCallback;
+   private archivedQueueBoundary?: ArchivedQueueBoundary;
+   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
++  private readonly onAgentUnarchived?: (workspaceId: string) => Promise<void>;
+   private logger: Logger;
+   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
+   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+@@ -1749,6 +1752,7 @@ export class AgentManager {
+     this.followCodexUsage();
+     this.onAgentAttention = options?.onAgentAttention;
+     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
++    this.onAgentUnarchived = options.onAgentUnarchived;
+     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
+     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
+     this.configurePaseoTools(options);
+@@ -5707,6 +5711,15 @@ export class AgentManager {
+       throw error;
+     }
+ 
++    // Clients list the agents of active workspaces only, so one left archived hides the agent.
++    if (nextRecord.workspaceId) {
++      try {
++        await this.onAgentUnarchived?.(nextRecord.workspaceId);
++      } catch (err) {
++        this.logger.warn({ err, agentId }, "Failed to unarchive the agent's workspace");
++      }
++    }
++
+     if (this.getAgent(agentId)) {
+       this.notifyAgentState(agentId);
+     } else if (!nextRecord.internal) {
+diff --git a/packages/server/src/server/bootstrap.ts b/packages/server/src/server/bootstrap.ts
+index 8f958a7f8..5da7165e2 100644
+--- a/packages/server/src/server/bootstrap.ts
++++ b/packages/server/src/server/bootstrap.ts
+@@ -1358,6 +1358,14 @@ async function assemblePaseoDaemon({
+     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
+       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
+     },
++    onAgentUnarchived: async (workspaceId) => {
++      const workspace = await workspaceRegistry.get(workspaceId);
++      if (!workspace?.archivedAt) return;
++      // A removed directory is left to the workspace recovery the user starts, which recreates it.
++      if (!(await stat(workspace.cwd).catch(() => null))?.isDirectory()) return;
++      // null: the other agents archived with the workspace stay archived.
++      await workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, null);
++    },
+     mcpTokenRegistry: agentMcpTokens,
+     hasActiveVoiceTools,
+     resolvePaseoToolPolicy: (provider) =>
+diff --git a/packages/server/src/server/daemon-e2e/agent-unarchive.e2e.test.ts b/packages/server/src/server/daemon-e2e/agent-unarchive.e2e.test.ts
+index 749a2998a..267d9f4c1 100644
+--- a/packages/server/src/server/daemon-e2e/agent-unarchive.e2e.test.ts
++++ b/packages/server/src/server/daemon-e2e/agent-unarchive.e2e.test.ts
+@@ -172,3 +172,37 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
+     await daemon?.close();
+   }
+ }, 30_000);
++
++test("a message to an archived agent unarchives its workspace and leaves the other agents archived", async () => {
++  const cwd = await createTempDir("agent-unarchive-workspace-");
++  let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
++  let client: DaemonClient | undefined;
++  try {
++    daemon = await createTestPaseoDaemon({
++      paseoHomeRoot: path.join(cwd, "home"),
++      workDir: path.join(cwd, "static"),
++      cleanup: false,
++      pluginsEnabled: false,
++      agentClients: { codex: createTestAgentClient("codex") },
++    });
++    client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
++    await client.connect();
++    const { workspace } = await client.createWorkspace({
++      source: { kind: "directory", path: cwd },
++    });
++    const config = { provider: "codex" as const, cwd };
++    const woken = await client.createAgent({ config, workspaceId: workspace!.id });
++    const other = await client.createAgent({ config, workspaceId: workspace!.id });
++    await client.archiveWorkspace(workspace!.id);
++
++    await client.sendMessage(woken.id, "again");
++    await client.waitForFinish(woken.id, 10_000);
++
++    const listed = await client.fetchAgents({ scope: "active" });
++    expect(listed.entries.map((entry) => entry.agent.id)).toEqual([woken.id]);
++    expect((await client.fetchAgent({ agentId: other.id }))?.agent.archivedAt).toBeTruthy();
++  } finally {
++    await client?.close();
++    await daemon?.close();
++  }
++}, 30_000);
