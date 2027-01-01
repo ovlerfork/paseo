@@ -147,7 +147,7 @@ index e355499db..908bd3d1e 100644
 +  expect(requests).toEqual([]);
  });
 diff --git a/packages/cli/src/commands/permit/ls.ts b/packages/cli/src/commands/permit/ls.ts
-index a17c3dca5..827cd912f 100644
+index 6b09a3092..c50d20553 100644
 --- a/packages/cli/src/commands/permit/ls.ts
 +++ b/packages/cli/src/commands/permit/ls.ts
 @@ -1,8 +1,13 @@
@@ -215,7 +215,7 @@ index a17c3dca5..827cd912f 100644
      filter: {
        includeArchived: true,
 diff --git a/packages/cli/src/commands/permit/permit-output.test.ts b/packages/cli/src/commands/permit/permit-output.test.ts
-index 955acd2a0..eee5a78b3 100644
+index f2fde87f6..e1f4230cd 100644
 --- a/packages/cli/src/commands/permit/permit-output.test.ts
 +++ b/packages/cli/src/commands/permit/permit-output.test.ts
 @@ -1,5 +1,9 @@
@@ -228,8 +228,8 @@ index 955acd2a0..eee5a78b3 100644
 +} from "@getpaseo/protocol/messages";
  import { describe, expect, it } from "vitest";
  import { render } from "../../output/render.js";
- import { permitResponseSchema, toPermissionResponseItem } from "./allow.js";
-@@ -62,10 +66,27 @@ describe("permit allow and deny output", () => {
+ import { permitResponseSchema, toPermissionResponseItem } from "./respond.js";
+@@ -81,10 +85,27 @@ describe("permit allow and deny output", () => {
  });
  
  describe("permit ls agent directory read", () => {
@@ -258,7 +258,7 @@ index 955acd2a0..eee5a78b3 100644
        supportsBackgroundWorkspaces: () => supportsBackground,
        async fetchAgents(options?: unknown) {
          calls.push(options);
-@@ -94,6 +115,37 @@ describe("permit ls agent directory read", () => {
+@@ -113,6 +134,37 @@ describe("permit ls agent directory read", () => {
      ]);
    });
  
@@ -533,7 +533,7 @@ index e70d712d3..ba8c9c653 100644
      id,
      provider: "codex",
 diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
-index 2ea2023f5..eb0f1115f 100644
+index 6e6a2bcf5..2be5168c5 100644
 --- a/packages/protocol/src/messages.ts
 +++ b/packages/protocol/src/messages.ts
 @@ -1266,6 +1266,8 @@ export const AgentSummarySchema = z.object({
@@ -569,7 +569,7 @@ index 2ea2023f5..eb0f1115f 100644
  });
  
  export const UsageListReportsRequestMessageSchema = z.object({
-@@ -5019,6 +5034,8 @@ export const ServerInfoStatusPayloadSchema = z
+@@ -5020,6 +5035,8 @@ export const ServerInfoStatusPayloadSchema = z
          projectGroups: z.boolean().optional(),
          // COMPAT(agentSummaries): added in v0.22.5, remove gate after 2027-06-24.
          agentSummaries: z.boolean().optional(),
@@ -996,7 +996,7 @@ index 6b1aed911..09751577c 100644
    async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
      return queryListed(this, (table) => table.readArchived(query));
 diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
-index d17e07c4c..03dcb6c2d 100644
+index 055559963..655f8f815 100644
 --- a/packages/server/src/server/websocket-server.ts
 +++ b/packages/server/src/server/websocket-server.ts
 @@ -3821,6 +3821,8 @@ export class VoiceAssistantWebSocketServer {
