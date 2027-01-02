@@ -449,10 +449,10 @@ index 56e5c3d8d..cbe29ab7f 100644
      return {
        displayName: "Terminal",
 diff --git a/packages/server/src/server/agent/agent-manager.ts b/packages/server/src/server/agent/agent-manager.ts
-index 75991bda4..5fd89ff06 100644
+index 64591023c..ca784d35b 100644
 --- a/packages/server/src/server/agent/agent-manager.ts
 +++ b/packages/server/src/server/agent/agent-manager.ts
-@@ -187,6 +187,7 @@ import {
+@@ -186,6 +186,7 @@ import {
    projectAgentMessages,
    type AgentPromptSource,
  } from "./agent-messages/index.js";
@@ -460,7 +460,7 @@ index 75991bda4..5fd89ff06 100644
  import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
  import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
  import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
-@@ -1655,6 +1656,8 @@ export class AgentManager {
+@@ -1654,6 +1655,8 @@ export class AgentManager {
    private readonly runningProviderSubagents = new Map<string, Set<string>>();
    private readonly backgroundWork = new AgentBackgroundWorkStore();
    private awaitedAgents?: AwaitedAgents;
@@ -469,7 +469,7 @@ index 75991bda4..5fd89ff06 100644
    private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
    private readonly sessionEventTails = new Map<string, Promise<void>>();
    private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
-@@ -2961,7 +2964,52 @@ export class AgentManager {
+@@ -2960,7 +2963,52 @@ export class AgentManager {
  
    /** The live session started work that will start another turn by itself. */
    hasPendingWakeup(agentId: string): boolean {
@@ -523,7 +523,7 @@ index 75991bda4..5fd89ff06 100644
    }
  
    private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
-@@ -6321,6 +6369,7 @@ export class AgentManager {
+@@ -6309,6 +6357,7 @@ export class AgentManager {
          return;
        }
        const { turnId, effectivePrompt } = startedTurn;
@@ -531,7 +531,7 @@ index 75991bda4..5fd89ff06 100644
  
        agent.pendingTurnClaim = null;
        const turnStartedAt = new Date();
-@@ -6574,6 +6623,9 @@ export class AgentManager {
+@@ -6562,6 +6611,9 @@ export class AgentManager {
      startedAt: Date,
      caller?: DaemonCaller,
    ): void {
@@ -541,7 +541,7 @@ index 75991bda4..5fd89ff06 100644
      agent.activeTurnId = turnId;
      agent.activeTurnStartedAt = startedAt;
      agent.turnCallers.set(turnId, caller ?? SYSTEM_PLUGIN_CALLER);
-@@ -7704,12 +7756,31 @@ export class AgentManager {
+@@ -7692,12 +7744,31 @@ export class AgentManager {
      }
    }
  
@@ -575,7 +575,7 @@ index 75991bda4..5fd89ff06 100644
    }
  
    private getLastAssistantMessageFromTimeline(
-@@ -8658,6 +8729,12 @@ export class AgentManager {
+@@ -8646,6 +8717,12 @@ export class AgentManager {
        this.publishBackgroundWork(agent.id, items);
        return;
      }
@@ -588,7 +588,7 @@ index 75991bda4..5fd89ff06 100644
      // Resolve notice membership before selecting the foreground run's waiters.
      if (event.type === "timeline" && event.item.type === "notification") {
        event = attachManagedTurnIdentity(agent, event, false).event;
-@@ -8943,6 +9020,14 @@ export class AgentManager {
+@@ -8931,6 +9008,14 @@ export class AgentManager {
        streamCaller,
      } = params;
      let wakeQueuedFollowUp = false;
@@ -1324,7 +1324,7 @@ index c31eaf434..1bdaa66dc 100644
      setModel: inner.setModel?.bind(inner),
      setThinkingOption: inner.setThinkingOption?.bind(inner),
 diff --git a/packages/server/src/server/agent/providers/codex-app-server-agent.ts b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
-index 60ccfe482..8f7fd0695 100644
+index 5cee02800..b0833d20c 100644
 --- a/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 +++ b/packages/server/src/server/agent/providers/codex-app-server-agent.ts
 @@ -4,7 +4,9 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -1346,7 +1346,7 @@ index 60ccfe482..8f7fd0695 100644
    type AgentUsage,
    type FetchCatalogOptions,
    type ImportableProviderSession,
-@@ -4113,6 +4116,11 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4135,6 +4138,11 @@ export class CodexAppServerAgentSession implements AgentSession {
    } | null = null;
    private client: CodexAppServerClient | null = null;
    private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
@@ -1358,7 +1358,7 @@ index 60ccfe482..8f7fd0695 100644
    private threadRollbackAvailable = true;
    private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
    private startupEvents: AgentStreamEvent[] | null = null;
-@@ -4520,6 +4528,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4542,6 +4550,7 @@ export class CodexAppServerAgentSession implements AgentSession {
      this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1366,7 +1366,7 @@ index 60ccfe482..8f7fd0695 100644
      this.terminalProcessIdsByTurnId.clear();
      this.currentThreadId = this.savedCurrentThreadId();
    }
-@@ -4528,6 +4537,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -4550,6 +4559,7 @@ export class CodexAppServerAgentSession implements AgentSession {
      this.connectionState = "disconnected";
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1374,15 +1374,15 @@ index 60ccfe482..8f7fd0695 100644
      const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
      this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
      if (hasActiveRootTurn) {
-@@ -5026,6 +5036,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5046,6 +5056,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+     const settlements = this.foregroundSettlementCount;
+     const response = await client.request("thread/resume", params);
+     this.attachedThreadId = threadId;
++    this.rememberRollout(response);
      this.rememberResolvedSandboxPolicy(response);
      this.rememberRestoredCollaborationMode(response);
      this.applyImportedThreadSettings(response);
-+    this.rememberRollout(response);
-   }
- 
-   private rememberRestoredCollaborationMode(response: unknown): void {
-@@ -5373,12 +5384,17 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5443,12 +5454,17 @@ export class CodexAppServerAgentSession implements AgentSession {
          hasDeveloperInstructions: turnStart.hasDeveloperInstructions,
          hasCodexConfig: turnStart.hasCodexConfig,
        });
@@ -1400,7 +1400,7 @@ index 60ccfe482..8f7fd0695 100644
        const turnStartResponse = await client.request(
          "turn/start",
          turnStart.params,
-@@ -5506,6 +5522,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -5576,6 +5592,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
        : null;
      if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
@@ -1408,7 +1408,7 @@ index 60ccfe482..8f7fd0695 100644
      try {
        const response = await admission.client.request(
          "turn/steer",
-@@ -6377,11 +6394,59 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6447,11 +6464,59 @@ export class CodexAppServerAgentSession implements AgentSession {
    private settleInterruptedTurn(): void {
      this.clearPendingPermissions();
      this.completePendingRootCompactions();
@@ -1470,7 +1470,7 @@ index 60ccfe482..8f7fd0695 100644
    }
  
    async canStopRuntime(): Promise<boolean> {
-@@ -6499,14 +6564,18 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6569,14 +6634,18 @@ export class CodexAppServerAgentSession implements AgentSession {
      const logContext = { agentId: this.agentId, provider: CODEX_PROVIDER, threadId, turnId };
      await Promise.all(
        processIds.map(async (processId) => {
@@ -1490,7 +1490,7 @@ index 60ccfe482..8f7fd0695 100644
              "provider.codex.interrupt.terminal_terminated",
            );
          } catch (error) {
-@@ -6514,6 +6583,8 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6584,6 +6653,8 @@ export class CodexAppServerAgentSession implements AgentSession {
              { ...logContext, processId, err: error },
              "provider.codex.interrupt.terminal_terminate_failed",
            );
@@ -1499,7 +1499,7 @@ index 60ccfe482..8f7fd0695 100644
          }
        }),
      );
-@@ -6585,6 +6656,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6655,6 +6726,7 @@ export class CodexAppServerAgentSession implements AgentSession {
    private async disposeClient(): Promise<void> {
      this.background.stop();
      this.runningShellTurnIds.clear();
@@ -1507,7 +1507,7 @@ index 60ccfe482..8f7fd0695 100644
      const client = this.client;
      this.connectionState = "disconnected";
      this.currentTurnId = null;
-@@ -6845,6 +6917,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6915,6 +6987,7 @@ export class CodexAppServerAgentSession implements AgentSession {
      }
      this.currentThreadId = threadId;
      this.attachedThreadId = threadId;
@@ -1515,7 +1515,18 @@ index 60ccfe482..8f7fd0695 100644
      this.instructionSnapshot.recordNewThread(threadId);
    }
  
-@@ -7018,6 +7091,7 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -6988,6 +7061,10 @@ export class CodexAppServerAgentSession implements AgentSession {
+       this.historySubagentEvents.push(event);
+       return;
+     }
++    // A turn restored by a resume is reported here only: Codex does not announce it again.
++    if (event.type === "turn_started" && this.currentThreadId && this.currentTurnId) {
++      this.unreadResults.turnRestored(this.currentThreadId, this.currentTurnId, this.rollout?.path);
++    }
+     this.notifySubscribers(event);
+   }
+ 
+@@ -7088,6 +7165,7 @@ export class CodexAppServerAgentSession implements AgentSession {
        this.handleHookCompletedNotification(parsed);
        return;
      }
@@ -1523,7 +1534,7 @@ index 60ccfe482..8f7fd0695 100644
      const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
      if (route.kind === "pending_sub_agent") {
        this.bufferPendingSubAgentNotification(route.threadId, parsed);
-@@ -7044,6 +7118,48 @@ export class CodexAppServerAgentSession implements AgentSession {
+@@ -7114,6 +7192,48 @@ export class CodexAppServerAgentSession implements AgentSession {
      await this.dispatchParsedNotification(parsed);
    }
  
@@ -1574,10 +1585,10 @@ index 60ccfe482..8f7fd0695 100644
      if (backgroundThread && parsed.kind === "turn_started")
 diff --git a/packages/server/src/server/agent/providers/codex-unread-results.test.ts b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
 new file mode 100644
-index 000000000..ec8c12103
+index 000000000..3a19e3923
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex-unread-results.test.ts
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,759 @@
 +import { appendFile, unlink, writeFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -2255,6 +2266,32 @@ index 000000000..ec8c12103
 +    expect(await session.canStopRuntime()).toBe(true);
 +  });
 +
++  test("tells about a command that ends in a turn restored by a resume", async () => {
++    await session.close();
++    const thread = {
++      id: ROOT,
++      path: rolloutPath,
++      status: { type: "active" },
++      turns: [{ id: "turn-1", status: "inProgress" }],
++    };
++    appServer = createFakeCodexAppServer({
++      "thread/loaded/list": () => ({ data: [ROOT] }),
++      "thread/resume": () => ({ thread }),
++      "thread/read": () => threadRead(),
++    });
++    session = new CodexAppServerAgentSession(
++      { provider: "codex", cwd: "/workspace/project", model: "gpt-5.4" },
++      { provider: "codex", sessionId: ROOT },
++      createTestLogger(),
++      async () => appServer.child,
++    );
++    await session.connect();
++    await record(start());
++    endCommand();
++    await endTurn();
++    expect((await check())?.text).toContain("session 4201");
++  });
++
 +  test("ignores a last line that Codex is still writing", async () => {
 +    const half = tool({ at: 61, args: '{"cmd":"ls"}', result: "README.md" })[1].slice(0, -10);
 +    await appendFile(rolloutPath!, half);
@@ -2354,10 +2391,10 @@ index 91f6fcf11..08f049a37 100644
            id,
 diff --git a/packages/server/src/server/agent/providers/codex/unread-results.ts b/packages/server/src/server/agent/providers/codex/unread-results.ts
 new file mode 100644
-index 000000000..50a1af0e4
+index 000000000..fbe7f27c1
 --- /dev/null
 +++ b/packages/server/src/server/agent/providers/codex/unread-results.ts
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,633 @@
 +import { randomUUID } from "node:crypto";
 +import { createReadStream } from "node:fs";
 +import { stat } from "node:fs/promises";
@@ -2781,6 +2818,20 @@ index 000000000..50a1af0e4
 +    this.arrivedInTurn = [];
 +    this.late = [];
 +    this.lookupDue = false;
++  }
++
++  /** A turn that was running when the thread was resumed. Does nothing for a turn seen before. */
++  turnRestored(threadId: string, turnId: string, rolloutPath: string | undefined): void {
++    if (this.turns.has(turnId)) return;
++    this.nextPrompt = { isNotice: false, rolloutSize: 0 };
++    this.turnStarted(threadId, turnId);
++    const turn = this.turns.get(turnId);
++    if (!turn || !rolloutPath) return;
++    // If this fails the file is read from its start, and the lookup says why if it cannot be.
++    void stat(rolloutPath).then(
++      ({ size }) => (turn.rolloutSize = size),
++      () => undefined,
++    );
 +  }
 +
 +  /** What arrived in a turn that was stopped or failed is dropped. */
