@@ -618,6 +618,11 @@ def steps(*commands):
     return f"please STEPS{json.dumps(commands)} now"
 
 
+def parallel(*commands):
+    """A prompt the stand-in answers with these commands at once."""
+    return f"please PARALLEL{json.dumps(commands)} now"
+
+
 def clearing(body):
     """The edits of a request that have the API leave out old tool results."""
     edits = (body.get("context_management") or {}).get("edits", [])
@@ -679,16 +684,17 @@ def answer(body, n):
             {"type": "tool_use", "id": f"toolu_{n:04d}", "name": "Bash", "input": call}
         ], "tool_use"
     twice = re.search(r"TWICE\[(.+?)\]", text)
-    if body.get("tools") and twice:
-        call = {"command": twice.group(1), "description": "run"}
+    at_once = re.search(r"PARALLEL(\[.*\]) now", text, re.DOTALL)
+    if body.get("tools") and (twice or at_once):
+        commands = [twice.group(1)] * 2 if twice else json.loads(at_once.group(1))
         return [
             {
                 "type": "tool_use",
                 "id": f"toolu_{n:04d}{i}",
                 "name": "Bash",
-                "input": call,
+                "input": {"command": command, "description": "run"},
             }
-            for i in "ab"
+            for i, command in enumerate(commands)
         ], "tool_use"
     other = re.search(r"CALL\[(\w+) (\{.*\})\]", text)
     if body.get("tools") and other:
@@ -2058,6 +2064,25 @@ def move_back(root, name, minutes):
     path.write_text(re.sub(r'"timestamp":"([0-9T:.-]+)Z"', earlier, text))
 
 
+def short_lived(hooks):
+    """Have the plugin take the cache for gone after five seconds."""
+    clearing = hooks / "clearing.js"
+    end = "?? (await endInTranscript($))"
+    text = clearing.read_text().replace(
+        "return (await $.session.usage())", "const end = (await $.session.usage())"
+    )
+    clearing.write_text(text.replace(end + ";", end + ";\n  return end - 3595e3;"))
+
+
+def resume_late(root, run, sid, plugin, minutes=70):
+    """What the wrapper does before it resumes a session, here one that was left alone for so long."""
+    move_back(root, run, minutes)
+    env = {**os.environ, "HOME": str(root / run / "home")}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    script = str(plugin / "before-resume.mjs")
+    subprocess.run(["node", script, "-p", "--resume", sid], env=env, check=True)
+
+
 def check_update(check, session, plugin, root):
     """A session resumed under a changed plugin keeps the texts it was sent: the model's earlier thinking holds only
     while nothing before it changes. After a compaction it gets the new texts."""
@@ -2154,7 +2179,13 @@ def check_update(check, session, plugin, root):
 
     def alike(body, run):
         """What Claude Code put in a request on its own, whatever the run's name: texts, system prompt and tools."""
-        parts = [*sorted(automatic(body)), *texts(body["system"])[1:], body["tools"]]
+        waiting = "The following deferred tools are now available"
+        own = automatic(body)
+        # a new session is told of some of them one request later
+        names = [t.split("\n") for t in own if t.startswith(waiting)]
+        own = [t for t in own if not t.startswith(waiting)]
+        own.append("\n".join(sorted({line for lines in names for line in lines})))
+        parts = [*sorted(own), *texts(body["system"])[1:], body["tools"]]
         return json.dumps(parts).replace(run, "RUN")
 
     def is_newest(body):
@@ -2173,12 +2204,8 @@ def check_update(check, session, plugin, root):
         started = [*args, "--session-id", sid]
         session(run, [prompt, "next"], started, prepare=rule(old_rule), **model)
         before = main_requests()[-1]
-        move_back(root, run, 70)
         install()
-        env = {**os.environ, "HOME": str(root / run / "home")}
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        script = str(used / "before-resume.mjs")
-        subprocess.run(["node", script, "-p", "--resume", sid], env=env, check=True)
+        resume_late(root, run, sid, used)
         resumed = [*args, "--resume", sid]
         session(run, ["on", "next"], resumed, prepare=rule(new_rule), **model)
         first_body, second_body = main_requests()
@@ -2220,15 +2247,6 @@ def check_update(check, session, plugin, root):
             and again["tools"] == second_body["tools"],
         )
 
-    def short_lived(hooks):
-        """The cache is gone after five seconds."""
-        clearing = hooks / "clearing.js"
-        end = "?? (await endInTranscript($))"
-        text = clearing.read_text().replace(
-            "return (await $.session.usage())", "const end = (await $.session.usage())"
-        )
-        clearing.write_text(text.replace(end + ";", end + ";\n  return end - 3595e3;"))
-
     def idle():
         yield "hello"
         yield "next"
@@ -2249,8 +2267,166 @@ def check_update(check, session, plugin, root):
     )
 
 
+# how each kind of text that is to stand in a conversation once opens, however Claude Code goes on
+ONCE = {
+    "instructions": r"Codebase and user instructions|Auto-memory is shown|Instruction files were",
+    "environment": r"# Environment",
+    "model": r"You are powered by",
+    "date": r"Today's date is|The date has changed",
+    "mode": r"While (?:auto|bypass permissions) mode|## Exited Auto Mode",
+    "skills": r"The following skills are available",
+    "agents": r"Available agent types|New agent types|The following agent types",
+    "tools": r"\d+ deferred tools?|The following (?:deferred )?tools",
+    "servers": r"# MCP Server Instructions|The following MCP servers have disc",
+}
+
+
+def check_refreshed(check, session, plugin, root):
+    """What a session is told after a long pause is true, and nothing that it has to know is missing."""
+    bash = ["--allowedTools", "Bash"]
+    # the cache lives an hour with a subscription sign-in only
+    late = {"flags": {"x": True}, "model": "claude-opus-5-6"}
+
+    def main_requests():
+        return [b for b in Api.requests if b.get("tools")]
+
+    def told(body):
+        """Claude Code's texts by kind, in order, those at the end of a tool result among them."""
+        found = {kind: [] for kind in ONCE}
+        for message in body["messages"]:
+            for block in segments_of(message["content"]):
+                for text in block.split(OPEN)[1:]:
+                    for kind, opening in ONCE.items():
+                        if re.match(opening, text):
+                            found[kind].append(text.split(CLOSE)[0])
+        return found
+
+    def segments_of(content):
+        if isinstance(content, str):
+            return [content]
+        inner = [b["content"] for b in content if b.get("type") == "tool_result"]
+        return [*texts(content), *(t for c in inner for t in segments_of(c or ""))]
+
+    def folder(body):
+        """The folder that the model was told last."""
+        lines = re.findall(
+            r" - Primary working directory: ([^\n]+)",
+            "\n".join(told(body)["environment"]),
+        )
+        return re.sub(r" \(was .*\)$", "", lines[-1])
+
+    def write(text):
+        return lambda cwd: (cwd / "CLAUDE.md").write_text(text)
+
+    conditional = "mkdir -p q; if true; then cd q; fi; echo 3"
+    for name, commands, most in (
+        ("a folder told in a text", [conditional], 1),
+        # the first text then says the folder of today, and the cd after it another
+        ("a folder told by the command", ["mkdir -p q", "cd q"], 2),
+        ("a folder gone to and left", [conditional, "if true; then cd ..; fi"], 1),
+    ):
+        run = f"refreshed-{name.replace(' ', '-')}"
+        sid = str(uuid.uuid4())
+        started = [*bash, "--session-id", sid]
+        session(run, ["hello", steps(*commands), "next"], started, **late)
+        for again, count in (("", most), (" twice", 1)):
+            resume_late(root, run, sid, plugin)
+            session(run, ["on", steps("pwd")], [*bash, "--resume", sid], **late)
+            bodies = main_requests()
+            kinds = [{k: len(v) for k, v in told(b).items() if v} for b in bodies]
+            expected = {k: count if k == "environment" else 1 for k in kinds[0]}
+            check(
+                f"refreshed, {name}: resumed{again}, the folder told last is the right one",
+                {folder(b) for b in bodies} == {str(root / run / "cwd")},
+            )
+            check(
+                f"refreshed, {name}: resumed{again}, each kind of text stands there once",
+                len(expected) > 6 and all(k == expected for k in kinds),
+            )
+
+    def idle(run, *rounds):
+        yield "hello"
+        yield steps(conditional)
+        for text in rounds:
+            time.sleep(7)
+            write(text)(root / run / "cwd")
+            yield "late"
+            yield "next"
+
+    quick = root / "plugin-quick"
+    shutil.copytree(plugin, quick)
+    short_lived(quick / "hooks")
+    rules = [f"RULE: say {bird}.\n" for bird in ("heron", "magpie", "stork")]
+    for name, options in (
+        ("with thinking", late),
+        # its requests have no context_management
+        (
+            "without thinking",
+            late
+            | {
+                "model": "claude-sonnet-5",
+                "extra_env": {
+                    "MAX_THINKING_TOKENS": "0",
+                    "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING": "1",
+                },
+            },
+        ),
+    ):
+        run = f"refreshed-{name.replace(' ', '-')}"
+        script = idle(run, *rules[1:])
+        session(run, script, bash, plugin=quick, prepare=write(rules[0]), **options)
+        bodies = main_requests()
+        sent = [[r for r in rules if r.strip() in json.dumps(b["messages"])] for b in bodies]
+        check(
+            f"refreshed, {name}: each pause of a running session brings in the changed file",
+            sent == [[rules[0]]] * (len(bodies) - 4)
+            + [[rules[1]]] * 2
+            + [[rules[2]]] * 2
+            and all(
+                len(told(b)["environment"]) == 1
+                and folder(b) == str(root / run / "cwd" / "q")
+                for b in bodies[-4:]
+            ),
+        )
+
+    quoting = (
+        f"RULE: say heron.\n\n```\n{OPEN}a text{CLOSE}\n```\n\nLAST RULE: never push.\n"
+    )
+    sid = str(uuid.uuid4())
+    session("quoted", ["hello"], ["--session-id", sid], prepare=write(quoting), **late)
+    resume_late(root, "quoted", sid, plugin)
+    session("quoted", ["on"], ["--resume", sid], prepare=write(quoting), **late)
+    sent = json.dumps(main_requests()[-1]["messages"])
+    check(
+        "refreshed: an instruction file that quotes the mark stays whole",
+        sent.count("say heron") == 1 and sent.count("LAST RULE: never push.") == 1,
+    )
+
+    three = "RULE one.\nRULE two: say heron.\nRULE three: say stork.\n"
+    two = three.replace("RULE three: say stork.\n", "")
+    for name, is_late in (("soon", False), ("soon after a refresh", True)):
+        run = f"deleted-{name.replace(' ', '-')}"
+        sid = str(uuid.uuid4())
+        resumed = ["--resume", sid]
+        session(run, ["hello"], ["--session-id", sid], prepare=write(three), **late)
+        if is_late:
+            resume_late(root, run, sid, plugin)
+            session(run, ["on"], resumed, prepare=write(three), **late)
+        session(run, ["on"], resumed, prepare=write(two), **late)
+        newest = told(main_requests()[-1])["instructions"][-1]
+        check(
+            f"refreshed: resumed {name}, the model is told that the last line of a file went",
+            "RULE two" in newest and "RULE three" not in newest,
+        )
+        session(run, ["again"], resumed, prepare=write(two), **late)
+        check(
+            f"refreshed: resumed {name}, and is told once",
+            len(told(main_requests()[-1])["instructions"]) == 2,
+        )
+
+
 # --- the checks -------------------------------------------------------------------------------------------
-def check_clearing(check, session, root):
+def check_clearing(check, session, plugin, root):
     """After a pause longer than the cache's lifetime, every request has the API clear the same old tool results."""
     # about 11,000 tokens each, so that the last two of these stay
     big = "seq -f 'line %06g of a long output for the test' 1 600"
@@ -2333,6 +2509,24 @@ def check_clearing(check, session, root):
         SUMMARY in json.dumps(bodies[-1]["messages"]) and not clearing(bodies[-1]),
     )
 
+    quick = root / "plugin-clearing"
+    shutil.copytree(plugin, quick)
+    short_lived(quick / "hooks")
+    at_once = [f"{big} #{i}" for i in range(3)] + ["sleep 8; echo the last of these calls ends after the cache is gone"]
+    allowed = ["--allowedTools", "Bash"]
+    session(
+        "pause-calls",
+        [steps(*old), parallel(*at_once), "next"],
+        allowed,
+        plugin=quick,
+        **subscription,
+    )
+    bodies = [b for b in Api.requests if b.get("tools")]
+    check(
+        "clearing: results that the model has not seen yet stay",
+        [gone(b) for b in bodies[-2:]] == [old, old] and calls(bodies[-2]) == [*old, *at_once],
+    )
+
     session("pause-short", [steps(f"{big} #0", "echo a")], bash, **subscription)
     wait("pause-short", 70)
     check(
@@ -2394,7 +2588,8 @@ def main():
         check_unread_files(check, session, Path(tmp))
         check_repeats(check, session, plugin, Path(tmp))
         check_update(check, session, plugin, Path(tmp))
-        check_clearing(check, session, Path(tmp))
+        check_refreshed(check, session, plugin, Path(tmp))
+        check_clearing(check, session, plugin, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))

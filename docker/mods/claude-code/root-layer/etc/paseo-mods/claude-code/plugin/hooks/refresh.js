@@ -6,14 +6,17 @@
  * earlier thinking goes, as with a compaction, if anything before it changes.
  * While the cache lives nothing earlier is touched.
  */
-import { cacheEnd, isCacheGone, mainRequest } from "./clearing.js";
-import { kindOf, newest } from "./newest.js";
-import { SLOW_COMMAND, bare } from "./repeats.js";
+import { cacheEnd, isCacheGone, isMainRequest } from "./clearing.js";
+import { textsSent } from "./history.js";
+import { KINDS } from "./newest.js";
+import { SLOW_COMMAND } from "./repeats.js";
 
 const SILENT = "silent_turn_reminder";
-// null, or what has been found since the refresh began: the texts in the conversation, and whether each was asked about
+// left out, left alone or answered before rowOf is asked: it need not follow these types
+const UNASKED = [SILENT, "critical_system_reminder", "queued_command"];
+// null, or what has been found since the refresh began
 let refresh = null;
-let today = {};
+let today = { paths: [], others: undefined };
 export const isRefreshing = () => refresh !== null;
 
 /** Has Claude Code ask again about all it has sent, before its next request. */
@@ -27,7 +30,7 @@ export async function beginRefresh($) {
 }
 /** Called with each request that was sent: the main conversation's ends the refresh. */
 export const endRefresh = (e) => {
-  if (refresh && mainRequest(e)) refresh = null;
+  if (refresh && isMainRequest(e)) refresh = null;
 };
 
 let timer;
@@ -68,66 +71,112 @@ export async function readAgain($, files) {
   return Promise.all(files.map(read));
 }
 
-const contextText = (blocks, tail) => blocks.map(({ name, text }) => `# ${name}\n${text}`).join("\n") + tail;
 /** Takes the instruction files and the session's context as Claude Code would give them now. */
-export const noteToday = (blocks) => {
+export const noteToday = (blocks, files = []) => {
   // the instruction files and the date have texts of their own
   const others = blocks.filter((b) => b.name !== "claudeMd" && b.name !== "currentDate");
-  today = { instructions: blocks.find((b) => b.name === "claudeMd")?.text, others };
+  today = { instructions: blocks.find((b) => b.name === "claudeMd")?.text, paths: files.map((f) => f.path), others };
 };
 
 const CONTEXT_HEAD = "As you answer the user's questions, you can use the following context:\n";
 const CONTEXT_TAIL = /\n\nClaude Code attached this context automatically;[^\n]*$/;
+/** The context's text, with the end that Claude Code gave it. */
+const contextText = (blocks, texts) => {
+  const tail = texts.map(({ words }) => words.match(CONTEXT_TAIL)?.[0]).find(Boolean) ?? "";
+  return CONTEXT_HEAD + blocks.map(({ name, text }) => `# ${name}\n${text}`).join("\n") + tail;
+};
 
-const MARKED = /<claude-code-automatic-text note="[^"]*">\n([\s\S]*?)\n<\/claude-code-automatic-text>/g;
-/** Claude Code's texts in the conversation, in order: with this plugin's mark, or from before it had one. */
-const automaticIn = (messages) =>
-  messages.flatMap(({ role, content }) =>
-    (Array.isArray(content) ? content.map((b) => b.text ?? "") : [content]).flatMap((text) => {
-      const marked = [...text.matchAll(MARKED)].map(([, inner]) => bare(inner));
-      if (marked.length) return marked;
-      return role === "system" || text.startsWith("<system-reminder>") ? [bare(text)] : [];
-    }),
-  );
+// Claude Code puts the first tag there in a session that has read an artifact
+const OPENING = /^(?:<artifact-content-authored-by-others\/>\s*)?<claude-code-automatic-text note="[^"]*">\n/;
+const CLOSING = "\n</claude-code-automatic-text>";
+/** A text without this plugin's mark, which stands around it once; its own words can quote it. */
+const unmarked = (text) => (OPENING.test(text) && text.endsWith(CLOSING) ? text.slice(text.match(OPENING)[0].length, -CLOSING.length) : text);
 
-const REREAD = /^(?:Instruction files were|The session context was) re-read /;
-// where each file begins; the context is one part
-const FILE_START = /\n+(?=Contents of \/)/;
-const CONTEXT_START = /\n+(?=# \w+\n[\s\S]*$)/;
-/** A text that gives files or context anew at a resume, less the parts that stand in the conversation as they are: Claude
- * Code compares them with the copies that it sent first. Null when nothing is left, undefined for any other text. */
-export async function onlyChanged($, text) {
-  if (!REREAD.test(bare(text))) return undefined;
-  const standing = automaticIn(await $.session.messages({ as: "api" })).filter((t) => !REREAD.test(t) || t !== bare(text));
-  const now = bare(text);
-  const at = now.match(CONTEXT_START)?.index;
-  const [head, ...parts] = now.startsWith("Instruction") ? now.split(FILE_START) : [now.slice(0, at), now.slice(at).trim()];
-  const isStanding = (part) => standing.findLast((t) => t.includes(part.split("\n", 1)[0]))?.includes(part.trim()) ?? false;
-  const changed = parts.filter((part) => !isStanding(part));
-  if (parts.length === 0 || changed.length === parts.length) return undefined;
-  return changed.length ? [head, ...changed].join("\n\n") : null;
+/** The parts of a text that open with one of these lines, by the line. Null when a line does not stand there just once. */
+const partsOf = (text, heads) => {
+  const at = heads.map((head) => `\n${text}`.indexOf(`\n${head}`));
+  if (heads.some((head, i) => at[i] < 0 || `\n${text}`.indexOf(`\n${head}`, at[i] + 1) >= 0)) return null;
+  const starts = [...at].sort((a, b) => a - b);
+  return new Map(heads.map((head, i) => [head, text.slice(at[i], starts[starts.indexOf(at[i]) + 1]).trim()]));
+};
+const isIn = (text, head) => `\n${text}`.includes(`\n${head}`);
+/** A text that gives files or context anew at a resume, less the parts that the model was told last in the same words: Claude
+ * Code compares them with the copies that it sent first. Null when nothing is left, undefined where it stays as it is. */
+export async function onlyChanged($, type, text) {
+  const isFiles = type === "instructions";
+  if (!(isFiles ? /^Instruction files were re-read / : /^The session context was re-read /).test(text)) return undefined;
+  const known = isFiles ? today.paths.map((path) => `Contents of ${path} (`) : (today.others ?? []).map(({ name }) => `# ${name}\n`);
+  const tail = text.match(CONTEXT_TAIL)?.[0] ?? "";
+  const withoutTail = (t) => t.replace(CONTEXT_TAIL, "");
+  const now = partsOf(withoutTail(text), known.filter((head) => isIn(text, head)));
+  const told = (await textsSent($)).filter((t) => t.type === type && t.text !== null).map((t) => withoutTail(unmarked(t.text)));
+  // one that is in the conversation already is asked about once more
+  if (!now?.size || told.includes(withoutTail(text))) return undefined;
+  const isTold = ([head, part]) => {
+    const latest = told.findLast((t) => isIn(t, head));
+    return latest !== undefined && partsOf(latest, known.filter((h) => isIn(latest, h)))?.get(head) === part;
+  };
+  const changed = [...now].filter((entry) => !isTold(entry)).map(([, part]) => part);
+  if (changed.length === now.size) return undefined;
+  const head = text.slice(0, Math.min(...[...now.keys()].map((h) => `\n${text}`.indexOf(`\n${h}`)))).trim();
+  return changed.length ? [head, ...changed].join("\n\n") + tail : null;
 }
+
+/** The folder in which a command left the shell, where the plugin left that out. */
+const untold = ({ snapshot }) => `# Environment update\n - Primary working directory: ${snapshot.workingDirectory}`;
+/** What the conversation holds when the refresh begins: the rows that Claude Code asks about, in its order, and by kind
+ * its texts as { row, words }, one without a row if it was left out. */
+async function takeStock($) {
+  const sent = await textsSent($).catch(() => []);
+  const rows = sent.filter(({ type, text }) => text !== null && !UNASKED.includes(type));
+  const kinds = new Map(Object.values(KINDS).map((kind) => [kind, []]));
+  for (const row of sent) {
+    const texts = kinds.get(KINDS[row.type]);
+    if (texts && row.text !== null) texts.push({ row, words: unmarked(row.text) });
+    else if (row.type === "environment" && row.attachment.snapshot?.workingDirectory) texts.push({ words: untold(row.attachment) });
+  }
+  return { rows, next: 0, kinds, toolNames: (await $.tool.list()).map((t) => t.name) };
+}
+/** The row that Claude Code asks about: it takes them in order. Undefined for a text that it adds now; those come first. */
+const rowOf = (stock, type, text) => {
+  const at = stock.rows.findIndex((row, i) => i >= stock.next && row.type === type && row.text === text);
+  if (at < 0 || (at > 0 && stock.next === 0 && unmarked(text) === text)) return undefined;
+  stock.next = at + 1;
+  return stock.rows[at];
+};
 
 /** What a text of Claude Code's becomes: a text, null to leave it out, undefined where the refresh has no say. */
 export async function refreshed($, type, text) {
-  const now = bare(text);
+  const words = unmarked(text);
   // one is about a turn that is over by now
-  if (type === SILENT || now.startsWith(SLOW_COMMAND)) return null;
-  if (!refresh.texts) {
-    refresh.texts = automaticIn(await $.session.messages({ as: "api" }));
-    refresh.isDone = refresh.texts.map(() => false);
-    refresh.toolNames = (await $.tool.list()).map((t) => t.name);
+  if (type === SILENT || words.startsWith(SLOW_COMMAND)) return null;
+  // Claude Code asks about several texts at once
+  refresh.stock ??= takeStock($);
+  const stock = await refresh.stock;
+  const row = rowOf(stock, type, text);
+  const kind = KINDS[type];
+  const texts = stock.kinds.get(kind);
+  if (!texts?.some((t) => t.row)) return undefined;
+  const context = today.others && (today.others.length ? contextText(today.others, texts) : null);
+  const merged = (all) => {
+    try {
+      return kind.merge(all.map((t) => t.words), { instructions: today.instructions, context, toolNames: stock.toolNames });
+    } catch {
+      return undefined; // not understood: it stays as it is
+    }
+  };
+  if (!row) {
+    if (stock.next > 0) return undefined;
+    const added = { words, isNew: true };
+    const all = merged([...texts, added]);
+    if (all === undefined) return undefined;
+    // Claude Code drops a new text that says what the last one of its kind says; that one then stays
+    const latest = texts.findLastIndex((t) => t.row || t.isNew);
+    if (kind.isLast && all === texts[latest].words) return latest === texts.length - 1 ? null : words;
+    texts.push(added);
+    return kind.isLast ? all : null;
   }
-  const { texts, isDone } = refresh;
-  const tail = texts.map((t) => t.match(CONTEXT_TAIL)?.[0]).find(Boolean) ?? "";
-  const context = today.others?.length ? CONTEXT_HEAD + contextText(today.others, tail) : null;
-  const words = () => newest(texts, { instructions: today.instructions, context, toolNames: refresh.toolNames });
-  let at = texts.findIndex((t, i) => t === now && !isDone[i]);
-  if (at < 0) {
-    // one that Claude Code adds now, before it asks about those that are there; they then take it in
-    const kind = kindOf(now);
-    if (kind < 0 || !texts.some((t) => kindOf(t) === kind) || isDone.some((done, i) => done && kindOf(texts[i]) === kind)) return undefined;
-    at = texts.push(now) - 1;
-  } else isDone[at] = true;
-  return words()[at];
+  const home = kind.isLast ? texts.findLastIndex((t) => t.row || t.isNew) : texts.findIndex((t) => t.row);
+  const all = merged(kind.isLast ? texts.slice(0, home + 1) : texts);
+  return all === undefined || texts[home].row === row ? all : null;
 }

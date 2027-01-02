@@ -83,19 +83,24 @@ const isCounted = ({ content, is_error: isError }) => {
   const size = new TextEncoder().encode(blocks.map(textOf).join("")).length;
   return blocks.some((b) => b.type === "image") || (size === 0 && blocks.every((b) => b.type === "text")) || size > (isError ? 44 : 46);
 };
-/** The calls that the API counts, in order, as [id, tokens of the result]. Those of tools it runs itself are among them. */
+/** The calls that the API counts, in order, as [id, tokens of the result, whether the model has replied since]. Those of
+ * tools it runs itself are among them. */
 const callsIn = (messages) => {
+  const lastReply = messages.findLast((m) => m.role === "assistant");
+  const isLast = new Set(Array.isArray(lastReply?.content) ? lastReply.content : []);
   const blocks = messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []));
   const results = new Map(blocks.filter((b) => b.tool_use_id).map((b) => [b.tool_use_id, b]));
   return blocks
     .filter((b) => /tool_use$/.test(b.type) && !ANSWERS.includes(b.name))
     .filter((b) => b.type !== "tool_use" || (results.has(b.id) && isCounted(results.get(b.id))))
-    .map((b) => [b.id, tokens(results.get(b.id)?.content)]);
+    .map((b) => [b.id, tokens(results.get(b.id)?.content), !isLast.has(b)]);
 };
-/** How many calls to clear when only the newest results stay: `cleared` again when little would be gained. */
+/** How many calls to clear when only the newest results stay, and all that the model has not seen yet: `cleared` again when
+ * little would be gained. */
 const clearable = (calls, cleared) => {
+  const seen = calls.filter(([, , isSeen]) => isSeen).length;
   let n = calls.length;
-  for (let kept = 0; n > 0 && kept < KEPT; ) kept += calls[--n][1];
+  for (let kept = 0; n > 0 && (kept < KEPT || n > seen); ) kept += calls[--n][1];
   const gain = calls.slice(cleared, n).reduce((sum, [, size]) => sum + size, 0);
   return gain > LEAST ? n : cleared;
 };
@@ -104,17 +109,19 @@ let isClearing = false; // the last request of the main conversation had the edi
 let isThreadRefused = false; // the last one continued a thread and was refused
 let failures = 0; // in a row, of requests with the edit
 /** The body of a request of the main conversation; null for another, a subagent's and a side request included. */
-export const mainRequest = ({ url, init }) => {
+const mainRequest = ({ url, init }) => {
   if (typeof init?.body !== "string" || !/\/v1\/messages(?:\?|$)/.test(url)) return null;
   if (Object.hasOwn(init.headers, "x-claude-code-agent-id")) return null;
   const request = JSON.parse(init.body);
-  return request.context_management?.edits ? request : null;
+  // a request for a title or the like has none
+  return request.tools?.length ? request : null;
 };
+export const isMainRequest = (e) => mainRequest(e) !== null;
 /** The request with the edit, and the call it clears up to, or null when it goes as it is. */
 async function cleared($, e) {
   const request = mainRequest(e);
   // or a Claude Code that does this itself
-  if (!request || request.context_management.edits.some((edit) => edit.type === EDIT)) return null;
+  if (!request?.context_management?.edits || request.context_management.edits.some((edit) => edit.type === EDIT)) return null;
   const { edits } = request.context_management;
   const { body } = e.init;
   const isPaused = isLongCached(request) && (await isCacheGone($));

@@ -1,7 +1,7 @@
 /**
- * What Claude Code has put in a conversation on its own, as it would stand there today: each text once, in its newest
- * version, in the place of the first. Claude Code leaves an old version where it is and adds the new one behind it.
- * A kind in which a text is not understood stays as it is.
+ * What Claude Code has put in a conversation on its own, as it would stand there today: each kind of text once, in its
+ * newest version. Claude Code leaves an old version where it is and adds the new one, or what has changed, behind it.
+ * The kinds are those that the session file names. A merge throws when it does not understand a text.
  */
 import { serversNow } from "./repeats.js";
 
@@ -9,15 +9,17 @@ const paragraphs = (text) => text.split(/\n{2,}/).filter((p) => p.trim() !== "")
 const unread = (text) => {
   throw new Error(`not understood: ${text.slice(0, 80)}`);
 };
-const last = (texts) => texts.at(-1);
 
+const WAS = / \(was .*\)$/;
 /** The environment with the later values. Each is a line, " - Shell: bash", and in an update " - Shell: bash (was zsh)". */
-const environment = ([first, ...updates]) => {
+const environment = (texts) => {
+  if (texts.length === 1) return texts[0];
+  const whole = Math.max(0, texts.findLastIndex((text) => text.startsWith("# Environment\n")));
   const keyOf = (line) => line.match(/^ - ([A-Z][\w ]*): /)?.[1] ?? line;
-  const lines = first.split("\n");
-  for (const line of updates.flatMap((text) => text.split("\n").slice(1)).filter((l) => l.trim() !== "")) {
+  const lines = texts[whole].split("\n").map((line) => line.replace(WAS, ""));
+  for (const line of texts.slice(whole + 1).flatMap((text) => text.split("\n").slice(1)).filter((l) => l.trim() !== "")) {
     if (!line.startsWith(" - ")) unread(line);
-    const value = line.replace(/ \(was .*\)$/, "");
+    const value = line.replace(WAS, "");
     const at = lines.findIndex((l) => l.startsWith(" - ") && keyOf(l) === keyOf(value));
     if (at >= 0) lines[at] = value;
     else lines.splice(lines.findIndex((l) => l.startsWith(" - ")) + 1, 0, value);
@@ -32,11 +34,14 @@ const skills = (texts) =>
     const [had, has] = [itemsOf(before), itemsOf(text)];
     return [...has.keys()].some((name) => had.has(name)) ? text : [before, ...has.values()].join("\n");
   });
-const agents = ([first, ...updates]) => {
-  const [head, ...rest] = paragraphs(first);
+const agents = (texts) => {
+  const whole = texts.findLastIndex((text) => text.startsWith("Available agent types for"));
+  if (whole < 0) unread(texts[0]);
+  const updates = texts.slice(whole + 1);
+  const [head, ...rest] = paragraphs(texts[whole]);
   const items = itemsOf(head);
   for (const p of updates.flatMap(paragraphs)) {
-    if (/^(?:New agent types are now available|Available agent types) /.test(p)) for (const [name, item] of itemsOf(p)) items.set(name, item);
+    if (p.startsWith("New agent types are now available ")) for (const [name, item] of itemsOf(p)) items.set(name, item);
     else if (p.startsWith("The following agent types are no longer available:")) for (const name of itemsOf(p).keys()) items.delete(name);
     else if (!/^(?:This is ambient context|When you launch multiple agents)/.test(p)) unread(p);
   }
@@ -95,38 +100,25 @@ const tools = (texts) => {
   return out.length ? out.join("\n\n") : null;
 };
 
-// how the texts of a kind open, and how several become one
-const KINDS = [
-  [/^(?:Codebase and user instructions are shown below|Auto-memory is shown below|Instruction files were re-read )/, (texts, { instructions }) => instructions ?? unread("no instructions")],
-  [/^(?:As you answer the user's questions, you can use the following context:|The session context was re-read )/, (texts, { context }) => context],
-  [/^(?:Today's date is |The date has changed\. Today's date is now )[\d-]+/, (texts) => `Today's date is ${last(texts).match(/[\d-]{8,}/)[0]}.`],
-  [/^You are powered by the model /, last],
-  [/^Attribution for git commits and pull requests /, last],
-  [/^(?:While (?:auto|bypass permissions) mode is active:|## Exited Auto Mode)/, (texts) => (last(texts).startsWith("## Exited") ? null : last(texts))],
-  [/^# Environment(?: update)?\n/, environment],
-  [/^The following skills are available for use with the Skill tool:/, skills],
-  [/^(?:Available agent types for|New agent types are now available for|The following agent types are no longer available:)/, agents],
-  [/^(?:# MCP Server Instructions\n|The following MCP servers have disconnected\.|The following MCP servers are connected again\.)/, (texts, { toolNames }) => serversNow(texts, toolNames)],
-  [/^(?:\d+ deferred tools? |The following (?:deferred tools|tools (?:just became|are no longer) available|MCP servers (?:are still connecting|are configured but failed|require authentication)))/, tools],
-  // said again and again: only what it says now counts, and it stays where it is
-  [/^<total_tokens>/, last, true],
-];
-/** The kind of a text that is kept once, or -1. */
-export const kindOf = (text) => KINDS.findIndex(([opening]) => opening.test(text));
-
-/** For each text what stands in its place: a text, null for none, or undefined where it stays. */
-export const newest = (texts, today) => {
-  const out = new Map();
-  for (const [kind, [, merge, isLastPlace]] of KINDS.entries()) {
-    const places = texts.flatMap((text, i) => (kindOf(text) === kind ? [i] : []));
-    if (places.length === 0) continue;
-    try {
-      const text = merge(places.map((i) => texts[i]), today);
-      for (const i of places) out.set(i, null);
-      out.set(isLastPlace ? places.at(-1) : places[0], text);
-    } catch {
-      // this kind stays
-    }
-  }
-  return texts.map((_, i) => out.get(i));
+// Lists and files stand in the place of the first. What tells how things stand at a moment, as the folder after a command,
+// stands where it was told last.
+const first = (merge) => ({ isLast: false, merge });
+const last = (merge) => ({ isLast: true, merge });
+const asTold = (texts) => texts.at(-1);
+const MODE = last(asTold);
+/** The kinds by the type of their texts in the session file: how several become one, and where that stands. */
+export const KINDS = {
+  instructions: first((_, { instructions }) => instructions ?? unread("no instructions")),
+  session_context: first((_, { context }) => (context === undefined ? unread("no context") : context)),
+  skill_listing: first(skills),
+  agent_listing_delta: first(agents),
+  deferred_tools_delta: first(tools),
+  mcp_instructions_delta: first((texts, { toolNames }) => serversNow(texts, toolNames)),
+  environment: last(environment),
+  date: last((texts) => `Today's date is ${texts.at(-1).match(/\d{4}-\d\d-\d\d/)[0]}.`),
+  model: last(asTold),
+  remote_session_change: last(asTold),
+  total_tokens_reminder: last(asTold),
+  auto_mode: MODE,
+  auto_mode_exit: MODE,
 };

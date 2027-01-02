@@ -334,7 +334,7 @@ export const register = (on) => {
     const files = isRefreshing() && e.instructionFiles && (await readAgain($, e.instructionFiles).catch(() => undefined));
     const r = await next(files ? { ...e, instructionFiles: files } : e);
     const blocks = r.blocks.filter((b) => !CONTEXT.includes(b.name));
-    noteToday(blocks);
+    noteToday(blocks, files || e.instructionFiles);
     return { ...r, blocks };
   });
   on("tool.describe", async ($, e, next) => {
@@ -402,7 +402,7 @@ export const register = (on) => {
     // model keeps its earlier thinking only while everything before it stays as it was sent.
     if (ALREADY_SENT.test(e.text)) return next(e);
     if (e.agentId === undefined) {
-      const changed = await onlyChanged($, e.text).catch(() => undefined);
+      const changed = await onlyChanged($, e.type, e.text).catch(() => undefined);
       if (changed === null) return { text: null };
       if (changed !== undefined) return next({ ...e, text: wrap(changed) });
     }
