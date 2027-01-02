@@ -2328,10 +2328,11 @@ def check_refreshed(check, session, plugin, root):
         run = f"refreshed-{name.replace(' ', '-')}"
         sid = str(uuid.uuid4())
         started = [*bash, "--session-id", sid]
-        session(run, ["hello", steps(*commands), "next"], started, **late)
+        ruled = late | {"prepare": write("RULE: say heron.\n")}
+        session(run, ["hello", steps(*commands), "next"], started, **ruled)
         for again, count in (("", most), (" twice", 1)):
             resume_late(root, run, sid, plugin)
-            session(run, ["on", steps("pwd")], [*bash, "--resume", sid], **late)
+            session(run, ["on", steps("pwd")], [*bash, "--resume", sid], **ruled)
             bodies = main_requests()
             kinds = [{k: len(v) for k, v in told(b).items() if v} for b in bodies]
             expected = {k: count if k == "environment" else 1 for k in kinds[0]}
