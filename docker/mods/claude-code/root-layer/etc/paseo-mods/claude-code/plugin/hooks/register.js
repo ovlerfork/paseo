@@ -5,11 +5,11 @@
  * after a skill or command, the reason typed when rejecting a tool call, and the command or hook output Claude
  * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
- * It also leaves the sections and texts listed in removed.js out of the system prompt and the tool descriptions.
+ * It also leaves out, or corrects, the sections and texts of Claude Code's own that removed.js lists.
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
-import { SECTIONS, TEXTS } from "./removed.js";
+import { NO_READ_NEEDED, REPLACED, REPLACED_NO_READ_NEEDED, SECTIONS, TEXTS } from "./removed.js";
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
@@ -260,17 +260,26 @@ const markSummary = (s) => {
   return at < 0 ? wrap(s) : s.slice(0, at + 1) + wrap(s.slice(at + 1));
 };
 
-const withoutRemoved = (text) => TEXTS.reduce((t, removed) => t.split(removed).join(""), text);
+const replaced = (text, pairs) => pairs.reduce((t, [from, to]) => t.split(from).join(to), text);
+const without = (text, removed) => [` ${removed}`, `${removed} `, removed].reduce((t, r) => t.split(r).join(""), text);
+/** Claude Code's text less the texts of removed.js, or in their words. */
+const corrected = (text) => replaced(TEXTS.reduce(without, text), REPLACED);
+// attachments with texts of removed.js in them; the others can quote a file or a person
+const CORRECTED_ATTACHMENT = new Set(["skill_listing", "mcp_instructions_delta"]);
 
 export const register = (on) => {
   on("prompt.section", async ($, e, next) => {
     const r = await next(e);
     if (SECTIONS.includes(e.name)) return { ...r, text: null };
-    return typeof r.text === "string" ? { ...r, text: withoutRemoved(r.text) } : r;
+    return typeof r.text === "string" ? { ...r, text: corrected(r.text) } : r;
   });
   on("tool.describe", async ($, e, next) => {
     const r = await next(e);
-    return { ...r, description: withoutRemoved(r.description) };
+    const description = corrected(r.description);
+    const older = replaced(description, REPLACED_NO_READ_NEEDED);
+    // Claude Code writes a description once, for the main session's model; subagents get the same
+    if (older === description || !NO_READ_NEEDED.test(await $.session.model())) return { ...r, description };
+    return { ...r, description: older };
   });
   on("command.run", async ($, e, next) => {
     typedCommand = isPerson(e.origin) ? e : null;
@@ -281,7 +290,8 @@ export const register = (on) => {
     }
   });
   on("skill.prompt", async ($, e, next) => {
-    const r = await next(e);
+    const filled = await next(e);
+    const r = e.skill === "workflow-authoring" ? { ...filled, text: corrected(filled.text) } : filled;
     const cmd = typedCommand;
     if (cmd && cmd.command === e.skill && cmd.args.trim() !== "" && e.path && typeof r?.text === "string") {
       try {
@@ -304,7 +314,7 @@ export const register = (on) => {
   on("prompt.attachment", ($, e, next) => {
     // a message the person typed while a turn ran: a rewrite would move it out of the user turn
     if (e.type === "queued_command") return next(e);
-    return next({ ...e, text: wrap(e.text) });
+    return next({ ...e, text: wrap(CORRECTED_ATTACHMENT.has(e.type) ? corrected(e.text) : e.text) });
   });
   on("session.append", ($, e, next) => {
     const m = e.message;

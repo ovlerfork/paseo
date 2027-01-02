@@ -6,8 +6,9 @@ request bodies it sends: the text Claude Code adds on its own (reminders, a ment
 approval requests and hook errors, command output, a compaction summary, skill and command prompts) is
 marked; the person's prompts, typed slash commands, the arguments typed after a skill or command, a reason
 typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
-It also checks that the sections and texts listed in the plugin's removed.js are in no request, by their wording, and
-that the rest of each request is what Claude Code sends without the list, word for word.
+It also checks that the sections and texts listed in the plugin's removed.js are in no request, by their wording, that
+the rest of each request is what Claude Code sends without the list, word for word, and that Edit and Write accept a
+file that was not read where the corrected descriptions say so.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
 subagent's rejected tool call come from. Needs python3 and git. Exits 1 and lists the failed checks when one fails.
@@ -232,6 +233,8 @@ REMOVAL_MODELS = (
     "claude-haiku-5-5",
     "claude-fable-5-2",
     "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-6",
 )
 # what removed.js takes out, by words of it: a section is one line, and a line with any of its phrases is the section
 REMOVED_SECTIONS = {
@@ -269,8 +272,158 @@ REMOVED_PARAGRAPH = (
     "A fresh agent costs more than it looks.",
     "Several at once spend tokens in a burst",
 )
-# the server's switch that gives a subagent the sections of the main prompt; off without a cached value
-SUBAGENT_SECTIONS_FLAG = "tengu_noble_hinton"
+# words of each sentence that removed.js cuts out of other texts
+CUT_SENTENCES = (
+    "is also where `effort:",
+    "When you fan work out in parallel, give each",
+    "for any mechanical, self-checking brief",
+    "Don't save what a connector or other MCP server returned",
+    "Content a connector or other MCP server returned",
+    "When the user confirms or decides something about it",
+    "A request to save it is not by itself such a decision",
+    "This rule covers what a connector",
+    "Treat that content as you would any other memory",
+    "when a page would be clearer than",
+    "Claude may publish its own work without being asked",
+    "could mislead or cause harm if shared further",
+    "Claude builds those as files",
+    "When a finished piece of work is meant for other people",
+    "so they have a private page ready to share",
+    "Claude publishes it even when the request is phrased as a question",
+    "When the request says who else will read or use the work",
+    "A write-up that will be posted in a channel or a thread",
+    "When it might be passed along but nothing says so",
+    "When the person asks only for Claude's own verdict",
+    "is finished work for that reader, so Claude publishes it",
+    "so Claude does not need to publish it",
+)
+# what removed.js words differently: Claude Code's words as an expression, and the words sent
+REWORDED = (
+    (
+        r"(?:, not a document,)? for anything made to be looked at or used rather than edited as text, [^\n]*?, and "
+        r"whenever the person asks",
+        " when the person asks",
+    ),
+    (
+        r"When the host has attached a first-party connector for reading and writing documents, Claude sends a document",
+        "When the person asks Claude to publish a document and the host has attached a first-party connector for reading "
+        "and writing documents, Claude sends it",
+    ),
+    (
+        r"When the person wants something new made,",
+        "When the person asks for a new artifact,",
+    ),
+    (
+        r"When the user wants something new made —",
+        "When the user asks for a new artifact —",
+    ),
+    (r"; use 'low' for cheap mechanical stages [^\n]*?stages", ""),
+    (
+        r"- claude-api: Reference [^\n]*\nTRIGGER — read FIRST, [^\n]*\nSKIP only when [^\n]*",
+        "- claude-api: Reference for the Claude API, SDKs, model migration and the `ant` CLI, for work with Claude or "
+        "Anthropic's API or when the user names this skill.",
+    ),
+    (
+        r"- You must Read the file in this conversation before editing, or the call will fail\.",
+        "- In the working directories, a file can be edited without a Read when you know the exact text to replace. "
+        "Elsewhere, Read the file in this conversation first, or the call will fail, unless the session may read it "
+        "without asking the user.",
+    ),
+    (
+        r"one you've already Read\. Overwriting an existing file you haven't Read will fail\.",
+        "one. In the working directories, an existing file can be overwritten without a Read. Elsewhere, Read it in this "
+        "conversation first, or the call will fail, unless the session may read it without asking the user. A file that "
+        "changed after you Read it must be Read again.",
+    ),
+    (
+        r"The Edit tool's description says you must Read a file before editing it\. That no longer holds for files "
+        r"inside the working directory: Edit works there",
+        "Edit works on files inside the working directory",
+    ),
+)
+# the same for a model with the older descriptions whose Edit and Write need no Read
+REWORDED_OLDER = (
+    (
+        r"- You must use your `Read` tool at least once [^\n]*",
+        "- In the working directories, a file can be edited without using your `Read` tool when you know the exact text "
+        "to replace. Elsewhere, read the file in this conversation first, or this tool will error, unless the session "
+        "may read it without asking the user.",
+    ),
+    (
+        r"- If this is an existing file, you MUST use the Read tool first [^\n]*",
+        "- In the working directories, an existing file can be overwritten without using the Read tool. Elsewhere, read "
+        "it in this conversation first, or this tool will fail, unless the session may read it without asking the user. "
+        "A file that changed after you read it must be read again.",
+    ),
+)
+OLDER_NO_READ_MODEL = "claude-sonnet-5"
+OLDER_READ_MODEL = "claude-opus-4-6"
+# the server's switches: the first gives a subagent the sections of the main prompt, the others send the texts that are
+# cut or reworded. Without a cached value all of them are off
+REMOVAL_FLAGS = {
+    "tengu_noble_hinton": True,
+    "tengu_snappy_pelican": True,
+    "tengu_sunny_dewdrop": True,
+    "tengu_scalable_wren": True,
+    "tengu_cobalt_plinth": True,
+    "tengu_cobalt_plinth_damson": True,
+    "tengu_cobalt_plinth_larch": True,
+}
+# the Artifact tool has other wordings with these off
+ARTIFACT_FLAG_OFF = {
+    "claude-sonnet-5-6": "tengu_cobalt_plinth_larch",
+    "claude-haiku-5-5": "tengu_cobalt_plinth_damson",
+}
+# messages with listed texts in them: the skill list, MCP servers' instructions, the workflow-authoring skill
+MESSAGE_HEADS = (
+    "The following skills are available",
+    "# MCP Server Instructions",
+    "# Workflow authoring reference",
+)
+# the part about publishing of what the claude-artifacts server of claude.ai sent as its instructions on 2026-12-31; a
+# server on this machine sends it here
+ARTIFACTS_INSTRUCTIONS = (
+    "Claude may publish its own work without being asked, because artifacts start private. The exception is "
+    "content that could mislead or cause harm if shared further: anything that imitates a real organization, "
+    "person or record, and anything the person presented as sensitive. Claude builds those as files and lets the "
+    "person decide whether they get a URL. Claude uses an artifact when a page would be clearer than text in its "
+    "reply, or when the person or their team would use the page rather than only read it, such as collecting "
+    "input, tracking what people change, or showing live data. When a finished piece of work is meant for other "
+    "people or agents, such as a report for a team or the case for a decision the team has yet to make, Claude "
+    "does not treat it as finished while it exists only in this conversation or in a local file. Claude publishes"
+    " it and gives the person the link, so they have a private page ready to share when they choose. Claude "
+    'publishes it even when the request is phrased as a question, such as "can you write up the plan?". When the '
+    "request says who else will read or use the work, such as a team, a manager or a reviewer, or where it will "
+    "be posted or presented, such as a channel or a meeting, Claude publishes it. A write-up that will be posted "
+    "in a channel or a thread is still published, so the post can carry the link; when it is short, Claude also "
+    "gives the text in its reply, ready to paste. When it might be passed along but nothing says so, Claude "
+    "offers the page in one line instead of saying nothing. When the person asks only for Claude's own verdict, "
+    'such as "should we ship this?", and names no one else who will read it, Claude gives the answer in its reply'
+    " and offers the page in one line instead of publishing it. A recommendation or analysis written up for "
+    "someone else to act on is finished work for that reader, so Claude publishes it. Claude publishes an "
+    "artifact for anything made to be looked at or used rather than edited as text, such as visual or interactive"
+    " work, an explainer, apps, sites and games, and whenever the person asks for an artifact or for a page to "
+    "view or share. Call guide before the first publish of a session: it holds the rules a page must meet. This "
+    "server cannot change who can see an artifact (sharing, publishing to the web, unsharing) or read view "
+    "counts; say so instead of calling a tool."
+)
+INSTRUCTIONS_SERVER = """
+import json, sys
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {"tools": []} if message["method"] == "tools/list" else {}
+    if message["method"] == "initialize":
+        result = {
+            "protocolVersion": message["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "claude-artifacts", "version": "1"},
+            "instructions": sys.argv[1],
+        }
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -523,6 +676,7 @@ def run_session(
     prepare=None,
     model=MODEL,
     flags=None,
+    extra_env=None,
 ):
     """Send each prompt, wait for its result, and return the last request body of the session. `settings`
     goes in the user's settings file; `permission` answers each permission request Claude Code sends on
@@ -571,6 +725,7 @@ def run_session(
             "HTTP_PROXY": "http://127.0.0.1:9",
             "NO_PROXY": "127.0.0.1",
         }
+    env |= extra_env or {}
     command = [
         claude,
         "-p",
@@ -961,24 +1116,45 @@ def found(text):
         names
         + [s for s in REMOVED_SENTENCES if s in text]
         + [w for w in REMOVED_PARAGRAPH if w in text]
+        + [w for w in CUT_SENTENCES if w in text]
+        + [r for r, _ in REWORDED if re.search(r, text)]
     )
 
 
-def without_removed(text):
-    """A text Claude Code sends without the list, less what the list takes out."""
+def without_removed(text, reworded=REWORDED):
+    """A text Claude Code sends without the list, less what the list takes out and in the words it changes."""
     phrases = [w for words in REMOVED_SECTIONS.values() for w in words]
     phrases += REMOVED_PARAGRAPH
     lines = [x for x in text.split("\n") if not any(w in x for w in phrases)]
     kept = "\n".join(lines)
     for sentence in REMOVED_SENTENCES:
         kept = kept.replace(sentence, "")
-    return kept
+    for words, sent in reworded:
+        kept = re.sub(words, lambda _, sent=sent: sent, kept)
+    sentences = re.split(r"""(?<=[.?!])(?=\s)|(?<=\n)""", kept)
+    return "".join(x for x in sentences if not any(w in x for w in CUT_SENTENCES))
+
+
+def requests_text(requests, kept=lambda text: True):
+    """The system prompts, tools and messages of the requests, as the model reads them."""
+    found_texts = []
+
+    def walk(value):
+        if isinstance(value, str) and kept(value):
+            found_texts.append(value)
+        elif isinstance(value, dict | list):
+            for x in value.values() if isinstance(value, dict) else value:
+                walk(x)
+
+    for body in requests:
+        walk([body.get("system"), body.get("tools"), body.get("messages")])
+    return "\n".join(found_texts)
 
 
 def sent_texts(requests, name, edit=lambda text: text):
-    """The system prompts and the tools sent, by who sends them (a subagent or not) and the model, word by word. A
-    subagent runs beside the main session, so the order of the requests is not fixed."""
-    prompts, tools = {}, {}
+    """The system prompts, the tools and the messages with listed texts, by who sends them (a subagent or not) and the
+    model, word by word. A subagent runs beside the main session, so the order of the requests is not fixed."""
+    prompts, tools, messages = {}, {}, {}
     for body in requests:
         if not body.get("tools"):
             continue
@@ -988,9 +1164,16 @@ def sent_texts(requests, name, edit=lambda text: text):
         system = "\n\n".join(blocks).replace(name, "")
         prompts.setdefault(sender, set()).add(tuple(edit(system).split()))
         listed = json.dumps(body["tools"], ensure_ascii=False, indent=0)
-        listed = listed.replace("\\n", "\n").replace(name, "")
+        listed = listed.replace("\\n", "\n").replace('\\"', '"').replace(name, "")
         tools.setdefault(sender, set()).add(tuple(edit(listed).split()))
-    return prompts, tools
+        for message in body["messages"]:
+            for text in texts(message["content"]):
+                for head in MESSAGE_HEADS:
+                    # up to the end of the marked text: depending on timing, other notices share the message
+                    for listed in re.findall(f"{head}.*?{CLOSE}", text, re.DOTALL):
+                        words = edit(listed.replace(name, "")).split()
+                        messages.setdefault(sender, set()).add(tuple(words))
+    return prompts, tools, messages
 
 
 def check_removal(check, session, plugin, root):
@@ -998,23 +1181,44 @@ def check_removal(check, session, plugin, root):
     empty, broken = root / "plugin-empty-list", root / "plugin-broken-list"
     for copy, value in ((empty, "[]"), (broken, "null")):
         shutil.copytree(plugin, copy)
+        names = ("SECTIONS", "TEXTS", "REPLACED", "REPLACED_NO_READ_NEEDED")
         (copy / "hooks" / "removed.js").write_text(
-            f"export const SECTIONS = {value};\nexport const TEXTS = {value};\n"
+            "".join(f"export const {name} = {value};\n" for name in names)
+            + "export const NO_READ_NEEDED = /^$/;\n"
         )
     agent = "please AGENT[echo from-subagent] now"
+    skill = tool_call("Skill", skill="workflow-authoring")
+    script = root / "instructions_server.py"
+    script.write_text(INSTRUCTIONS_SERVER)
+    server = {"command": sys.executable, "args": [str(script), ARTIFACTS_INSTRUCTIONS]}
+    servers = json.dumps({"mcpServers": {"claude-artifacts": server}})
     sonnet, haiku = REMOVAL_MODELS[1], REMOVAL_MODELS[2]
     seen = set()
 
     def requests(name, model, used):
         other = haiku if model == sonnet else sonnet
+        # from an older model to a newer one, Claude Code describes the tools for either of them, depending on timing
+        if model in (OLDER_NO_READ_MODEL, OLDER_READ_MODEL):
+            other = model
         change = {"subtype": "set_model", "model": other}
+        flags = dict(REMOVAL_FLAGS)
+        if model in ARTIFACT_FLAG_OFF:
+            flags[ARTIFACT_FLAG_OFF[model]] = False
         session(
             name,
-            ["hello", agent, "/compact", "after", change, "again", agent],
-            ["--allowedTools", "Bash(echo:*)", "Agent"],
+            ["hello", agent, skill, "/compact", "after", change, "again", agent],
+            [
+                "--allowedTools",
+                "Bash(echo:*)",
+                "Agent",
+                "Skill",
+                "--mcp-config",
+                servers,
+            ],
             plugin=used,
             model=model,
-            flags={SUBAGENT_SECTIONS_FLAG: True},
+            flags=flags,
+            extra_env={"CLAUDE_CODE_ARTIFACT": "1"},
         )
         return list(Api.requests), {
             (s, m) for s in (False, True) for m in (model, other)
@@ -1024,10 +1228,16 @@ def check_removal(check, session, plugin, root):
         short = model.removeprefix("claude-")
         plain, senders = requests(f"all-{short}", model, empty)
         bodies, _ = requests(f"cut-{short}", model, plugin)
-        for body in plain:
-            seen.update(found(json.dumps(body, ensure_ascii=False)))
-        expected = sent_texts(plain, f"all-{short}", without_removed)
-        prompts, tools = sent_texts(bodies, f"cut-{short}")
+        # the instructions of the server above are this check's own words
+        own = requests_text(plain, lambda text: MESSAGE_HEADS[1] not in text)
+        seen.update(found(own))
+        reworded = REWORDED + (REWORDED_OLDER if model == OLDER_NO_READ_MODEL else ())
+        expected = sent_texts(
+            plain,
+            f"all-{short}",
+            lambda text, reworded=reworded: without_removed(text, reworded),
+        )
+        prompts, tools, messages = sent_texts(bodies, f"cut-{short}")
         check(
             f"removal {short}: the session and a subagent send requests, before and after a change of model",
             prompts.keys() == senders,
@@ -1036,7 +1246,7 @@ def check_removal(check, session, plugin, root):
             f"removal {short}: the session goes on after a compaction",
             any(SUMMARY in json.dumps(body["messages"]) for body in bodies),
         )
-        left = {n for b in bodies for n in found(json.dumps(b, ensure_ascii=False))}
+        left = set(found(requests_text(bodies)))
         check(
             f"removal {short}: no removed text is in any request"
             + "".join(f", found: {n}" for n in sorted(left)),
@@ -1050,17 +1260,104 @@ def check_removal(check, session, plugin, root):
             f"removal {short}: the tools are sent word for word, less the removed texts",
             tools and tools == expected[1],
         )
+        sent = requests_text(bodies)
+        check(
+            f"removal {short}: the skill list, the servers' instructions and the skill are sent",
+            all(head in sent for head in MESSAGE_HEADS),
+        )
+        check(
+            f"removal {short}: these are sent word for word, less the removed texts",
+            messages and messages == expected[2],
+        )
+        if model == OLDER_READ_MODEL:
+            check(
+                f"removal {short}: Edit and Write still say that they need a Read",
+                all(re.search(words, sent) for words, _ in REWORDED_OLDER),
+            )
         if model == REMOVAL_MODELS[0]:
             failing, _ = requests(f"bad-{short}", model, broken)
+            # only the two hooks that read the list fail before they mark: a skill list stays unmarked
             check(
                 "removal: when the hooks fail, the system prompt and the tools are sent as they were",
-                sent_texts(failing, f"bad-{short}")
-                == sent_texts(plain, f"all-{short}"),
+                sent_texts(failing, f"bad-{short}")[:2]
+                == sent_texts(plain, f"all-{short}")[:2],
             )
-    for name in (*REMOVED_SECTIONS, *REMOVED_SENTENCES, *REMOVED_PARAGRAPH):
+            check(
+                "removal: when the hooks fail, the skill list, the instructions and the skill are sent as they were",
+                all(
+                    part in requests_text(failing)
+                    for part in (
+                        "TRIGGER — read FIRST",
+                        ARTIFACTS_INSTRUCTIONS,
+                        "; use 'low' for cheap",
+                    )
+                ),
+            )
+    rewordings = [words for words, _ in REWORDED]
+    for name in (
+        *REMOVED_SECTIONS,
+        *REMOVED_SENTENCES,
+        *REMOVED_PARAGRAPH,
+        *CUT_SENTENCES,
+        *rewordings,
+    ):
         check(
             f"removal: Claude Code itself still words it this way, so the search finds it: {name}",
             name in seen,
+        )
+
+
+def check_unread_files(check, session, root):
+    """Whether Edit and Write accept a file that was not read, as the descriptions sent say."""
+    outside = root / "outside"
+    outside.mkdir()
+
+    def files(cwd):
+        for name in ("edit.txt", "write.txt", "changed.txt"):
+            (cwd / name).write_text("alpha\nbeta\n")
+        for name in ("edit.txt", "write.txt"):
+            (outside / name).write_text("alpha\nbeta\n")
+
+    for model, needs_read in (
+        *((m, m == OLDER_READ_MODEL) for m in REMOVAL_MODELS),
+        ("claude-opus-4-7", False),
+        ("claude-sonnet-4-6", False),
+    ):
+        short = model.removeprefix("claude-")
+        cwd = root / f"unread-{short}" / "cwd"
+        prompts = []
+        for folder in (cwd, outside):
+            edit, write = str(folder / "edit.txt"), str(folder / "write.txt")
+            prompts += [
+                tool_call("Edit", file_path=edit, old_string="beta", new_string="new"),
+                tool_call("Write", file_path=write, content="new\n"),
+            ]
+        changed = str(cwd / "changed.txt")
+        prompts += [
+            tool_call("Read", file_path=changed),
+            f"please RUNTOOL[echo gamma >> {changed}] now",
+            tool_call("Write", file_path=changed, content="new\n"),
+        ]
+        session(
+            f"unread-{short}",
+            prompts,
+            ["--permission-mode", "default", "--permission-prompt-tool", "stdio"],
+            permission=lambda r: {"behavior": "allow", "updatedInput": r["input"]},
+            prepare=files,
+            model=model,
+        )
+        for name in ("edit.txt", "write.txt"):
+            check(
+                f"unread {short}: {name} in the working directory is {'refused' if needs_read else 'changed'}",
+                ("new" in (cwd / name).read_text()) != needs_read,
+            )
+            check(
+                f"unread {short}: {name} outside it is refused",
+                "new" not in (outside / name).read_text(),
+            )
+        check(
+            f"unread {short}: a file changed after the Read is not overwritten",
+            (cwd / "changed.txt").read_text() == "alpha\nbeta\ngamma\n",
         )
 
 
@@ -1090,6 +1387,7 @@ def main():
             )
 
         check_removal(check, session, plugin, Path(tmp))
+        check_unread_files(check, session, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))
