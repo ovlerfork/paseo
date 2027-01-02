@@ -1740,20 +1740,7 @@ def check_repeats(check, session, plugin, root):
 
     def is_steady(requests):
         """Whether each request starts with all the messages of the one before it."""
-
-        def messages(body):
-            # the newest message is a list for its cache mark, and a plain string later
-            return [
-                (m["role"], {**b, "cache_control": None})
-                for m in body["messages"]
-                for b in (
-                    m["content"]
-                    if isinstance(m["content"], list)
-                    else [{"type": "text", "text": m["content"]}]
-                )
-            ]
-
-        sent = [messages(b) for b in requests]
+        sent = [sent_messages(b) for b in requests]
         return len(sent) > 1 and all(b[: len(a)] == a for a, b in zip(sent, sent[1:]))
 
     # the folder
@@ -2019,6 +2006,104 @@ def check_repeats(check, session, plugin, root):
         )
 
 
+def sent_messages(body):
+    """The messages of a request, block by block and without cache marks."""
+    # the newest message is a list for its cache mark, and a plain string later
+    return [
+        (m["role"], {**b, "cache_control": None})
+        for m in body["messages"]
+        for b in (
+            m["content"]
+            if isinstance(m["content"], list)
+            else [{"type": "text", "text": m["content"]}]
+        )
+    ]
+
+
+def check_update(check, session, plugin, root):
+    """A session resumed under a changed plugin keeps the texts it was sent: the model's earlier thinking holds only
+    while nothing before it changes. After a compaction it gets the new texts."""
+    used = root / "plugin-updated"
+    script = root / "update_server.py"
+    script.write_text(INSTRUCTIONS_SERVER)
+    server = {"command": sys.executable, "args": [str(script), str(ARTIFACTS_SERVER)]}
+    servers = json.dumps({"mcpServers": {"claude-artifacts": server}})
+    args = ["--allowedTools", "Bash", "--mcp-config", servers]
+
+    def install(change=None):
+        """Put the plugin in the same folder again, as an update does; `change` makes it another version."""
+        shutil.rmtree(used, ignore_errors=True)
+        shutil.copytree(plugin, used)
+        if change:
+            change(used / "hooks")
+
+    def older(hooks):
+        """A version that leaves out and shortens less."""
+        removed = hooks / "removed.js"
+        text = removed.read_text()
+        for name in ("SHORTENED", "REPLACED"):
+            text = text.replace(f"export const {name} =", f"const {name}_LATER =")
+            text += f"\nexport const {name} = [];\n"
+        removed.write_text(text)
+        (hooks / "repeats.js").write_text(
+            "export async function withoutRepeats($, type, text) { return text; }\n"
+            "export async function contextReplaced() {}\n"
+        )
+
+    def newer(hooks):
+        """The same rules in another version."""
+        with (hooks / "register.js").open("a") as file:
+            file.write("// another version\n")
+
+    def main_requests():
+        return [b for b in Api.requests if b.get("tools")]
+
+    def lists(body):
+        """The list of skills and the servers' instructions, which the versions word differently."""
+        return {
+            part.split(CLOSE)[0]
+            for message in body["messages"]
+            for text in texts(message["content"])
+            for part in text.split(OPEN)[1:]
+            if "skills are available" in part or part.startswith("# MCP Server")
+        }
+
+    prompt = steps(*["echo hi"] * 7, "sleep 17", "echo hi")
+    model = {"plugin": used, "model": "claude-opus-5-6"}
+    for name, first, second in (
+        ("older rules", older, None),
+        ("same rules", None, newer),
+    ):
+        run = f"update-{name.replace(' ', '-')}"
+        sid = str(uuid.uuid4())
+        install(first)
+        session(run, [prompt, "next"], [*args, "--session-id", sid], **model)
+        before = main_requests()[-1]
+        check(
+            f"update, {name}: the session is sent the texts that a version can change",
+            len(lists(before)) > 0
+            and "# MCP Server" in "".join(lists(before))
+            and (SLOW in json.dumps(before["messages"])) == bool(first),
+        )
+        install(second)
+        prompts = ["resumed", "/compact", "after"]
+        session(run, prompts, [*args, "--resume", sid], **model)
+        resumed, after = main_requests()[0], main_requests()[-1]
+        earlier = sent_messages(before)
+        check(
+            f"update, {name}: resumed under another version, no earlier message changes",
+            sent_messages(resumed)[: len(earlier)] == earlier,
+        )
+        session(f"{run}-new", ["hello", "next"], args, **model)
+        new = lists(main_requests()[-1])
+        check(
+            f"update, {name}: after a compaction it is sent the texts of the new version",
+            SUMMARY in json.dumps(after["messages"])
+            and lists(after) == new
+            and (lists(before) != new) == bool(first),
+        )
+
+
 # --- the checks -------------------------------------------------------------------------------------------
 def main():
     claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -2049,6 +2134,7 @@ def main():
         check_denied_ask(check, session)
         check_unread_files(check, session, Path(tmp))
         check_repeats(check, session, plugin, Path(tmp))
+        check_update(check, session, plugin, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))

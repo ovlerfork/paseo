@@ -26,6 +26,8 @@ import {
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
+// a text that has been through this plugin, with the tags Claude Code puts around it
+const ALREADY_SENT = /^(?:<system-reminder>\s*|<artifact-content-authored-by-others\/>\s*)*<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n/;
 const wrap = (t) => (typeof t === "string" && t.trim() !== "" && !t.startsWith(OPEN) ? OPEN + t + CLOSE : t);
 
 // senders whose prompt is the person's own words; stream-json input arrives as "unclassified"
@@ -366,6 +368,9 @@ export const register = (on) => {
   on("prompt.attachment", async ($, e, next) => {
     // a message the person typed while a turn ran: a rewrite would move it out of the user turn
     if (e.type === "queued_command") return next(e);
+    // Claude Code asks again about a text already sent when it resumes a session under another version of this plugin. The
+    // model keeps its earlier thinking only while everything before it stays as it was sent.
+    if (ALREADY_SENT.test(e.text)) return next(e);
     const plan = e.type.startsWith("plan_mode") && (await isAskDenied($));
     const whole = plan ? replaced(e.text, ASK_REPLACED) : correctedAttachment(e);
     const text = await withoutRepeats($, e.type, whole, e.agentId).catch(() => whole);
