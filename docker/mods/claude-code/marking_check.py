@@ -44,6 +44,7 @@ NOTE = "mention-file-note"
 SKILL = "---\nname: sk\ndescription: test skill\n---\nStep 1 of the skill in ${CLAUDE_SKILL_DIR}: all=$ARGUMENTS first=$1 end\n"
 NO_PLACEHOLDER = "---\nname: np\ndescription: test skill without placeholders\n---\nNOPLACEHOLDER body\n"
 COMMAND = "---\ndescription: test command\n---\nCMDBODY all=$ARGUMENTS first=$1 end\n"
+PASEO_SKILL = "---\nname: paseo-plugin\ndescription: Build and manage trusted Paseo plugins. Use when asked.\n---\nbody\n"
 MODEL_SKILL_ARGS = "modelarg1 modelarg2"
 SUMMARY = "fake summary of the conversation"
 COMPACT_HEAD = "This session is being continued from a previous conversation"
@@ -327,6 +328,35 @@ REWORDED = (
         "When the user asks for a new artifact —",
     ),
     (r"; use 'low' for cheap mechanical stages [^\n]*?stages", ""),
+    # lines of the skill and agent lists
+    (
+        r"- code-review: Review the current diff, or a PR number/[^\n]*",
+        "- code-review: Review the current diff, or a PR number, branch or path, for bugs. Arguments: the effort level "
+        "first (low|medium|high|xhigh|max), then the target; --comment posts the findings on the PR, --fix applies them, "
+        "--max-findings <n>|all, --stack for a stack of branches. A level above xhigh only when the user, or "
+        "instructions such as CLAUDE.md or a skill, ask for it.",
+    ),
+    (
+        r"- update-config: Use this skill to configure [^\n]*",
+        "- update-config: Change Claude Code's settings.json: permissions, auto mode, env vars, hooks and hook "
+        'troubleshooting. "Whenever X, do Y" needs a hook there; memory cannot do it.',
+    ),
+    (
+        r"- plugin-authoring: Make a mod: [^\n]*",
+        "- plugin-authoring: Make, change or debug a mod of Claude Code: theme, panel, status line, toast, slash "
+        "command, hook on tool calls.",
+    ),
+    (
+        r"- paseo-plugin: Build and manage [^\n]*",
+        "- paseo-plugin: Create, change, install, remove, publish or troubleshoot a Paseo plugin, or anything a plugin "
+        "adds to Paseo.",
+    ),
+    (
+        r"- claude-code-guide: Use this agent when [^\n]*",
+        "- claude-code-guide: Answers questions about Claude Code, the Claude Agent SDK, the Claude API, Claude in Slack "
+        "and Claude's GitHub code review. Continue one that is running or just finished with SendMessage instead of "
+        "starting another. (Tools: Bash, Read, WebFetch, WebSearch)",
+    ),
     (
         r"- claude-api: Reference [^\n]*\nTRIGGER — read FIRST, [^\n]*\nSKIP only when [^\n]*",
         "- claude-api: Reference for the Claude API, SDKs, model migration and the `ant` CLI, for work with Claude or "
@@ -383,11 +413,19 @@ ARTIFACT_FLAG_OFF = {
     "claude-sonnet-5-6": "tengu_cobalt_plinth_larch",
     "claude-haiku-5-5": "tengu_cobalt_plinth_damson",
 }
+# the tools of removed.js that the model has to load with ToolSearch
+ON_DEMAND = {"Workflow", "ReportFindings", "ListAgents"}
+# the line that names them in the main session's system prompt
+ON_DEMAND_LINE = re.compile(r"More tools, loaded with ToolSearch before the first use: [^\n]*")
+# no hook reaches this sentence in a subagent's system prompt
+FILE_TOOLS_RULE = "Prefer the dedicated file/search tools over shell commands when one fits."
+COMMIT_RULE = "Commit or push only when the user asks."
 # messages with listed texts in them: the skill list, MCP servers' instructions, the workflow-authoring skill
 MESSAGE_HEADS = (
     "The following skills are available",
     "# MCP Server Instructions",
     "# Workflow authoring reference",
+    "Available agent types for the Agent tool",
 )
 # recorded texts of the claude-artifacts server of claude.ai; a server on this machine sends them here
 ARTIFACTS_SERVER = Path(__file__).with_name("claude_artifacts_server.json")
@@ -1227,9 +1265,11 @@ def sent_texts(requests, name, edit=lambda text: text):
         # the first block is a billing header that differs between two sessions
         billing, *blocks = texts(body["system"])
         sender = ("cc_is_subagent" in billing, body["model"])
-        system = "\n\n".join(blocks).replace(name, "")
+        system = "\n\n".join(blocks).replace(name, "").replace(FILE_TOOLS_RULE, "")
+        system = ON_DEMAND_LINE.sub("", system)
         prompts.setdefault(sender, set()).add(tuple(edit(system).split()))
-        listed = json.dumps(body["tools"], ensure_ascii=False, indent=0)
+        always = [t for t in body["tools"] if t["name"] not in ON_DEMAND]
+        listed = json.dumps(always, ensure_ascii=False, indent=0)
         listed = listed.replace("\\n", "\n").replace('\\"', '"').replace(name, "")
         tools.setdefault(sender, set()).add(tuple(edit(listed).split()))
         for message in body["messages"]:
@@ -1242,16 +1282,44 @@ def sent_texts(requests, name, edit=lambda text: text):
     return prompts, tools, messages
 
 
+def on_demand_tools(body):
+    """The definitions of the ON_DEMAND tools in a request, less the removed texts."""
+    return {
+        tool["name"]: (
+            without_removed(tool["description"]).split(),
+            tool["input_schema"],
+        )
+        for tool in body.get("tools", [])
+        if tool["name"] in ON_DEMAND
+    }
+
+
 def check_removal(check, session, plugin, root):
     """Compare each model's requests with those of the same plugin with an empty list."""
     empty, broken = root / "plugin-empty-list", root / "plugin-broken-list"
     for copy, value in ((empty, "[]"), (broken, "null")):
         shutil.copytree(plugin, copy)
-        names = ("CONTEXT", "SECTIONS", "TEXTS", "REPLACED", "REPLACED_NO_READ_NEEDED")
+        names = (
+            "ASK_REPLACED",
+            "COMMIT_TEXTS",
+            "CONTEXT",
+            "ON_DEMAND",
+            "REPLACED",
+            "REPLACED_NO_READ_NEEDED",
+            "SECTIONS",
+            "SHORTENED",
+            "TEXTS",
+        )
         (copy / "hooks" / "removed.js").write_text(
             "".join(f"export const {name} = {value};\n" for name in names)
             + "export const NO_READ_NEEDED = /^$/;\n"
         )
+
+    def paseo_skill(cwd):
+        folder = cwd / ".claude" / "skills" / "paseo-plugin"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(PASEO_SKILL)
+
     agent = "please AGENT[echo from-subagent] now"
     skill = tool_call("Skill", skill="workflow-authoring")
     script = root / "instructions_server.py"
@@ -1261,7 +1329,8 @@ def check_removal(check, session, plugin, root):
     server_texts = [recorded["instructions"]]
     server_texts += [t["description"] for t in recorded["tools"]]
     # a server's tools wait behind ToolSearch
-    load = tool_call("ToolSearch", query="select:" + ",".join(sorted(server_tools)))
+    wanted = ",".join(sorted(server_tools | ON_DEMAND))
+    load = tool_call("ToolSearch", query=f"select:{wanted}", max_results=50)
     server = {"command": sys.executable, "args": [str(script), str(ARTIFACTS_SERVER)]}
     servers = json.dumps({"mcpServers": {"claude-artifacts": server}})
     sonnet, haiku = REMOVAL_MODELS[1], REMOVAL_MODELS[2]
@@ -1288,10 +1357,15 @@ def check_removal(check, session, plugin, root):
                 "--mcp-config",
                 servers,
             ],
+            prepare=paseo_skill,
             plugin=used,
             model=model,
             flags=flags,
-            extra_env={"CLAUDE_CODE_ARTIFACT": "1"},
+            # the agent list has claude-code-guide only in an app
+            extra_env={
+                "CLAUDE_CODE_ARTIFACT": "1",
+                "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
+            },
         )
         return list(Api.requests), {
             (s, m) for s in (False, True) for m in (model, other)
@@ -1302,8 +1376,10 @@ def check_removal(check, session, plugin, root):
         plain, senders = requests(f"all-{short}", model, empty)
         bodies, _ = requests(f"cut-{short}", model, plugin)
         # the instructions of the server above are this check's own words
-        own = requests_text(plain, lambda text: MESSAGE_HEADS[1] not in text)
+        own = requests_text(plain).replace(recorded["instructions"], "")
         seen.update(found(own))
+        if FILE_TOOLS_RULE in own:
+            seen.add(FILE_TOOLS_RULE)
         reworded = (*REWORDED, *REWORDED_SERVER)
         if model == OLDER_NO_READ_MODEL:
             reworded += REWORDED_OLDER
@@ -1335,6 +1411,39 @@ def check_removal(check, session, plugin, root):
             f"removal {short}: the tools are sent word for word, less the removed texts",
             tools and tools == expected[1],
         )
+        main = [b for b in bodies if "cc_is_subagent" not in texts(b["system"])[0]]
+        with_tools = [on_demand_tools(b) for b in main if b.get("tools")]
+        check(
+            f"removal {short}: {', '.join(sorted(ON_DEMAND))} are not sent at the start, and whole once loaded",
+            with_tools[0] == {}
+            and with_tools[2] == on_demand_tools(next(b for b in plain if b.get("tools")))
+            and with_tools[2].keys() == ON_DEMAND,
+        )
+        lines = [
+            (b in main, ON_DEMAND_LINE.findall("\n".join(texts(b["system"]))))
+            for b in bodies
+            if b.get("tools")
+        ]
+        check(
+            f"removal {short}: the system prompt names them from the first request on, a subagent's does not",
+            all(
+                len(line) == is_main and all(f"{n} (" in x for x in line for n in ON_DEMAND)
+                for is_main, line in lines
+            ),
+        )
+        check(
+            f"removal {short}: ScheduleWakeup is sent at the start",
+            "ScheduleWakeup" in {t["name"] for t in main[0]["tools"]},
+        )
+        if FILE_TOOLS_RULE in own:
+            check(
+                f"removal {short}: the system prompt says nothing for the file tools, a subagent's as before",
+                all(
+                    (FILE_TOOLS_RULE in json.dumps(b["system"])) == (b not in main)
+                    for b in bodies
+                    if b.get("tools")
+                ),
+            )
         sent = requests_text(bodies)
         check(
             f"removal {short}: the skill list, the servers' instructions and the skill are sent",
@@ -1397,10 +1506,31 @@ def check_removal(check, session, plugin, root):
                     )
                 ),
             )
+    for name, value in (("commit-rule", None), ("commit-unasked", "1")):
+        env = {"CLAUDE_CODE_COMMIT_UNASKED": value} if value else None
+        body = session(name, ["hello"], extra_env=env)
+        bash = next(t["description"] for t in body["tools"] if t["name"] == "Bash")
+        check(
+            f"{name}: the Bash tool {'does not say' if value else 'says'} to commit only when asked",
+            (COMMIT_RULE in bash) == (not value) and "Git\n" in bash,
+        )
+    # without ToolSearch they are loaded, and with a list of tools that has none of them there is nothing to name
+    for name, args, env in (
+        ("no-tool-search", [], {"ENABLE_TOOL_SEARCH": "false"}),
+        ("tool-list", ["--tools", "Bash,Read,ToolSearch"], None),
+    ):
+        body = session(name, ["hello"], args, extra_env=env)
+        loaded = ON_DEMAND & {t["name"] for t in body["tools"]}
+        check(
+            f"{name}: the tools on demand are {'loaded' if env else 'not there'}, and no line names them",
+            loaded == (ON_DEMAND if env else set())
+            and not ON_DEMAND_LINE.search("\n".join(texts(body["system"]))),
+        )
     rewordings = [words for words, _ in REWORDED]
     for name in (
         *REMOVED_SECTIONS,
         *REMOVED_SENTENCES,
+        FILE_TOOLS_RULE,
         *REMOVED_PARAGRAPH,
         *CUT_SENTENCES,
         *rewordings,
@@ -1408,6 +1538,38 @@ def check_removal(check, session, plugin, root):
         check(
             f"removal: Claude Code itself still words it this way, so the search finds it: {name}",
             name in seen,
+        )
+
+
+def check_denied_ask(check, session):
+    """With AskUserQuestion denied in the settings, no text of Claude Code's sends the model to it."""
+    tool = "AskUserQuestion"
+    load = tool_call("ToolSearch", query="select:EnterPlanMode,ExitPlanMode")
+    prompts = ["hello", load, "/loop 2h check the deploy", "/update-config allow npm"]
+    for name, deny in (("ask", []), ("ask-denied", [tool])):
+        session(
+            name,
+            prompts,
+            # the tool is there only where somebody can answer it
+            ["--permission-mode", "plan", "--permission-prompt-tool", "stdio"],
+            settings={"permissions": {"deny": deny}},
+            permission=lambda r: {"behavior": "allow", "updatedInput": r["input"]},
+            model=REMOVAL_MODELS[0],
+            flags={"tengu_kairos_cron": True},  # without it there is no loop skill
+        )
+        # the rules of auto mode quote the person's own deny rules
+        sent = requests_text(Api.requests, lambda text: "## Auto mode rules" not in text)
+        for part, words in (
+            ("plan mode", "Plan mode is active"),
+            ("ExitPlanMode", "finished writing your plan to the plan file"),
+            ("EnterPlanMode", "When NOT to Use This Tool"),
+            ("loop", "## Offer cloud first"),
+            ("update-config", "Modify Claude Code configuration"),
+        ):
+            check(f"{name}: the text of {part} is sent", words in sent)
+        check(
+            f"{name}: {tool} is {'named nowhere' if deny else 'sent, so the search finds it'}",
+            (tool in sent) == (not deny),
         )
 
 
@@ -1884,6 +2046,7 @@ def main():
 
         check_removal(check, session, plugin, Path(tmp))
         check_email(check, session, plugin, Path(tmp))
+        check_denied_ask(check, session)
         check_unread_files(check, session, Path(tmp))
         check_repeats(check, session, plugin, Path(tmp))
 

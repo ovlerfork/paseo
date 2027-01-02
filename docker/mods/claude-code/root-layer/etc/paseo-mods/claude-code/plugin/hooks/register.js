@@ -10,8 +10,19 @@
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
-import { CONTEXT, NO_READ_NEEDED, REPLACED, REPLACED_NO_READ_NEEDED, SECTIONS, TEXTS } from "./removed.js";
 import { contextReplaced, withoutRepeats } from "./repeats.js";
+import {
+  ASK_REPLACED,
+  COMMIT_TEXTS,
+  CONTEXT,
+  NO_READ_NEEDED,
+  ON_DEMAND,
+  REPLACED,
+  REPLACED_NO_READ_NEEDED,
+  SECTIONS,
+  SHORTENED,
+  TEXTS,
+} from "./removed.js";
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
@@ -266,8 +277,22 @@ const replaced = (text, pairs) => pairs.reduce((t, [from, to]) => t.split(from).
 const without = (text, removed) => [` ${removed}`, `${removed} `, removed].reduce((t, r) => t.split(r).join(""), text);
 /** Claude Code's text less the texts of removed.js, or in their words. */
 const corrected = (text) => replaced(TEXTS.reduce(without, text), REPLACED);
+const shortened = (text) => text.replace(/^- .*/gm, (line) => SHORTENED.find(([start]) => line.startsWith(start))?.[1] ?? line);
 // attachments with texts of removed.js in them; the others can quote a file or a person
-const CORRECTED_ATTACHMENT = new Set(["skill_listing", "mcp_instructions_delta"]);
+const LISTS = new Set(["skill_listing", "agent_listing_delta"]);
+const CORRECTED_ATTACHMENT = new Set([...LISTS, "mcp_instructions_delta"]);
+const correctedAttachment = ({ type, text }) => {
+  if (!CORRECTED_ATTACHMENT.has(type)) return text;
+  return LISTS.has(type) ? shortened(corrected(text)) : corrected(text);
+};
+
+let askDenied;
+/** Whether the settings deny the AskUserQuestion tool: Claude Code's texts go on naming it. */
+const isAskDenied = ($) =>
+  (askDenied ??= $.settings.read({ key: "permissions" }).then(
+    (p) => p?.deny?.includes("AskUserQuestion") ?? false,
+    () => false,
+  ));
 
 export const register = (on) => {
   on("prompt.section", async ($, e, next) => {
@@ -275,13 +300,25 @@ export const register = (on) => {
     if (SECTIONS.includes(e.name)) return { ...r, text: null };
     return typeof r.text === "string" ? { ...r, text: corrected(r.text) } : r;
   });
+  // the opening part of the system prompt (# Harness) has no section of its own
+  on("prompt.compose", async ($, e, next) => {
+    const r = await next(e);
+    const sections = r.sections.map((s) => ({ ...s, text: corrected(s.text) }));
+    // the tools of this request: without ToolSearch nothing waits behind it
+    const waiting = Object.keys(ON_DEMAND).filter((name) => e.tools.includes(name));
+    if (!e.tools.includes("ToolSearch") || waiting.length === 0) return { ...r, sections };
+    const text = `More tools, loaded with ToolSearch before the first use: ${waiting.map((name) => `${name} (${ON_DEMAND[name]})`).join("; ")}.`;
+    return { ...r, sections: [...sections, { id: "on-demand-tools", text, scope: "session" }] };
+  });
   on("prompt.context", async ($, e, next) => {
     const r = await next(e);
     return { ...r, blocks: r.blocks.filter((b) => !CONTEXT.includes(b.name)) };
   });
   on("tool.describe", async ($, e, next) => {
-    const r = await next(e);
-    const description = corrected(r.description);
+    const r = { ...(await next(e)), ...(Object.hasOwn(ON_DEMAND, e.tool) && { isDeferred: true }) };
+    let description = corrected(r.description);
+    if (e.tool === "Bash" && (await $.env.get("CLAUDE_CODE_COMMIT_UNASKED"))) description = COMMIT_TEXTS.reduce(without, description);
+    if (description.includes("AskUserQuestion") && (await isAskDenied($))) description = replaced(description, ASK_REPLACED);
     const older = replaced(description, REPLACED_NO_READ_NEEDED);
     // Claude Code writes a description once, for the main session's model; subagents get the same
     if (older === description || !NO_READ_NEEDED.test(await $.session.model())) return { ...r, description };
@@ -297,8 +334,11 @@ export const register = (on) => {
   });
   on("skill.prompt", async ($, e, next) => {
     const filled = await next(e);
-    const r = e.skill === "workflow-authoring" ? { ...filled, text: corrected(filled.text) } : filled;
+    let r = e.skill === "workflow-authoring" ? { ...filled, text: corrected(filled.text) } : filled;
     const cmd = typedCommand;
+    // not where the person's own arguments, which the text repeats, name the tool
+    if (e.source === "built-in" && r?.text?.includes("AskUserQuestion") && !cmd?.args.includes("AskUserQuestion") && (await isAskDenied($)))
+      r = { ...r, text: replaced(r.text, ASK_REPLACED) };
     if (cmd && cmd.command === e.skill && cmd.args.trim() !== "" && e.path && typeof r?.text === "string") {
       try {
         const spans = typedSpans(await $.fs.read(e.path), r.text, cmd.args);
@@ -326,7 +366,8 @@ export const register = (on) => {
   on("prompt.attachment", async ($, e, next) => {
     // a message the person typed while a turn ran: a rewrite would move it out of the user turn
     if (e.type === "queued_command") return next(e);
-    const whole = CORRECTED_ATTACHMENT.has(e.type) ? corrected(e.text) : e.text;
+    const plan = e.type.startsWith("plan_mode") && (await isAskDenied($));
+    const whole = plan ? replaced(e.text, ASK_REPLACED) : correctedAttachment(e);
     const text = await withoutRepeats($, e.type, whole, e.agentId).catch(() => whole);
     return text === null ? { text } : next({ ...e, text: wrap(text) });
   });

@@ -2,12 +2,54 @@
  * What Claude Code does not send to the model, or sends corrected. SECTIONS are whole sections of its system prompt, by
  * the program's own name. TEXTS are cut out of other sections, tool descriptions, skills, the skill list and MCP
  * servers' instructions, word for word and with one space next to them. REPLACED are texts sent in other words. CONTEXT
- * are whole blocks of the context Claude Code puts in front of the first message, by the program's own name. To send
- * one as Claude Code has it, delete its entry. marking_check.py searches the requests for words of each; change its
+ * are whole blocks of the context Claude Code puts in front of the first message, by the program's own name. SHORTENED
+ * are lines of the skill and agent lists sent in fewer words. ON_DEMAND are tools whose description and parameters are
+ * sent only after the model looks them up with ToolSearch; until then it sees the name and the words given here. To send one as Claude Code has
+ * it, delete its entry. marking_check.py searches the requests for words of each; change its
  * lists with these.
  */
 // userEmail: the account's email address
 export const CONTEXT = ["userEmail"];
+
+// tools that most sessions never call, and whose parameters no hook can shorten, with what each is for. Claude Code
+// itself names them only from the second request on. ScheduleWakeup is not one: /loop sets no fallback wake-up without it
+export const ON_DEMAND = {
+  ListAgents: "which agents and other sessions are running",
+  ReportFindings: "report the findings of a code review",
+  Workflow: "run a script that directs many agents, when the user asks for a workflow",
+};
+
+// [how the line starts, the whole line sent]: the start also tells Claude Code's skill from a project's of the same name
+export const SHORTENED = [
+  [
+    "- code-review: Review the current diff, ",
+    "- code-review: Review the current diff, or a PR number, branch or path, for bugs. Arguments: the effort level first (low|medium|high|xhigh|max), then the target; --comment posts the findings on the PR, --fix applies them, --max-findings <n>|all, --stack for a stack of branches. A level above xhigh only when the user, or instructions such as CLAUDE.md or a skill, ask for it.",
+  ],
+  [
+    "- update-config: Use this skill to configure the Claude Code harness ",
+    '- update-config: Change Claude Code\'s settings.json: permissions, auto mode, env vars, hooks and hook troubleshooting. "Whenever X, do Y" needs a hook there; memory cannot do it.',
+  ],
+  [
+    "- plugin-authoring: Make a mod: ",
+    "- plugin-authoring: Make, change or debug a mod of Claude Code: theme, panel, status line, toast, slash command, hook on tool calls.",
+  ],
+  [
+    "- paseo-plugin: Build and manage trusted Paseo plugins.",
+    "- paseo-plugin: Create, change, install, remove, publish or troubleshoot a Paseo plugin, or anything a plugin adds to Paseo.",
+  ],
+  [
+    "- watermarks-remover:clean-user-facing-text: Clean and finalize ",
+    "- watermarks-remover:clean-user-facing-text: Clean prose for readers: audit invisible Unicode and rewrite, keeping facts and voice. Use when the user asks to clean, humanize, polish or finalize a text, or a project rule requires it. Not for code.",
+  ],
+  [
+    "- watermarks-remover:remove-ai-marks: Remove multi-vendor AI provenance marks",
+    "- watermarks-remover:remove-ai-marks: Remove AI provenance marks (invisible Unicode, text watermarks, C2PA/EXIF/XMP metadata) from text, images and documents, when the user asks for it.",
+  ],
+  [
+    "- claude-code-guide: Use this agent when the user asks questions ",
+    "- claude-code-guide: Answers questions about Claude Code, the Claude Agent SDK, the Claude API, Claude in Slack and Claude's GitHub code review. Continue one that is running or just finished with SendMessage instead of starting another. (Tools: Bash, Read, WebFetch, WebSearch)",
+  ],
+];
 
 export const SECTIONS = [
   "llm_rnd_capabilities",
@@ -40,6 +82,13 @@ export const TEXTS = [
   "This rule covers what a connector or other MCP server returned, not such content already in your memory files.",
   "Treat that content as you would any other memory, since where it came from is by itself no reason to remove or shorten it, and neither is moving, merging or splitting the note it sits in.",
 
+  // the system prompt: a paid command that only the user can start
+  '\n - If the user asks about "ultrareview" or how to run it, explain that /code-review ultra launches a multi-agent cloud review of the current branch (or /code-review ultra <PR#> for a GitHub PR); /ultrareview is a deprecated alias for the same command. It is user-triggered and billed; you cannot launch it yourself, so do not attempt to via Bash or otherwise. It needs a git repository (offer to "git init" if not in one); the no-arg form bundles the local branch and does not need a GitHub remote.',
+
+  // the system prompt: with permissions bypassed, Claude Code says that Bash will do as well; in the other modes the
+  // Bash tool's description still says to use the file tools
+  "Prefer the dedicated file/search tools over shell commands when one fits.",
+
   // publishing to claude.ai unasked: the Artifact tool's description and the claude-artifacts server of claude.ai
   "Claude uses it when a page would be clearer than terminal text, or when the person or their team would use the page rather than only read it, such as collecting input, tracking what people change, or showing live data.",
   "Claude uses an artifact when a page would be clearer than text in its reply, or when the person or their team would use the page rather than only read it, such as collecting input, tracking what people change, or showing live data.",
@@ -59,6 +108,9 @@ export const TEXTS = [
   "A recommendation or analysis written up for someone else to act on is finished work for that reader, so Claude publishes it.",
   "Advice that the person will act on by themselves, right away, in the code they are working on is not meant for other people, so Claude does not need to publish it.",
 ];
+
+// taken out as well where the variable CLAUDE_CODE_COMMIT_UNASKED is set, for a person whose own rules say to commit
+export const COMMIT_TEXTS = ["\n- Commit or push only when the user asks. If on the default branch, branch first."];
 
 // [Claude Code's words, the words sent]
 export const REPLACED = [
@@ -110,6 +162,22 @@ SKIP only when another provider is being worked on (overrides all triggers): Ope
     "The Edit tool's description says you must Read a file before editing it. That no longer holds for files inside the working directory: Edit works there without a prior Read.",
     "Edit works on files inside the working directory without a prior Read.",
   ],
+];
+
+// where the settings deny the AskUserQuestion tool: plan mode, its two tools and Claude Code's own skills (loop,
+// update-config, doctor) still send the model to it. The last two are for what the others leave
+export const ASK_REPLACED = [
+  ["using AskUserQuestion for specific questions", "asking specific questions"],
+  ["use AskUserQuestion to ask", "ask"],
+  ["using the AskUserQuestion tool", "a question to the user"],
+  ["Ask the user with AskUserQuestion", "Ask the user"],
+  ["no text questions, no AskUserQuestion", "no text questions"],
+  ["call AskUserQuestion first:", "ask the user first and wait for the answer:"],
+  ["Use AskUserQuestion for Ambiguity", "Ask the User about Ambiguity"],
+  ["Use AskUserQuestion", "Ask the user"],
+  ["use AskUserQuestion", "ask the user"],
+  ["AskUserQuestions", "questions"],
+  ["AskUserQuestion", "question"],
 ];
 
 // three models that get the older descriptions of Edit and Write, and for which these are wrong too; for the other models
