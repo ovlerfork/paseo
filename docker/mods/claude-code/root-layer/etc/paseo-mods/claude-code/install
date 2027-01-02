@@ -65,6 +65,7 @@ fi
 # When the flags Claude Code saved on this computer say so, the wrapper sets CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1,
 # the documented switch for running without the server's flags, and the plugins load. Sessions then also lack what
 # the flags turn on (Remote Control, the advisor tool, ultrareview and others). While the flag is on, nothing changes.
+# Before a resume it lets before-resume.mjs set aside the recorded system prompt of a session whose prompt cache is gone.
 # Any failure puts the stock program back: a failing hook would stop the container from starting.
 enable_marking_plugin() {
   local shim stock wrapper plugin_dir="/etc/paseo-mods/claude-code/plugin"
@@ -87,6 +88,7 @@ enable_marking_plugin() {
     printf '%s\n' '  IFS= read -r CLAUDE_CODE_OAUTH_TOKEN < "$claude_token_file"'
     printf '%s\n' '  [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || export CLAUDE_CODE_OAUTH_TOKEN'
     printf '%s\n' 'fi'
+    printf '%s\n' "node ${plugin_dir}/before-resume.mjs \"\$@\" </dev/null >/dev/null 2>&1 || :"
     printf '%s\n' 'exec "$(dirname "$0")/claude.stock" "$@"'
   } > "$wrapper" || { rm -f "$wrapper"; echo "cannot write ${wrapper}"; return 1; }
   chmod 755 "$wrapper" || { rm -f "$wrapper"; return 1; }

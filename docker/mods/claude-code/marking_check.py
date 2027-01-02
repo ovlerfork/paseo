@@ -1730,15 +1730,20 @@ def check_email(check, session, plugin, root):
     )
 
 
+def answer_repeats(hooks, body):
+    """Have a copy of the plugin answer with this in place of looking for texts that say nothing new."""
+    repeats = hooks / "repeats.js"
+    text = repeats.read_text()
+    start = re.search(r"export async function withoutRepeats\(.*\{\n", text).end()
+    repeats.write_text(f"{text[:start]}  {body}\n{text[start:]}")
+
+
 def check_repeats(check, session, plugin, root):
     """Reminders that say nothing new, or that no person reads, are left out; each stays where it says something."""
     plain, broken = root / "plugin-repeats", root / "plugin-broken-repeats"
     for copy, body in ((plain, "return text;"), (broken, "throw new Error('x');")):
         shutil.copytree(plugin, copy)
-        (copy / "hooks" / "repeats.js").write_text(
-            f"export async function withoutRepeats($, type, text) {{ {body} }}\n"
-            "export async function contextReplaced() {}\n"
-        )
+        answer_repeats(copy / "hooks", body)
     bash = ["--allowedTools", "Bash"]
 
     def main_requests():
@@ -2036,6 +2041,23 @@ def sent_messages(body):
     ]
 
 
+def newest_transcript(root, name):
+    projects = root / name / "home" / ".claude" / "projects"
+    return max(projects.glob("*/*.jsonl"), key=lambda f: f.stat().st_mtime)
+
+
+def move_back(root, name, minutes):
+    """Move what happened in the newest session of a run back in time."""
+    path = newest_transcript(root, name)
+
+    def earlier(stamp):
+        at = datetime.fromisoformat(stamp[1]) - timedelta(minutes=minutes)
+        return f'"timestamp":"{at.isoformat(timespec="milliseconds")}Z"'
+
+    text = path.read_text()
+    path.write_text(re.sub(r'"timestamp":"([0-9T:.-]+)Z"', earlier, text))
+
+
 def check_update(check, session, plugin, root):
     """A session resumed under a changed plugin keeps the texts it was sent: the model's earlier thinking holds only
     while nothing before it changes. After a compaction it gets the new texts."""
@@ -2061,10 +2083,7 @@ def check_update(check, session, plugin, root):
             text = text.replace(f"export const {name} =", f"const {name}_LATER =")
             text += f"\nexport const {name} = [];\n"
         removed.write_text(text)
-        (hooks / "repeats.js").write_text(
-            "export async function withoutRepeats($, type, text) { return text; }\n"
-            "export async function contextReplaced() {}\n"
-        )
+        answer_repeats(hooks, "return text;")
 
     def newer(hooks):
         """The same rules in another version."""
@@ -2119,6 +2138,116 @@ def check_update(check, session, plugin, root):
             and (lists(before) != new) == bool(first),
         )
 
+    def automatic(body):
+        """Claude Code's own texts in a request, in order."""
+        parts = [t for m in body["messages"] for t in texts(m["content"])]
+        return [p.split(CLOSE)[0] for t in parts for p in t.split(OPEN)[1:]]
+
+    def unmarking(hooks):
+        """No plugin yet."""
+        (hooks / "register.js").write_text("export const register = () => {};\n")
+
+    old_rule, new_rule = "RULE: say heron.", "RULE: say magpie."
+
+    def rule(text):
+        return lambda cwd: (cwd / "CLAUDE.md").write_text(text + "\n")
+
+    def alike(body, run):
+        """What Claude Code put in a request on its own, whatever the run's name: texts, system prompt and tools."""
+        parts = [*sorted(automatic(body)), *texts(body["system"])[1:], body["tools"]]
+        return json.dumps(parts).replace(run, "RUN")
+
+    def is_newest(body):
+        sent = json.dumps(body["messages"])
+        return sent.count(new_rule) == 1 and old_rule not in sent
+
+    # the cache lives an hour with a subscription sign-in only
+    model["flags"] = {"x": True}
+    install()
+    session("refresh-new", ["hello", "next"], args, prepare=rule(new_rule), **model)
+    new = main_requests()[-1]
+    for name, first in (("older rules", older), ("no plugin", unmarking)):
+        run = f"refresh-{name.replace(' ', '-')}"
+        sid = str(uuid.uuid4())
+        install(first)
+        started = [*args, "--session-id", sid]
+        session(run, [prompt, "next"], started, prepare=rule(old_rule), **model)
+        before = main_requests()[-1]
+        move_back(root, run, 70)
+        install()
+        env = {**os.environ, "HOME": str(root / run / "home")}
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        script = str(used / "before-resume.mjs")
+        subprocess.run(["node", script, "-p", "--resume", sid], env=env, check=True)
+        resumed = [*args, "--resume", sid]
+        session(run, ["on", "next"], resumed, prepare=rule(new_rule), **model)
+        first_body, second_body = main_requests()
+        check(
+            f"refresh, {name}: after a long pause the session is sent what a new one is",
+            is_newest(second_body)
+            and alike(second_body, run) == alike(new, "refresh-new"),
+        )
+        kept = [
+            [b for b in m["content"] if b["type"].startswith("tool_")]
+            for body in (before, first_body)
+            for m in body["messages"]
+            if isinstance(m["content"], list) and "tool_" in json.dumps(m["content"])
+        ]
+        half = len(kept) // 2
+        check(
+            f"refresh, {name}: the calls and the prompts stay",
+            half > 8
+            and [[b["type"] for b in k] for k in kept[:half]]
+            == [[b["type"] for b in k] for k in kept[half:]]
+            and prompt
+            in json.dumps(first_body["messages"], ensure_ascii=False).replace(
+                '\\"', '"'
+            ),
+        )
+        earlier = sent_messages(first_body)
+        check(
+            f"refresh, {name}: it is done once, before the first request",
+            sent_messages(second_body)[: len(earlier)] == earlier
+            and first_body["system"][1:] == second_body["system"][1:],
+        )
+        session(run, ["soon"], resumed, prepare=rule(new_rule), **model)
+        again = main_requests()[0]
+        earlier = sent_messages(second_body)
+        check(
+            f"refresh, {name}: resumed soon after, nothing changes or comes again",
+            sent_messages(again)[: len(earlier)] == earlier
+            and is_newest(again)
+            and again["tools"] == second_body["tools"],
+        )
+
+    def short_lived(hooks):
+        """The cache is gone after five seconds."""
+        clearing = hooks / "clearing.js"
+        end = "?? (await endInTranscript($))"
+        text = clearing.read_text().replace(
+            "return (await $.session.usage())", "const end = (await $.session.usage())"
+        )
+        clearing.write_text(text.replace(end + ";", end + ";\n  return end - 3595e3;"))
+
+    def idle():
+        yield "hello"
+        yield "next"
+        (root / "refresh-idle" / "cwd" / "CLAUDE.md").write_text(new_rule + "\n")
+        yield "soon"
+        time.sleep(7)
+        yield "late"
+        yield "next"
+
+    install(short_lived)
+    session("refresh-idle", idle(), args, prepare=rule(old_rule), **model)
+    bodies = main_requests()
+    check(
+        "refresh, idle: a running session is refreshed once its cache is gone, and not before",
+        [is_newest(b) for b in bodies] == [False, False, False, True, True]
+        and sent_messages(bodies[4])[: len(sent_messages(bodies[3]))]
+        == sent_messages(bodies[3]),
+    )
+
 
 # --- the checks -------------------------------------------------------------------------------------------
 def check_clearing(check, session, root):
@@ -2131,19 +2260,10 @@ def check_clearing(check, session, root):
     subscription = {"flags": {"x": True}}
 
     def transcript(name):
-        projects = root / name / "home" / ".claude" / "projects"
-        return max(projects.glob("*/*.jsonl"), key=lambda f: f.stat().st_mtime)
+        return newest_transcript(root, name)
 
     def wait(name, minutes):
-        """Move what happened in the newest session back in time."""
-        path = transcript(name)
-
-        def earlier(stamp):
-            at = datetime.fromisoformat(stamp[1]) - timedelta(minutes=minutes)
-            return f'"timestamp":"{at.isoformat(timespec="milliseconds")}Z"'
-
-        text = path.read_text()
-        path.write_text(re.sub(r'"timestamp":"([0-9T:.-]+)Z"', earlier, text))
+        move_back(root, name, minutes)
 
     def resume(name, prompts, *args, **kw):
         options = [*bash, "--resume", transcript(name).stem, *args]

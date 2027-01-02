@@ -12,6 +12,7 @@
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
 import { sendCleared } from "./clearing.js";
+import { beginRefresh, endRefresh, isRefreshing, noteBackground, noteToday, onlyChanged, readAgain, refreshed, watchPause } from "./refresh.js";
 import { contextReplaced, withoutRepeats } from "./repeats.js";
 import {
   ASK_REPLACED,
@@ -277,7 +278,8 @@ const markSummary = (s) => {
   return at < 0 ? wrap(s) : s.slice(0, at + 1) + wrap(s.slice(at + 1));
 };
 
-const replaced = (text, pairs) => pairs.reduce((t, [from, to]) => t.split(from).join(to), text);
+// a text that has the new words already keeps them, also where the old ones are part of them
+const replaced = (text, pairs) => pairs.reduce((t, [from, to]) => t.split(to).map((part) => part.split(from).join(to)).join(to), text);
 const without = (text, removed) => [` ${removed}`, `${removed} `, removed].reduce((t, r) => t.split(r).join(""), text);
 /** Claude Code's text less the texts of removed.js, or in their words. */
 const corrected = (text) => replaced(TEXTS.reduce(without, text), REPLACED);
@@ -299,10 +301,24 @@ const isAskDenied = ($) =>
   ));
 
 export const register = (on) => {
+  on("session.start", async ($, e, next) => {
+    const r = await next(e);
+    await beginRefresh($).catch(() => {});
+    return r;
+  });
+  on("classic.Stop", ($, e, next) => {
+    noteBackground(e.background_tasks);
+    return next(e);
+  });
+  on("session.state", async ($, e, next) => {
+    watchPause($, e.status);
+    return next(e);
+  });
   on("prompt.section", async ($, e, next) => {
     const r = await next(e);
-    if (SECTIONS.includes(e.name)) return { ...r, text: null };
-    return typeof r.text === "string" ? { ...r, text: corrected(r.text) } : r;
+    const now = isRefreshing() ? { ...r, breakPromptCache: true } : r;
+    if (SECTIONS.includes(e.name)) return { ...now, text: null };
+    return typeof r.text === "string" ? { ...now, text: corrected(r.text) } : now;
   });
   // the opening part of the system prompt (# Harness) has no section of its own
   on("prompt.compose", async ($, e, next) => {
@@ -315,11 +331,18 @@ export const register = (on) => {
     return { ...r, sections: [...sections, { id: "on-demand-tools", text, scope: "session" }] };
   });
   on("prompt.context", async ($, e, next) => {
-    const r = await next(e);
-    return { ...r, blocks: r.blocks.filter((b) => !CONTEXT.includes(b.name)) };
+    const files = isRefreshing() && e.instructionFiles && (await readAgain($, e.instructionFiles).catch(() => undefined));
+    const r = await next(files ? { ...e, instructionFiles: files } : e);
+    const blocks = r.blocks.filter((b) => !CONTEXT.includes(b.name));
+    noteToday(blocks);
+    return { ...r, blocks };
   });
   on("tool.describe", async ($, e, next) => {
-    const r = { ...(await next(e)), ...(Object.hasOwn(ON_DEMAND, e.tool) && { isDeferred: true }) };
+    const r = {
+      ...(await next(e)),
+      ...(Object.hasOwn(ON_DEMAND, e.tool) && { isDeferred: true }),
+      ...(isRefreshing() && { breakPromptCache: true }),
+    };
     let description = corrected(r.description);
     if (e.tool === "Bash" && (await $.env.get("CLAUDE_CODE_COMMIT_UNASKED"))) description = COMMIT_TEXTS.reduce(without, description);
     if (description.includes("AskUserQuestion") && (await isAskDenied($))) description = replaced(description, ASK_REPLACED);
@@ -370,15 +393,29 @@ export const register = (on) => {
   on("prompt.attachment", async ($, e, next) => {
     // a message the person typed while a turn ran: a rewrite would move it out of the user turn
     if (e.type === "queued_command") return next(e);
+    if (e.agentId === undefined && isRefreshing()) {
+      const now = await refreshed($, e.type, e.text).catch(() => undefined);
+      if (now === null) return { text: null };
+      if (now !== undefined) return next({ ...e, text: wrap(correctedAttachment({ type: e.type, text: now })) });
+    }
     // Claude Code asks again about a text already sent when it resumes a session under another version of this plugin. The
     // model keeps its earlier thinking only while everything before it stays as it was sent.
     if (ALREADY_SENT.test(e.text)) return next(e);
+    if (e.agentId === undefined) {
+      const changed = await onlyChanged($, e.text).catch(() => undefined);
+      if (changed === null) return { text: null };
+      if (changed !== undefined) return next({ ...e, text: wrap(changed) });
+    }
     const plan = e.type.startsWith("plan_mode") && (await isAskDenied($));
     const whole = plan ? replaced(e.text, ASK_REPLACED) : correctedAttachment(e);
     const text = await withoutRepeats($, e.type, whole, e.agentId).catch(() => whole);
     return text === null ? { text } : next({ ...e, text: wrap(text) });
   });
-  on("http.fetch", sendCleared);
+  on("http.fetch", async ($, e, next) => {
+    const r = await sendCleared($, e, next);
+    endRefresh(e);
+    return r;
+  });
   on("session.append", ($, e, next) => {
     const m = e.message;
     if (m.role !== "user") return next(e);

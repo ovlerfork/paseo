@@ -39,34 +39,37 @@ async function savePoint($, id, state) {
 
 // --- the pause -----------------------------------------------------------------------------------------------
 const UNIT = { m: 60_000, h: 3600_000 };
-/** The lifetime the request asks for, in milliseconds. */
-const lifetimeOf = ({ system, messages }) => {
-  const blocks = [system, ...messages.map((m) => m.content)].flat();
-  const ttl = blocks.map((b) => b?.cache_control?.ttl).find(Boolean);
+/** Whether the request asks for a cache that lives an hour or longer. */
+const isLongCached = ({ system, messages }) =>
+  [system, ...messages.map((m) => m.content)].flat().some((b) => millisecondsIn(b?.cache_control?.ttl) >= UNIT.h);
+const millisecondsIn = (ttl) => {
   const [, n, unit] = ttl?.match(/^(\d+)([mh])$/) ?? [];
   return n ? n * UNIT[unit] : 0;
 };
 // part of a row of the transcript, as Claude Code writes it, and more than its length
-const ANSWER = /"type":"assistant","uuid":"[^"]*","timestamp":"([^"]+)"/g;
-const ROW_PART = 200;
+const ANSWER = /(?:"promptCacheRequested":"(\w+)",)?"type":"assistant","uuid":"[^"]*","timestamp":"([^"]+)"/g;
+const ROW_PART = 250;
 // the most that can be read at once
 const PIECE = 4_000_000;
-/** When the transcript's last answer came, or undefined when it has none. */
-async function lastAnswer($) {
+/** When the cache of the transcript's last answer ends, or undefined when it has none. */
+async function endInTranscript($) {
   const { transcriptPath } = await $.session.info();
   const { size } = await $.fs.stat(transcriptPath);
   for (let end = size, offset = size; offset > 0; end = offset + ROW_PART) {
     offset = Math.max(0, end - PIECE);
-    const at = [...(await $.fs.read(transcriptPath, { offset, length: end - offset })).matchAll(ANSWER)].at(-1)?.[1];
-    if (at) return Date.parse(at);
+    const [, ttl, at] = [...(await $.fs.read(transcriptPath, { offset, length: end - offset })).matchAll(ANSWER)].at(-1) ?? [];
+    if (at) return Date.parse(at) + millisecondsIn(ttl ?? "1h");
   }
   return undefined;
 }
-async function isCacheGone($, lifetime) {
+/** When the main conversation's cache ends unless a request reads it first. */
+export async function cacheEnd($) {
   // known from the first answer of this process on
-  const cache = (await $.session.usage()).promptCache;
-  const end = cache ? cache.expiresAt : (await lastAnswer($)) + lifetime;
-  return (await $.clock.now()) > end;
+  return (await $.session.usage()).promptCache?.expiresAt ?? (await endInTranscript($));
+}
+/** Whether it is gone. */
+export async function isCacheGone($) {
+  return (await $.clock.now()) > (await cacheEnd($));
 }
 
 // --- what is cleared ------------------------------------------------------------------------------------------
@@ -100,18 +103,21 @@ const clearable = (calls, cleared) => {
 let isClearing = false; // the last request of the main conversation had the edit
 let isThreadRefused = false; // the last one continued a thread and was refused
 let failures = 0; // in a row, of requests with the edit
+/** The body of a request of the main conversation; null for another, a subagent's and a side request included. */
+export const mainRequest = ({ url, init }) => {
+  if (typeof init?.body !== "string" || !/\/v1\/messages(?:\?|$)/.test(url)) return null;
+  if (Object.hasOwn(init.headers, "x-claude-code-agent-id")) return null;
+  const request = JSON.parse(init.body);
+  return request.context_management?.edits ? request : null;
+};
 /** The request with the edit, and the call it clears up to, or null when it goes as it is. */
 async function cleared($, e) {
-  const body = e.init?.body;
-  if (typeof body !== "string" || !/\/v1\/messages(?:\?|$)/.test(e.url)) return null;
-  // a subagent's request
-  if (Object.hasOwn(e.init.headers, "x-claude-code-agent-id")) return null;
-  const request = JSON.parse(body);
-  const edits = request.context_management?.edits;
-  // a side request, or a Claude Code that does this itself
-  if (!edits || edits.some((edit) => edit.type === EDIT)) return null;
-  const lifetime = lifetimeOf(request);
-  const isPaused = lifetime >= UNIT.h && (await isCacheGone($, lifetime));
+  const request = mainRequest(e);
+  // or a Claude Code that does this itself
+  if (!request || request.context_management.edits.some((edit) => edit.type === EDIT)) return null;
+  const { edits } = request.context_management;
+  const { body } = e.init;
+  const isPaused = isLongCached(request) && (await isCacheGone($));
   // such a request has the new messages only
   const isContinued = request.thread?.type === "continue";
   if (isContinued && !isPaused && !isClearing) return null;

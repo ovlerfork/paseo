@@ -7,7 +7,7 @@
 const TAG = "(?:system-reminder|claude-code-automatic-text|artifact-content-authored-by-others)";
 const OPENING = new RegExp(`^(?:<${TAG}[^<>]*>\\s*)+`);
 const CLOSING = new RegExp(`(?:\\s*</${TAG}>)+\\s*$`);
-const bare = (text) => text.replace(OPENING, "").replace(CLOSING, "");
+export const bare = (text) => text.replace(OPENING, "").replace(CLOSING, "");
 // a reminder is a text of its own, or stands at the end of the tool result before it
 const LAST_REMINDER = /(?:^|\n\n)<system-reminder>\n((?:(?!<\/?system-reminder>)[\s\S])*)\n<\/system-reminder>\s*$/;
 const remindersIn = (text) => {
@@ -29,7 +29,7 @@ const reminders = (context) =>
 
 // --- a slow command ------------------------------------------------------------------------------------
 // it asks for short time limits and for commands side by side; other reminders share its type
-const SLOW_COMMAND = "One of your commands was slow";
+export const SLOW_COMMAND = "One of your commands was slow";
 
 // --- "The user hasn't heard from you in a while" ---------------------------------------------------------
 /** Whether an agent, not the person, gets what this one writes: a subagent, or a Paseo agent that another agent
@@ -57,14 +57,11 @@ const byServer = (text, names) => {
 };
 /** Whether a heading is the name of a server that has one of the tools. */
 const isServer = (name, tools) => tools.some((tool) => tool.startsWith(`mcp__${name.replace(/[^\w-]/g, "_")}__`));
-/** The instructions less those that stand in the context word for word. After a disconnection Claude Code has said that
- * they no longer apply, and a line takes that back. */
-const newInstructions = (text, context, tools) => {
-  const head = text.match(SERVERS)?.[0];
-  if (!head) return text;
-  const told = reminders(context).filter((t) => SERVERS.test(t) || DISCONNECTED.test(t) || t.startsWith(AGAIN));
+/** What the texts of a context say about the servers: [name, instructions] of each, and those that are disconnected.
+ * `more` is a text that may have headings of further servers. */
+const serversIn = (told, tools, more = "") => {
   const gone = (t) => namesIn(t.split(DISCONNECTED)[1] ?? "");
-  const headings = [...told, text].flatMap((t) => [...t.matchAll(/^## (.+)$/gm)].map((m) => m[1]));
+  const headings = [...told, more].flatMap((t) => [...t.matchAll(/^## (.+)$/gm)].map((m) => m[1]));
   const names = new Set([...told.flatMap(gone), ...headings.filter((name) => isServer(name, tools))]);
   const known = new Map();
   const off = new Set();
@@ -78,6 +75,23 @@ const newInstructions = (text, context, tools) => {
     }
     gone(t).forEach((name) => off.add(name));
   }
+  return { names, known, off };
+};
+/** One text in place of all that a context has about the servers, or null when none is connected. */
+export const serversNow = (told, tools) => {
+  const { known, off } = serversIn(told, tools);
+  if (known.has("")) throw new Error("instructions of a server without a name");
+  const parts = [...known].filter(([name]) => !off.has(name)).map(([, part]) => part.trimEnd());
+  const head = told.map((t) => t.slice(Math.max(0, t.search(/^# MCP Server Instructions\n/m))).match(SERVERS)?.[0]).find(Boolean);
+  return parts.length ? head + parts.join("\n\n") : null;
+};
+/** The instructions less those that stand in the context word for word. After a disconnection Claude Code has said that
+ * they no longer apply, and a line takes that back. */
+const newInstructions = (text, context, tools) => {
+  const head = text.match(SERVERS)?.[0];
+  if (!head) return text;
+  const told = reminders(context).filter((t) => SERVERS.test(t) || DISCONNECTED.test(t) || t.startsWith(AGAIN));
+  const { names, known, off } = serversIn(told, tools, text);
   const parts = byServer(text.slice(head.length), names);
   const isKnown = ([name, part]) => name !== "" && known.get(name) === part;
   const again = parts.filter(isKnown).map(([name]) => name);
