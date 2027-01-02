@@ -8,7 +8,7 @@ marked; the person's prompts, typed slash commands, the arguments typed after a 
 typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
 It also checks that the sections and texts listed in the plugin's removed.js are in no request, by their wording, that
 the rest of each request is what Claude Code sends without the list, word for word, and that Edit and Write accept a
-file that was not read where the corrected descriptions say so.
+file that was not read where the corrected descriptions say so, and that reminders which say nothing new are left out.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
 subagent's rejected tool call come from. Needs python3 and git. Exits 1 and lists the failed checks when one fails.
@@ -32,6 +32,7 @@ import tempfile
 import termios
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -446,6 +447,28 @@ HOOK_ANSWERS = {
 }
 
 
+# an MCP server whose instructions are the text of a file at the time it starts
+FILE_SERVER = """
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    r = {}
+    if m["method"] == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}},
+             "serverInfo": {"name": "f", "version": "1"}, "instructions": open(sys.argv[1]).read()}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "t", "description": "x", "inputSchema": {"type": "object"}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
+SILENT = "The user hasn't heard from you in a while"
+SLOW = "One of your commands was slow"
+STASH = "The git stash stack is shared"
+FOLDER_UPDATE = "# Environment update\n - Primary working directory: "
+MCP_AGAIN = "The following MCP servers are connected again. Their instructions above apply again:"
+
+
 # answers that make Claude Code write a notice of its own about the call
 NOTICE_ANSWERS = {
     "defer": {"permissionDecision": "defer"},
@@ -496,12 +519,12 @@ def texts(content):
     return [b.get("text", "") for b in content if b.get("type") == "text"]
 
 
-def sse(blocks, stop):
+def sse(blocks, stop, n):
     events = [
         {
             "type": "message_start",
             "message": {
-                "id": "msg_check",
+                "id": f"msg_check{n}",
                 "type": "message",
                 "role": "assistant",
                 "model": MODEL,
@@ -550,6 +573,27 @@ def last_turn(body):
     return [m for m in body["messages"] if m["role"] != "system"][-1]["content"]
 
 
+def steps(*commands):
+    """A prompt the stand-in answers with these commands, one call after another and no text between them."""
+    return f"please STEPS{json.dumps(commands)} now"
+
+
+def next_step(body):
+    """The next command of the newest prompt, if it is one of steps()."""
+    done = 0
+    for message in reversed(body["messages"]):
+        content = message["content"]
+        for text in texts(content):
+            if text.startswith("please "):
+                given = re.fullmatch(r"please STEPS(\[.*\]) now", text, re.DOTALL)
+                return (
+                    (json.loads(given.group(1))[done:] or [None])[0] if given else None
+                )
+        if isinstance(content, list):
+            done += sum(b.get("type") == "tool_result" for b in content)
+    return None
+
+
 def answer(body, n):
     """The scripted reply: a summary for a compaction request, a tool call when the prompt asks for one."""
     # the newest block of the turn: Claude Code puts a new prompt in the same message as the tool results
@@ -559,6 +603,18 @@ def answer(body, n):
     last = blocks[-1]
     # after a refused call Claude Code puts that call's result in front of the prompt it came with
     results = {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+    command = next_step(body)
+    if body.get("tools") and command:
+        Api.answered |= results
+        call = {"command": command, "description": "run"}
+        return [
+            {
+                "type": "tool_use",
+                "id": f"toolu_{uuid.uuid4().hex}",
+                "name": "Bash",
+                "input": call,
+            }
+        ], "tool_use"
     if last.get("type") == "tool_result" or results - Api.answered:
         if body.get("tools"):
             Api.answered |= results
@@ -664,7 +720,7 @@ class Api(BaseHTTPRequestHandler):
             return
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(sse(blocks, stop))
+        self.wfile.write(sse(blocks, stop, len(Api.requests)))
 
 
 # --- one Claude Code session ------------------------------------------------------------------------------
@@ -1496,6 +1552,311 @@ def check_email(check, session, plugin, root):
     )
 
 
+def check_repeats(check, session, plugin, root):
+    """Reminders that say nothing new, or that no person reads, are left out; each stays where it says something."""
+    plain, broken = root / "plugin-repeats", root / "plugin-broken-repeats"
+    for copy, body in ((plain, "return text;"), (broken, "throw new Error('x');")):
+        shutil.copytree(plugin, copy)
+        (copy / "hooks" / "repeats.js").write_text(
+            f"export async function withoutRepeats($, type, text) {{ {body} }}\n"
+            "export async function contextReplaced() {}\n"
+        )
+    bash = ["--allowedTools", "Bash"]
+
+    def main_requests():
+        return [b for b in Api.requests if b.get("tools")]
+
+    def notes(body, start):
+        """The marked texts of a request that start so."""
+        return [
+            part.split(CLOSE)[0]
+            for message in body["messages"]
+            for text in texts(message["content"])
+            for part in text.split(OPEN)[1:]
+            if part.startswith(start)
+        ]
+
+    def is_steady(requests):
+        """Whether each request starts with all the messages of the one before it."""
+
+        def messages(body):
+            # the newest message is a list for its cache mark, and a plain string later
+            return [
+                (m["role"], {**b, "cache_control": None})
+                for m in body["messages"]
+                for b in (
+                    m["content"]
+                    if isinstance(m["content"], list)
+                    else [{"type": "text", "text": m["content"]}]
+                )
+            ]
+
+        sent = [messages(b) for b in requests]
+        return len(sent) > 1 and all(b[: len(a)] == a for a, b in zip(sent, sent[1:]))
+
+    # the folder
+    def folders(cwd):
+        for name in ("a", "b"):
+            (cwd / name).mkdir(exist_ok=True)
+
+    def updates(body):
+        return [
+            t.removeprefix(FOLDER_UPDATE).split(" ")[0].rsplit("/", 1)[-1]
+            for t in notes(body, FOLDER_UPDATE)
+        ]
+
+    moves = {
+        "cd a": "a",
+        "cd ../b && pwd": "b",
+        'cd "$(echo ../a)"': "a",  # the command does not say where it leads
+        "cd ../b": "b",
+        "cd ../a": "a",
+        'd="../b"; cd $d': "b",
+        "cd ../a/../b/../a && (echo x)": "a",
+        "cd /": "cwd",  # the result says that the shell went back
+    }
+    for name, used in (("folders-plain", plain), ("folders-broken", broken)):
+        body = session(name, [steps(*moves)], bash, plugin=used, prepare=folders)
+        check(
+            f"{name}: without the rule, or when it fails, each move is announced",
+            updates(body) == list(moves.values()),
+        )
+    # moves that the command leaves in doubt: with another outcome the model would read the same
+    doubtful = {
+        "[ -d a ] && cd a; echo x": "a",
+        "false || cd ../b": "b",
+        "if [ -d ../a ]; then cd ../a; fi": "a",
+        "for d in ../b; do cd $d; done": "b",
+        "f() { cd ../a; }; f": "a",
+        "cd ../b 2>/dev/null; echo x": "b",
+        "cd ../nope 2>/dev/null || cd ../a": "a",
+        "{ cd ../b; } 2>/dev/null": "b",
+        "cd ../a; [ -d ../b ] && cd ../b; cd ../a": "a",
+        "cd .. && (cd a); [ -d b ] && cd b": "b",
+        "cd $PWD/../a": "a",
+        "echo x | cat; cd ../b": "b",
+        "eval 'cd ../a'": "a",
+        "cd ../b; [ -d nope ] && exit 0; echo x": "b",
+        "cd ../a; [ -d nope ] && exec true; echo x": "a",
+        "(cd ../b) & wait; pushd ../b >/dev/null": "b",
+    }
+    body = session("folders-doubt", [steps(*doubtful)], bash, prepare=folders)
+    check(
+        "folders: each move that the command leaves in doubt is announced",
+        updates(body) == list(doubtful.values()),
+    )
+    certain = (
+        "cd a && false; echo x",
+        "cd ../b\n(echo x) & wait",
+        "cd ../a; echo x | cat",
+    )
+    body = session("folders-certain", [steps(*certain)], bash, prepare=folders)
+    check("folders: a cd that the command starts with is not", updates(body) == [])
+    sid = "00000000-0000-4000-8000-000000000004"
+    args = [*bash, "--session-id", sid]
+    body = session("folders", [steps(*moves)], args, prepare=folders)
+    check(
+        "folders: only the move that the command does not tell is announced",
+        updates(body) == ["a"],
+    )
+    check(
+        "folders: each request starts with the one before it",
+        is_steady(main_requests()),
+    )
+    session("folders", [steps("cd b")], [*bash, "--resume", sid])
+    body = session("folders", ["hello"], [*bash, "--resume", sid])
+    check(
+        "folders: a resumed session that is no longer in the model's last folder is told so",
+        updates(body) == ["a", "cwd"],
+    )
+    prompts = [steps("cd a"), "/compact", "after", steps("cd ../b"), "/clear", "again"]
+    session("folders-new", [*prompts, steps("cd a")], bash, prepare=folders)
+    check(
+        "folders: after a compaction and /clear the folder stands in the environment, and a told move is left out",
+        {
+            line.rsplit("/", 1)[-1]
+            for b in main_requests()
+            for t in notes(b, "# Environment\n")
+            for line in t.split("\n")
+            if "Primary working directory" in line
+        }
+        == {"cwd", "a"}
+        and not any(updates(b) for b in main_requests()),
+    )
+
+    # the note on git stash
+    def worktree(cwd):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for command in (
+            ["init", "-q"],
+            ["commit", "-q", "--allow-empty", "-m", "first"],
+            ["worktree", "add", "-q", "wt"],
+        ):
+            subprocess.run(
+                [*git, *command], cwd=cwd, env={"HOME": str(cwd)}, check=True
+            )
+
+    def announced(body):
+        return [
+            (
+                name,
+                "This is a git worktree" in t,
+                "no longer a git worktree" in t,
+                STASH in t,
+            )
+            for name, t in zip(updates(body), notes(body, FOLDER_UPDATE))
+        ]
+
+    moves = ("cd wt", "cd ..", "cd wt")
+    enter, leave = ("wt", True, False), ("cwd", False, True)
+    body = session("stash-plain", [steps(*moves)], bash, plugin=plain, prepare=worktree)
+    check(
+        "stash: Claude Code itself sends the note each time",
+        announced(body) == [(*enter, True), (*leave, False), (*enter, True)],
+    )
+    prompts = [steps(*moves), "/compact", steps("cd ..", "cd wt")]
+    session("stash", prompts, bash, prepare=worktree)
+    before = [b for b in main_requests() if SUMMARY not in json.dumps(b["messages"])]
+    check(
+        "stash: the note comes once, and that the folder is a worktree each time",
+        announced(before[-1]) == [(*enter, True), (*leave, False), (*enter, False)],
+    )
+    last = main_requests()[-1]
+    check(
+        "stash: after a compaction it comes once more, with the environment",
+        announced(last) == [(*leave, False), (*enter, False)]
+        and [STASH in t for t in notes(last, "# Environment\n")] == [True],
+    )
+
+    # MCP servers
+    told = {
+        "one": "Words of one.\n\n## Usage\n\nUse of one.",
+        "two": "Words of two.\n\n## Usage\n\nUse of two.",
+    }
+    files = {name: root / f"instructions-{name}" for name in told}
+    script = root / "file_server.py"
+    script.write_text(FILE_SERVER)
+    config = {
+        name: {"command": "/usr/bin/python3", "args": [str(script), str(file)]}
+        for name, file in files.items()
+    }
+    args = [*bash, "--mcp-config", json.dumps({"mcpServers": config})]
+
+    def switch(*names):
+        return [
+            {"subtype": "mcp_toggle", "serverName": name, "enabled": on}
+            for on in (False, True)
+            for name in names
+        ]
+
+    def reconnect(*names):
+        """A turn in which the servers are gone, and one in which they are back."""
+        off, on = switch(*names)[: len(names)], switch(*names)[len(names) :]
+        return [*off, steps("sleep 1"), *on, steps("sleep 1", "sleep 1"), "next"]
+
+    def counts(body):
+        """How often each server's text is sent, and the names in each line on servers that are back."""
+        given = notes(body, "# MCP Server") + notes(body, MCP_AGAIN)
+        again = [t.split("\n\n")[0].split("\n")[1:] for t in notes(body, MCP_AGAIN)]
+        return [sum(t in text for text in given) for t in told.values()], again
+
+    def write(**new):
+        for name, text in (told | new).items():
+            files[name].write_text(text)
+
+    write()
+    body = session(
+        "servers-plain", ["hello", *reconnect("one", "two")], args, plugin=plain
+    )
+    check(
+        "servers: Claude Code itself sends the instructions again",
+        counts(body) == ([2, 2], []),
+    )
+    sid = "00000000-0000-4000-8000-000000000005"
+    prompts = ["hello", *reconnect("one"), *reconnect("one", "two")]
+    body = session("servers", prompts, [*args, "--session-id", sid])
+    check(
+        "servers: unchanged instructions are not sent again, a line says that they apply",
+        counts(body) == ([1, 1], [["one"], ["one", "two"]]),
+    )
+    check(
+        "servers: each request starts with the one before it",
+        is_steady(main_requests()),
+    )
+    prompts = ["resumed", *reconnect("two"), "/compact", "after", *reconnect("one")]
+    session("servers", prompts, [*args, "--resume", sid])
+    before = [b for b in main_requests() if SUMMARY not in json.dumps(b["messages"])]
+    check(
+        "servers: nor in a resumed session",
+        counts(before[-1]) == ([1, 1], [["one"], ["one", "two"], ["two"]]),
+    )
+    check(
+        "servers: after a compaction they are sent once more, then not again",
+        counts(main_requests()[-1]) == ([1, 1], [["one"]]),
+    )
+    session("servers-clear", ["hello", *reconnect("one"), "/clear", "again"], args)
+    check(
+        "servers: after /clear they are sent",
+        counts(main_requests()[-1]) == ([1, 1], []),
+    )
+    # the second server's text changes while it is off
+    off, on = switch("one", "two")[:2], switch("one", "two")[2:]
+    change = f"echo 'Other words.' > {files['two']}"
+    prompts = ["hello", *off, steps(change), *on, steps("sleep 1", "sleep 1"), "next"]
+    body = session("servers-changed", prompts, args)
+    check(
+        "servers: changed instructions are sent whole, also next to unchanged ones",
+        counts(body) == ([1, 1], [["one"]])
+        and sum("## two\nOther words." in t for t in notes(body, MCP_AGAIN)) == 1,
+    )
+
+    # nobody reads what an agent that another agent started writes
+    tools = root / "paseo-bin"
+    tools.mkdir()
+    (tools / "paseo").write_text(
+        '#!/bin/sh\n[ "$1 $3" = "inspect --json" ] || exit 1\ncase $2 in\n'
+        """child) echo '{"ParentAgentId": "x"}' ;;\nroot) echo '{"ParentAgentId": null}' ;;\n*) exit 1 ;;\nesac\n"""
+    )
+    (tools / "paseo").chmod(0o755)
+    path = {"PATH": f"{tools}:/usr/bin:/bin"}
+    words = "words that the server sends for it"
+    for name, agent, flags, stays in (
+        ("child", "child", None, False),
+        ("child-server-text", "child", {"tengu_hushed_lark_text": words}, False),
+        ("root", "root", None, True),
+        ("root-server-text", "root", {"tengu_hushed_lark_text": words}, True),
+        ("unknown", "gone", None, True),
+        ("no-paseo", None, None, True),
+    ):
+        env = path | ({"PASEO_AGENT_ID": agent} if agent else {})
+        body = session(
+            f"silent-{name}",
+            [steps(*["echo hi"] * 7)],
+            bash,
+            flags=flags,
+            extra_env=env,
+        )
+        check(
+            f"silent turns, {name}: the reminder is {'sent' if stays else 'left out'}",
+            len(notes(body, words if flags else SILENT)) == int(stays),
+        )
+
+    # a slow command; for other reminders of the type stands a copy of the plugin that looks for other words
+    other = root / "plugin-other-words"
+    shutil.copytree(plugin, other)
+    repeats = other / "hooks" / "repeats.js"
+    repeats.write_text(repeats.read_text().replace(f'"{SLOW}"', '"Other words"'))
+    for name, used, sent in (("other-words", other, True), ("rule", plugin, False)):
+        prompt = [steps("sleep 17", "echo hi")]
+        body = session(
+            f"slow-{name}", prompt, bash, plugin=used, model="claude-opus-5-6"
+        )
+        check(
+            f"slow command, {name}: the reminder is {'sent' if sent else 'left out'}",
+            len(notes(body, SLOW)) == int(sent),
+        )
+
+
 # --- the checks -------------------------------------------------------------------------------------------
 def main():
     claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -1524,6 +1885,7 @@ def main():
         check_removal(check, session, plugin, Path(tmp))
         check_email(check, session, plugin, Path(tmp))
         check_unread_files(check, session, Path(tmp))
+        check_repeats(check, session, plugin, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))

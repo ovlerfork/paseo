@@ -6,11 +6,12 @@
  * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
  * It also leaves out, or corrects, the sections, context blocks and texts of Claude Code's own that removed.js
- * lists.
+ * lists, and leaves out the reminders that repeats.js finds to say nothing new.
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
 import { CONTEXT, NO_READ_NEEDED, REPLACED, REPLACED_NO_READ_NEEDED, SECTIONS, TEXTS } from "./removed.js";
+import { contextReplaced, withoutRepeats } from "./repeats.js";
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
@@ -316,10 +317,18 @@ export const register = (on) => {
     if (e.tool_use_id && r.decision !== "allow" && r.reason && own) refusalReason.set(e.tool_use_id, r.reason);
     return r;
   });
-  on("prompt.attachment", ($, e, next) => {
+  on("session.compact", async ($, e, next) => {
+    const r = await next(e);
+    // a compaction made ahead of time replaces nothing yet
+    if (e.trigger !== "precompute" && !r.skip) await contextReplaced($, e.agentId).catch(() => {});
+    return r;
+  });
+  on("prompt.attachment", async ($, e, next) => {
     // a message the person typed while a turn ran: a rewrite would move it out of the user turn
     if (e.type === "queued_command") return next(e);
-    return next({ ...e, text: wrap(CORRECTED_ATTACHMENT.has(e.type) ? corrected(e.text) : e.text) });
+    const whole = CORRECTED_ATTACHMENT.has(e.type) ? corrected(e.text) : e.text;
+    const text = await withoutRepeats($, e.type, whole, e.agentId).catch(() => whole);
+    return text === null ? { text } : next({ ...e, text: wrap(text) });
   });
   on("session.append", ($, e, next) => {
     const m = e.message;
