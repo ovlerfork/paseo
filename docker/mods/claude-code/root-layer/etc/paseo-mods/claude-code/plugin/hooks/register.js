@@ -5,9 +5,11 @@
  * after a skill or command, the reason typed when rejecting a tool call, and the command or hook output Claude
  * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
+ * It also leaves the sections and texts listed in removed.js out of the system prompt and the tool descriptions.
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
+import { SECTIONS, TEXTS } from "./removed.js";
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
@@ -258,7 +260,18 @@ const markSummary = (s) => {
   return at < 0 ? wrap(s) : s.slice(0, at + 1) + wrap(s.slice(at + 1));
 };
 
+const withoutRemoved = (text) => TEXTS.reduce((t, removed) => t.split(removed).join(""), text);
+
 export const register = (on) => {
+  on("prompt.section", async ($, e, next) => {
+    const r = await next(e);
+    if (SECTIONS.includes(e.name)) return { ...r, text: null };
+    return typeof r.text === "string" ? { ...r, text: withoutRemoved(r.text) } : r;
+  });
+  on("tool.describe", async ($, e, next) => {
+    const r = await next(e);
+    return { ...r, description: withoutRemoved(r.description) };
+  });
   on("command.run", async ($, e, next) => {
     typedCommand = isPerson(e.origin) ? e : null;
     try {

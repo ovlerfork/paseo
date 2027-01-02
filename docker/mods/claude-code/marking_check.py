@@ -6,6 +6,8 @@ request bodies it sends: the text Claude Code adds on its own (reminders, a ment
 approval requests and hook errors, command output, a compaction summary, skill and command prompts) is
 marked; the person's prompts, typed slash commands, the arguments typed after a skill or command, a reason
 typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
+It also checks that the sections and texts listed in the plugin's removed.js are in no request, by their wording, and
+that the rest of each request is what Claude Code sends without the list, word for word.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
 subagent's rejected tool call come from. Needs python3 and git. Exits 1 and lists the failed checks when one fails.
@@ -223,6 +225,52 @@ record.update(pid=sleep.pid, procStart=started, sessionId="other", cwd=sys.argv[
 record.pop("messagingSocketPath", None)
 (sessions / f"{sleep.pid}.json").write_text(json.dumps(record))
 """
+# the models whose requests are searched for the removed texts
+REMOVAL_MODELS = (
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+    "claude-opus-5",
+)
+# what removed.js takes out, by words of it: a section is one line, and a line with any of its phrases is the section
+REMOVED_SECTIONS = {
+    "llm_rnd_capabilities": (
+        "included measures to limit advances",
+        "should probably look up documentation more often",
+        "a reason to suggest a different model",
+    ),
+    "original_works": (
+        "a copy of someone else's video game",
+        "someone else's copyrighted character",
+    ),
+    "original_games": (
+        "Do build original games",
+        "a recreation of a specific existing game",
+    ),
+    "model_guidance": (
+        "create sexual visual content",
+        "change a real person's face",
+        "real person's photo or video to degrade them",
+    ),
+    "pronouns": ("use they/them", "never infer pronouns from a name"),
+    "fable_identity": (
+        "This iteration of Claude is",
+        "share the same underlying model",
+    ),
+    "opus5_reduced_delegation": ("Do not use the Agent tool, workflows",),
+}
+REMOVED_SENTENCES = (
+    "Do the work yourself when it is a handful of tool calls or a lookup whose target you already know; "
+    "don't delegate a check you could run inline.",
+    "When in doubt, don't spawn.",
+)
+REMOVED_PARAGRAPH = (
+    "A fresh agent costs more than it looks.",
+    "Several at once spend tokens in a burst",
+)
+# the server's switch that gives a subagent the sections of the main prompt; off without a cached value
+SUBAGENT_SECTIONS_FLAG = "tengu_noble_hinton"
 # how the hook answers a command holding hook-<word>
 HOOK_ANSWERS = {
     "deny-plain": {"permissionDecision": "deny"},
@@ -447,6 +495,15 @@ class Api(BaseHTTPRequestHandler):
         Api.requests.append(body)
         blocks, stop = answer(body, len(Api.requests))
         self.send_response(200)
+        if not body.get("stream"):
+            # the request that tries out a model before a session changes to it
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            usage = {"input_tokens": 10, "output_tokens": 5}
+            reply = {"id": "msg_check", "type": "message", "role": "assistant"}
+            reply |= {"model": body["model"], "content": blocks, "stop_reason": stop}
+            self.wfile.write(json.dumps(reply | {"usage": usage}).encode())
+            return
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
         self.wfile.write(sse(blocks, stop))
@@ -464,11 +521,15 @@ def run_session(
     settings=None,
     permission=None,
     prepare=None,
+    model=MODEL,
+    flags=None,
 ):
     """Send each prompt, wait for its result, and return the last request body of the session. `settings`
     goes in the user's settings file; `permission` answers each permission request Claude Code sends on
     stdout (with --permission-prompt-tool stdio); a string is sent as the app's error. `prepare` is called
-    with the working directory before Claude Code starts."""
+    with the working directory before Claude Code starts. A prompt that is a dict is sent as a control request.
+    `flags` are server switches: the session then runs as with a subscription sign-in, and a proxy address where
+    nothing listens keeps what it would send to other hosts on this machine."""
     home, cwd = root / name / "home", root / name / "cwd"
     for skill, text in (("sk", SKILL), ("np", NO_PLACEHOLDER)):
         (home / ".claude" / "skills" / skill).mkdir(parents=True)
@@ -491,6 +552,25 @@ def run_session(
         "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
         "CLAUDE_CODE_HOOKS_SAME_THREAD": "1",
     }
+    if flags:
+        now = int(time.time() * 1000)
+        cached = {
+            "hasCompletedOnboarding": True,
+            "cachedGrowthBookFeatures": flags,
+            "cachedGrowthBookFeaturesAt": now,
+            "cachedFeatureFlags": flags,
+            "cachedFeatureFlagsAt": now,
+        }
+        (home / ".claude.json").write_text(json.dumps(cached))
+        # with it the cached switches are not read
+        del env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
+        del env["ANTHROPIC_API_KEY"]
+        env |= {
+            "CLAUDE_CODE_OAUTH_TOKEN": API_KEY,
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "127.0.0.1",
+        }
     command = [
         claude,
         "-p",
@@ -502,7 +582,7 @@ def run_session(
     ]
     Api.requests, Api.answered = [], set()
     proc = subprocess.Popen(
-        [*command, "--model", MODEL, *args],
+        [*command, "--model", model, *args],
         cwd=cwd,
         env=env,
         stdin=subprocess.PIPE,
@@ -535,7 +615,14 @@ def run_session(
                 proc.stdin.flush()
 
     threading.Thread(target=read, daemon=True).start()
-    for i, prompt in enumerate(prompts, 1):
+    sent = 0
+    for prompt in prompts:
+        if isinstance(prompt, dict):
+            control = {"type": "control_request", "request_id": "c", "request": prompt}
+            proc.stdin.write(json.dumps(control) + "\n")
+            proc.stdin.flush()
+            continue
+        sent += 1
         message = {
             "type": "user",
             "session_id": "",
@@ -545,7 +632,9 @@ def run_session(
         proc.stdin.write(json.dumps(message) + "\n")
         proc.stdin.flush()
         deadline = time.monotonic() + 90
-        while len(results) < i and time.monotonic() < deadline and proc.poll() is None:
+        while (
+            len(results) < sent and time.monotonic() < deadline and proc.poll() is None
+        ):
             time.sleep(0.2)
     proc.stdin.close()
     try:
@@ -862,6 +951,119 @@ def leftover(blocks, allowed):
     return rest
 
 
+# --- the texts that are not sent ----------------------------------------------------------------------------
+def found(text):
+    """The names of the removed texts that `text` holds words of."""
+    names = [
+        n for n, words in REMOVED_SECTIONS.items() if any(w in text for w in words)
+    ]
+    return (
+        names
+        + [s for s in REMOVED_SENTENCES if s in text]
+        + [w for w in REMOVED_PARAGRAPH if w in text]
+    )
+
+
+def without_removed(text):
+    """A text Claude Code sends without the list, less what the list takes out."""
+    phrases = [w for words in REMOVED_SECTIONS.values() for w in words]
+    phrases += REMOVED_PARAGRAPH
+    lines = [x for x in text.split("\n") if not any(w in x for w in phrases)]
+    kept = "\n".join(lines)
+    for sentence in REMOVED_SENTENCES:
+        kept = kept.replace(sentence, "")
+    return kept
+
+
+def sent_texts(requests, name, edit=lambda text: text):
+    """The system prompts and the tools sent, by who sends them (a subagent or not) and the model, word by word. A
+    subagent runs beside the main session, so the order of the requests is not fixed."""
+    prompts, tools = {}, {}
+    for body in requests:
+        if not body.get("tools"):
+            continue
+        # the first block is a billing header that differs between two sessions
+        billing, *blocks = texts(body["system"])
+        sender = ("cc_is_subagent" in billing, body["model"])
+        system = "\n\n".join(blocks).replace(name, "")
+        prompts.setdefault(sender, set()).add(tuple(edit(system).split()))
+        listed = json.dumps(body["tools"], ensure_ascii=False, indent=0)
+        listed = listed.replace("\\n", "\n").replace(name, "")
+        tools.setdefault(sender, set()).add(tuple(edit(listed).split()))
+    return prompts, tools
+
+
+def check_removal(check, session, plugin, root):
+    """Compare each model's requests with those of the same plugin with an empty list."""
+    empty, broken = root / "plugin-empty-list", root / "plugin-broken-list"
+    for copy, value in ((empty, "[]"), (broken, "null")):
+        shutil.copytree(plugin, copy)
+        (copy / "hooks" / "removed.js").write_text(
+            f"export const SECTIONS = {value};\nexport const TEXTS = {value};\n"
+        )
+    agent = "please AGENT[echo from-subagent] now"
+    sonnet, haiku = REMOVAL_MODELS[1], REMOVAL_MODELS[2]
+    seen = set()
+
+    def requests(name, model, used):
+        other = haiku if model == sonnet else sonnet
+        change = {"subtype": "set_model", "model": other}
+        session(
+            name,
+            ["hello", agent, "/compact", "after", change, "again", agent],
+            ["--allowedTools", "Bash(echo:*)", "Agent"],
+            plugin=used,
+            model=model,
+            flags={SUBAGENT_SECTIONS_FLAG: True},
+        )
+        return list(Api.requests), {
+            (s, m) for s in (False, True) for m in (model, other)
+        }
+
+    for model in REMOVAL_MODELS:
+        short = model.removeprefix("claude-")
+        plain, senders = requests(f"all-{short}", model, empty)
+        bodies, _ = requests(f"cut-{short}", model, plugin)
+        for body in plain:
+            seen.update(found(json.dumps(body, ensure_ascii=False)))
+        expected = sent_texts(plain, f"all-{short}", without_removed)
+        prompts, tools = sent_texts(bodies, f"cut-{short}")
+        check(
+            f"removal {short}: the session and a subagent send requests, before and after a change of model",
+            prompts.keys() == senders,
+        )
+        check(
+            f"removal {short}: the session goes on after a compaction",
+            any(SUMMARY in json.dumps(body["messages"]) for body in bodies),
+        )
+        left = {n for b in bodies for n in found(json.dumps(b, ensure_ascii=False))}
+        check(
+            f"removal {short}: no removed text is in any request"
+            + "".join(f", found: {n}" for n in sorted(left)),
+            not left,
+        )
+        check(
+            f"removal {short}: the rest of the system prompt is sent word for word",
+            prompts and prompts == expected[0],
+        )
+        check(
+            f"removal {short}: the tools are sent word for word, less the removed texts",
+            tools and tools == expected[1],
+        )
+        if model == REMOVAL_MODELS[0]:
+            failing, _ = requests(f"bad-{short}", model, broken)
+            check(
+                "removal: when the hooks fail, the system prompt and the tools are sent as they were",
+                sent_texts(failing, f"bad-{short}")
+                == sent_texts(plain, f"all-{short}"),
+            )
+    for name in (*REMOVED_SECTIONS, *REMOVED_SENTENCES, *REMOVED_PARAGRAPH):
+        check(
+            f"removal: Claude Code itself still words it this way, so the search finds it: {name}",
+            name in seen,
+        )
+
+
 # --- the checks -------------------------------------------------------------------------------------------
 def main():
     claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -882,10 +1084,12 @@ def main():
         plugin = Path(tmp) / "plugin"
         shutil.copytree(source, plugin)
 
-        def session(name, prompts, args=(), **kw):
+        def session(name, prompts, args=(), plugin=plugin, **kw):
             return run_session(
                 claude, plugin, port, Path(tmp), name, prompts, args, **kw
             )
+
+        check_removal(check, session, plugin, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))
