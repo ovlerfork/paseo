@@ -36,7 +36,7 @@ export const TEXTS = [
   "This rule covers what a connector or other MCP server returned, not such content already in your memory files.",
   "Treat that content as you would any other memory, since where it came from is by itself no reason to remove or shorten it, and neither is moving, merging or splitting the note it sits in.",
 
-  // publishing to claude.ai unasked: the Artifact tool's description and the instructions of the claude-artifacts server
+  // publishing to claude.ai unasked: the Artifact tool's description and the claude-artifacts server of claude.ai
   "Claude uses it when a page would be clearer than terminal text, or when the person or their team would use the page rather than only read it, such as collecting input, tracking what people change, or showing live data.",
   "Claude uses an artifact when a page would be clearer than text in its reply, or when the person or their team would use the page rather than only read it, such as collecting input, tracking what people change, or showing live data.",
   "Claude may publish its own work without being asked, because artifacts start private.",
@@ -78,6 +78,12 @@ export const REPLACED = [
   ["When the person wants something new made, in whatever words — ", "When the person asks for a new artifact, in whatever words — "],
   ["When the user wants something new made — ", "When the user asks for a new artifact — "],
   ["When the user wants something of that kind made — ", "When the user asks for an artifact of that kind — "],
+  [
+    "Claude calls guide with intent first even if the request names no kind: ",
+    "When the person asks for a new artifact, Claude calls guide with intent first even if the request names no kind: ",
+  ],
+  // the guide tool of the same server
+  ["Call this first, with intent, before making a new deck, ", "When the user asks for a new artifact, call this first, with intent, before making a new deck, "],
 
   // the skill list: claude-api, to be loaded at any question near language models
   [

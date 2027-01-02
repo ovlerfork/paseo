@@ -380,47 +380,42 @@ MESSAGE_HEADS = (
     "# MCP Server Instructions",
     "# Workflow authoring reference",
 )
-# the part about publishing of what the claude-artifacts server of claude.ai sent as its instructions on 2026-12-31; a
-# server on this machine sends it here
-ARTIFACTS_INSTRUCTIONS = (
-    "Claude may publish its own work without being asked, because artifacts start private. The exception is "
-    "content that could mislead or cause harm if shared further: anything that imitates a real organization, "
-    "person or record, and anything the person presented as sensitive. Claude builds those as files and lets the "
-    "person decide whether they get a URL. Claude uses an artifact when a page would be clearer than text in its "
-    "reply, or when the person or their team would use the page rather than only read it, such as collecting "
-    "input, tracking what people change, or showing live data. When a finished piece of work is meant for other "
-    "people or agents, such as a report for a team or the case for a decision the team has yet to make, Claude "
-    "does not treat it as finished while it exists only in this conversation or in a local file. Claude publishes"
-    " it and gives the person the link, so they have a private page ready to share when they choose. Claude "
-    'publishes it even when the request is phrased as a question, such as "can you write up the plan?". When the '
-    "request says who else will read or use the work, such as a team, a manager or a reviewer, or where it will "
-    "be posted or presented, such as a channel or a meeting, Claude publishes it. A write-up that will be posted "
-    "in a channel or a thread is still published, so the post can carry the link; when it is short, Claude also "
-    "gives the text in its reply, ready to paste. When it might be passed along but nothing says so, Claude "
-    "offers the page in one line instead of saying nothing. When the person asks only for Claude's own verdict, "
-    'such as "should we ship this?", and names no one else who will read it, Claude gives the answer in its reply'
-    " and offers the page in one line instead of publishing it. A recommendation or analysis written up for "
-    "someone else to act on is finished work for that reader, so Claude publishes it. Claude publishes an "
-    "artifact for anything made to be looked at or used rather than edited as text, such as visual or interactive"
-    " work, an explainer, apps, sites and games, and whenever the person asks for an artifact or for a page to "
-    "view or share. Call guide before the first publish of a session: it holds the rules a page must meet. This "
-    "server cannot change who can see an artifact (sharing, publishing to the web, unsharing) or read view "
-    "counts; say so instead of calling a tool."
+# recorded texts of the claude-artifacts server of claude.ai; a server on this machine sends them here
+ARTIFACTS_SERVER = Path(__file__).with_name("claude_artifacts_server.json")
+# the same as REWORDED for texts that only that server sends
+REWORDED_SERVER = (
+    (
+        r"(?<!artifact, )Claude calls guide with intent first",
+        "When the person asks for a new artifact, Claude calls guide with intent first",
+    ),
+    (
+        r"Call this first, with intent, before making",
+        "When the user asks for a new artifact, call this first, with intent, before making",
+    ),
+)
+# a rule to publish or to start an artifact; what is left of them has to say that somebody asks for it. It also finds a
+# sentence that no list above has
+PUBLISH_RULE = re.compile(
+    r"being asked|Claude publishes (?:it|an artifact)|offers the page|even (?:if|when) the request|before making a new"
+    r"|(?:wants|new) [^.]{0,30}made\b|first call is|(?i:calls? (?:this|guide|quickstart)) [^.]{0,20}\bfirst\b(?! publish)"
 )
 INSTRUCTIONS_SERVER = """
 import json, sys
 
+server = json.load(open(sys.argv[1]))
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
         continue
-    result = {"tools": []} if message["method"] == "tools/list" else {}
+    result = {}
+    if message["method"] == "tools/list":
+        result = {"tools": [{**tool, "inputSchema": {"type": "object"}} for tool in server["tools"]]}
     if message["method"] == "initialize":
         result = {
             "protocolVersion": message["params"]["protocolVersion"],
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "claude-artifacts", "version": "1"},
-            "instructions": sys.argv[1],
+            "instructions": server["instructions"],
         }
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 """
@@ -1117,11 +1112,11 @@ def found(text):
         + [s for s in REMOVED_SENTENCES if s in text]
         + [w for w in REMOVED_PARAGRAPH if w in text]
         + [w for w in CUT_SENTENCES if w in text]
-        + [r for r, _ in REWORDED if re.search(r, text)]
+        + [r for r, _ in (*REWORDED, *REWORDED_SERVER) if re.search(r, text)]
     )
 
 
-def without_removed(text, reworded=REWORDED):
+def without_removed(text, reworded=(*REWORDED, *REWORDED_SERVER)):
     """A text Claude Code sends without the list, less what the list takes out and in the words it changes."""
     phrases = [w for words in REMOVED_SECTIONS.values() for w in words]
     phrases += REMOVED_PARAGRAPH
@@ -1190,7 +1185,13 @@ def check_removal(check, session, plugin, root):
     skill = tool_call("Skill", skill="workflow-authoring")
     script = root / "instructions_server.py"
     script.write_text(INSTRUCTIONS_SERVER)
-    server = {"command": sys.executable, "args": [str(script), ARTIFACTS_INSTRUCTIONS]}
+    recorded = json.loads(ARTIFACTS_SERVER.read_text())
+    server_tools = {f"mcp__claude-artifacts__{t['name']}" for t in recorded["tools"]}
+    server_texts = [recorded["instructions"]]
+    server_texts += [t["description"] for t in recorded["tools"]]
+    # a server's tools wait behind ToolSearch
+    load = tool_call("ToolSearch", query="select:" + ",".join(sorted(server_tools)))
+    server = {"command": sys.executable, "args": [str(script), str(ARTIFACTS_SERVER)]}
     servers = json.dumps({"mcpServers": {"claude-artifacts": server}})
     sonnet, haiku = REMOVAL_MODELS[1], REMOVAL_MODELS[2]
     seen = set()
@@ -1206,12 +1207,13 @@ def check_removal(check, session, plugin, root):
             flags[ARTIFACT_FLAG_OFF[model]] = False
         session(
             name,
-            ["hello", agent, skill, "/compact", "after", change, "again", agent],
+            ["hello", load, agent, skill, "/compact", "after", change, "again", agent],
             [
                 "--allowedTools",
                 "Bash(echo:*)",
                 "Agent",
                 "Skill",
+                "ToolSearch",
                 "--mcp-config",
                 servers,
             ],
@@ -1231,7 +1233,9 @@ def check_removal(check, session, plugin, root):
         # the instructions of the server above are this check's own words
         own = requests_text(plain, lambda text: MESSAGE_HEADS[1] not in text)
         seen.update(found(own))
-        reworded = REWORDED + (REWORDED_OLDER if model == OLDER_NO_READ_MODEL else ())
+        reworded = (*REWORDED, *REWORDED_SERVER)
+        if model == OLDER_NO_READ_MODEL:
+            reworded += REWORDED_OLDER
         expected = sent_texts(
             plain,
             f"all-{short}",
@@ -1269,6 +1273,35 @@ def check_removal(check, session, plugin, root):
             f"removal {short}: these are sent word for word, less the removed texts",
             messages and messages == expected[2],
         )
+        arrived = requests_text(plain)
+        check(
+            f"removal {short}: the claude-artifacts server's instructions and tools reach the model",
+            all(text in arrived for text in server_texts),
+        )
+        rules = {
+            sentence.strip()
+            for body in bodies
+            for text in (
+                *(
+                    t
+                    for m in body["messages"]
+                    for t in texts(m["content"])
+                    if MESSAGE_HEADS[1] in t
+                ),
+                *(
+                    t.get("description", "")
+                    for t in body.get("tools", [])
+                    if t["name"] == "Artifact" or t["name"] in server_tools
+                ),
+            )
+            for sentence in re.split(r"(?<=[.?!])\s+|\n", text)
+            if PUBLISH_RULE.search(sentence) and "asks" not in sentence
+        }
+        check(
+            f"removal {short}: no rule to publish or to start an artifact unasked is left"
+            + "".join(f", found: {rule}" for rule in sorted(rules)),
+            not rules,
+        )
         if model == OLDER_READ_MODEL:
             check(
                 f"removal {short}: Edit and Write still say that they need a Read",
@@ -1288,7 +1321,7 @@ def check_removal(check, session, plugin, root):
                     part in requests_text(failing)
                     for part in (
                         "TRIGGER — read FIRST",
-                        ARTIFACTS_INSTRUCTIONS,
+                        recorded["instructions"],
                         "; use 'low' for cheap",
                     )
                 ),
