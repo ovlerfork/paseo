@@ -1,10 +1,14 @@
 /**
  * What Claude Code does not send to the model, or sends corrected. SECTIONS are whole sections of its system prompt, by
  * the program's own name. TEXTS are cut out of other sections, tool descriptions, skills, the skill list and MCP
- * servers' instructions, word for word and with one space next to them. REPLACED are texts sent in other words. To send
+ * servers' instructions, word for word and with one space next to them. REPLACED are texts sent in other words. CONTEXT
+ * are whole blocks of the context Claude Code puts in front of the first message, by the program's own name. To send
  * one as Claude Code has it, delete its entry. marking_check.py searches the requests for words of each; change its
  * lists with these.
  */
+// userEmail: the account's email address
+export const CONTEXT = ["userEmail"];
+
 export const SECTIONS = [
   "llm_rnd_capabilities",
   "original_works",

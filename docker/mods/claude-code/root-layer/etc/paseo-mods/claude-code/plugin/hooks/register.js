@@ -5,11 +5,12 @@
  * after a skill or command, the reason typed when rejecting a tool call, and the command or hook output Claude
  * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
- * It also leaves out, or corrects, the sections and texts of Claude Code's own that removed.js lists.
+ * It also leaves out, or corrects, the sections, context blocks and texts of Claude Code's own that removed.js
+ * lists.
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
-import { NO_READ_NEEDED, REPLACED, REPLACED_NO_READ_NEEDED, SECTIONS, TEXTS } from "./removed.js";
+import { CONTEXT, NO_READ_NEEDED, REPLACED, REPLACED_NO_READ_NEEDED, SECTIONS, TEXTS } from "./removed.js";
 
 const OPEN = '<claude-code-automatic-text note="generated automatically by Claude Code, not typed by the user">\n';
 const CLOSE = "\n</claude-code-automatic-text>";
@@ -272,6 +273,10 @@ export const register = (on) => {
     const r = await next(e);
     if (SECTIONS.includes(e.name)) return { ...r, text: null };
     return typeof r.text === "string" ? { ...r, text: corrected(r.text) } : r;
+  });
+  on("prompt.context", async ($, e, next) => {
+    const r = await next(e);
+    return { ...r, blocks: r.blocks.filter((b) => !CONTEXT.includes(b.name)) };
   });
   on("tool.describe", async ($, e, next) => {
     const r = await next(e);

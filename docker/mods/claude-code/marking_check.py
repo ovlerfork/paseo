@@ -47,6 +47,14 @@ MODEL_SKILL_ARGS = "modelarg1 modelarg2"
 SUMMARY = "fake summary of the conversation"
 COMPACT_HEAD = "This session is being continued from a previous conversation"
 API_KEY = "not-a-key"
+# a made-up account, signed in as with a subscription; its address must be in no request
+ACCOUNT_EMAIL = "zz-made-up-person@example.invalid"
+ACCOUNT = {
+    "accountUuid": "00000000-0000-4000-8000-000000000001",
+    "organizationUuid": "00000000-0000-4000-8000-000000000002",
+    "emailAddress": ACCOUNT_EMAIL,
+}
+CONTEXT_HEAD = "As you answer the user's questions, you can use the following context:"
 REASON = "please use ls instead, zz must not be created"
 REJECTION_LEAD = "The user doesn't want to proceed with this tool use."
 SUBAGENT_DENIAL = "Permission for this tool use was denied. The tool use was rejected"
@@ -618,6 +626,7 @@ def tool_call(name, /, **tool_input):
 
 class Api(BaseHTTPRequestHandler):
     requests: ClassVar[list] = []
+    raw: ClassVar[list] = []  # every request as it arrived: path, headers and body
     answered: ClassVar[set] = set()  # tool calls whose result got its reply
 
     def log_message(self, *args):
@@ -633,6 +642,7 @@ class Api(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        Api.raw.append(f"{self.path}\n{self.headers}\n{raw.decode(errors='replace')}")
         if not self.path.startswith("/v1/messages") or "count_tokens" in self.path:
             self.send_response(200)
             self.send_header("content-type", "application/json")
@@ -672,20 +682,22 @@ def run_session(
     model=MODEL,
     flags=None,
     extra_env=None,
+    account=None,
 ):
     """Send each prompt, wait for its result, and return the last request body of the session. `settings`
     goes in the user's settings file; `permission` answers each permission request Claude Code sends on
     stdout (with --permission-prompt-tool stdio); a string is sent as the app's error. `prepare` is called
     with the working directory before Claude Code starts. A prompt that is a dict is sent as a control request.
     `flags` are server switches: the session then runs as with a subscription sign-in, and a proxy address where
-    nothing listens keeps what it would send to other hosts on this machine."""
+    nothing listens keeps what it would send to other hosts on this machine. `account` is the signed-in account, also
+    with such a sign-in. A second session of the same name finds the first one's files, so it can resume it."""
     home, cwd = root / name / "home", root / name / "cwd"
     for skill, text in (("sk", SKILL), ("np", NO_PLACEHOLDER)):
-        (home / ".claude" / "skills" / skill).mkdir(parents=True)
+        (home / ".claude" / "skills" / skill).mkdir(parents=True, exist_ok=True)
         (home / ".claude" / "skills" / skill / "SKILL.md").write_text(text)
     if settings:
         (home / ".claude" / "settings.json").write_text(json.dumps(settings))
-    (cwd / ".claude" / "commands").mkdir(parents=True)
+    (cwd / ".claude" / "commands").mkdir(parents=True, exist_ok=True)
     (cwd / ".claude" / "commands" / "x.md").write_text(COMMAND)
     (cwd / "note.txt").write_text(NOTE + "\n")
     if prepare:
@@ -701,7 +713,8 @@ def run_session(
         "CLAUDE_CODE_PLUGIN_DIRS": str(plugin),
         "CLAUDE_CODE_HOOKS_SAME_THREAD": "1",
     }
-    if flags:
+    if flags or account:
+        flags = flags or {}
         now = int(time.time() * 1000)
         cached = {
             "hasCompletedOnboarding": True,
@@ -710,6 +723,8 @@ def run_session(
             "cachedFeatureFlags": flags,
             "cachedFeatureFlagsAt": now,
         }
+        if account:
+            cached["oauthAccount"] = account
         (home / ".claude.json").write_text(json.dumps(cached))
         # with it the cached switches are not read
         del env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
@@ -730,7 +745,7 @@ def run_session(
         "stream-json",
         "--verbose",
     ]
-    Api.requests, Api.answered = [], set()
+    Api.requests, Api.answered, Api.raw = [], set(), []
     proc = subprocess.Popen(
         [*command, "--model", model, *args],
         cwd=cwd,
@@ -1176,7 +1191,7 @@ def check_removal(check, session, plugin, root):
     empty, broken = root / "plugin-empty-list", root / "plugin-broken-list"
     for copy, value in ((empty, "[]"), (broken, "null")):
         shutil.copytree(plugin, copy)
-        names = ("SECTIONS", "TEXTS", "REPLACED", "REPLACED_NO_READ_NEEDED")
+        names = ("CONTEXT", "SECTIONS", "TEXTS", "REPLACED", "REPLACED_NO_READ_NEEDED")
         (copy / "hooks" / "removed.js").write_text(
             "".join(f"export const {name} = {value};\n" for name in names)
             + "export const NO_READ_NEEDED = /^$/;\n"
@@ -1394,6 +1409,93 @@ def check_unread_files(check, session, root):
         )
 
 
+def check_email(check, session, plugin, root):
+    """The account's email address is in no request, and the rest of the context is sent as it was."""
+    empty = root / "plugin-empty-list"  # made by check_removal
+
+    def repository(cwd):
+        (cwd / "CLAUDE.md").write_text("A project rule.\n")
+        # the same commit in every session, so that their git status compares
+        who = {
+            f"GIT_{role}_{key}": value
+            for role in ("AUTHOR", "COMMITTER")
+            for key, value in (
+                ("NAME", "t"),
+                ("EMAIL", "t@example.invalid"),
+                ("DATE", "2026-01-01T00:00:00Z"),
+            )
+        }
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), **who}
+        for command in (
+            ["init", "-q", "-b", "main"],
+            ["commit", "-q", "--allow-empty", "-m", "first"],
+        ):
+            subprocess.run(["git", *command], cwd=cwd, env=env, check=True)
+
+    def contexts(name):
+        """The context blocks of the main session's requests."""
+        return {
+            text.replace(str(root / name), "")
+            for body in Api.requests
+            if body.get("tools") and "cc_is_subagent" not in texts(body["system"])[0]
+            for message in body["messages"]
+            for text in texts(message["content"])
+            if CONTEXT_HEAD in text or "A project rule." in text
+        }
+
+    agent = "please AGENT[echo from-subagent] now"
+    allow = ["--allowedTools", "Bash(echo:*)", "Agent"]
+    session("mail-plain", ["hello"], plugin=empty, prepare=repository, account=ACCOUNT)
+    plain = contexts("mail-plain")
+    check(
+        "email: Claude Code itself sends the account's address, so the search finds it",
+        any(ACCOUNT_EMAIL in text for text in plain),
+    )
+    sid = "00000000-0000-4000-8000-000000000003"
+    prompts = ["hello", agent, "/compact", "after", "/clear", "again", agent]
+    session(
+        "mail",
+        prompts,
+        [*allow, "--session-id", sid],
+        prepare=repository,
+        account=ACCOUNT,
+    )
+    sent, bodies = list(Api.raw), list(Api.requests)
+    cut = contexts("mail")
+    check(
+        "email: the session, a subagent, a compaction and a cleared session send requests",
+        any("cc_is_subagent" in texts(b["system"])[0] for b in bodies)
+        and any(SUMMARY in json.dumps(b["messages"]) for b in bodies)
+        and any("again" in texts(m["content"]) for b in bodies for m in b["messages"]),
+    )
+    session("mail", ["resumed", agent], [*allow, "--resume", sid], account=ACCOUNT)
+    check(
+        "email: the resumed session sends requests",
+        any(
+            "resumed" in texts(m["content"])
+            for b in Api.requests
+            for m in b["messages"]
+        ),
+    )
+    sent += Api.raw
+    check(
+        "email: the address is in no request",
+        sent and not any(ACCOUNT_EMAIL in r for r in sent),
+    )
+    # without the block, its name and the line below it
+    less = {re.sub(r"# userEmail\n[^\n]*\n", "", text) for text in plain}
+    check(
+        "email: CLAUDE.md and the other context blocks are sent word for word",
+        len(plain) == 2 and less <= cut,
+    )
+    session("mail-bare", ["hello"], account=ACCOUNT)
+    check(
+        "email: with nothing else to say, the frame of the context is not sent",
+        Api.requests
+        and not any(CONTEXT_HEAD in r or ACCOUNT_EMAIL in r for r in Api.raw),
+    )
+
+
 # --- the checks -------------------------------------------------------------------------------------------
 def main():
     claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -1420,6 +1522,7 @@ def main():
             )
 
         check_removal(check, session, plugin, Path(tmp))
+        check_email(check, session, plugin, Path(tmp))
         check_unread_files(check, session, Path(tmp))
 
         prompt = "first prompt @note.txt"
