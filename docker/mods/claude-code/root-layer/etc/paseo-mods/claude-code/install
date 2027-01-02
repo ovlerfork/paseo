@@ -75,7 +75,8 @@ enable_marking_plugin() {
   rm -f "$stock" "$wrapper"
   {
     printf '%s\n' '#!/bin/sh'
-    printf '%s\n' "CLAUDE_CODE_PLUGIN_DIRS=\"\${CLAUDE_CODE_PLUGIN_DIRS:+\$CLAUDE_CODE_PLUGIN_DIRS:}${plugin_dir}\""
+    # first, so that a plugin that records requests sees what this one changed in them
+    printf '%s\n' "CLAUDE_CODE_PLUGIN_DIRS=\"${plugin_dir}\${CLAUDE_CODE_PLUGIN_DIRS:+:\$CLAUDE_CODE_PLUGIN_DIRS}\""
     printf '%s\n' 'export CLAUDE_CODE_PLUGIN_DIRS'
     printf '%s\n' 'export CLAUDE_CODE_HOOKS_SAME_THREAD="${CLAUDE_CODE_HOOKS_SAME_THREAD-1}"'
     printf '%s\n' "if grep -Eqs '\"tengu_plugin_hooks_modules\": *false' \"\${CLAUDE_CONFIG_DIR:-\$HOME}/.claude.json\"; then"

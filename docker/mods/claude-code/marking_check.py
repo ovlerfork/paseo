@@ -8,7 +8,8 @@ marked; the person's prompts, typed slash commands, the arguments typed after a 
 typed when rejecting a tool call, and the command or hook text a tool result quotes are not.
 It also checks that the sections and texts listed in the plugin's removed.js are in no request, by their wording, that
 the rest of each request is what Claude Code sends without the list, word for word, and that Edit and Write accept a
-file that was not read where the corrected descriptions say so, and that reminders which say nothing new are left out.
+file that was not read where the corrected descriptions say so, that reminders which say nothing new are left out, and that
+old tool results are cleared after a long pause and only then.
 Offline, with a scratch HOME and a dummy key; Claude Code runs as Paseo runs it (stream-json in and out), and
 in its interactive UI on a pseudo-terminal, the only place a typed rejection reason and the denial of a
 subagent's rejected tool call come from. Needs python3 and git. Exits 1 and lists the failed checks when one fails.
@@ -33,6 +34,7 @@ import termios
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -616,6 +618,12 @@ def steps(*commands):
     return f"please STEPS{json.dumps(commands)} now"
 
 
+def clearing(body):
+    """The edits of a request that have the API leave out old tool results."""
+    edits = (body.get("context_management") or {}).get("edits", [])
+    return [e for e in edits if e["type"] == "clear_tool_uses_20250919"]
+
+
 def next_step(body):
     """The next command of the newest prompt, if it is one of steps()."""
     done = 0
@@ -722,6 +730,7 @@ class Api(BaseHTTPRequestHandler):
     requests: ClassVar[list] = []
     raw: ClassVar[list] = []  # every request as it arrived: path, headers and body
     answered: ClassVar[set] = set()  # tool calls whose result got its reply
+    refuses_clearing = False  # answers a request that asks to clear tool results with an error
 
     def log_message(self, *args):
         pass
@@ -745,6 +754,13 @@ class Api(BaseHTTPRequestHandler):
             return
         body = json.loads(raw)
         Api.requests.append(body)
+        if Api.refuses_clearing and clearing(body):
+            self.send_response(400)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            error = {"type": "invalid_request_error", "message": "not supported"}
+            self.wfile.write(json.dumps({"type": "error", "error": error}).encode())
+            return
         blocks, stop = answer(body, len(Api.requests))
         self.send_response(200)
         if not body.get("stream"):
@@ -2105,6 +2121,129 @@ def check_update(check, session, plugin, root):
 
 
 # --- the checks -------------------------------------------------------------------------------------------
+def check_clearing(check, session, root):
+    """After a pause longer than the cache's lifetime, every request has the API clear the same old tool results."""
+    # about 11,000 tokens each, so that the last two of these stay
+    big = "seq -f 'line %06g of a long output for the test' 1 600"
+    work = [steps(*[f"{big} #{i}" for i in range(6)])]
+    bash = ["--allowedTools", "Bash(seq:*)", "Bash(echo:*)", "Agent"]
+    # the cache lives an hour with a subscription sign-in only
+    subscription = {"flags": {"x": True}}
+
+    def transcript(name):
+        projects = root / name / "home" / ".claude" / "projects"
+        return max(projects.glob("*/*.jsonl"), key=lambda f: f.stat().st_mtime)
+
+    def wait(name, minutes):
+        """Move what happened in the newest session back in time."""
+        path = transcript(name)
+
+        def earlier(stamp):
+            at = datetime.fromisoformat(stamp[1]) - timedelta(minutes=minutes)
+            return f'"timestamp":"{at.isoformat(timespec="milliseconds")}Z"'
+
+        text = path.read_text()
+        path.write_text(re.sub(r'"timestamp":"([0-9T:.-]+)Z"', earlier, text))
+
+    def resume(name, prompts, *args, **kw):
+        options = [*bash, "--resume", transcript(name).stem, *args]
+        session(name, prompts, options, **(subscription | kw))
+        return [b for b in Api.requests if b.get("tools")]
+
+    def calls(body):
+        """The commands of the calls in a request, in order."""
+        return [
+            b["input"].get("command", b["name"])
+            for m in body["messages"]
+            if isinstance(m["content"], list)
+            for b in m["content"]
+            if b["type"] == "tool_use"
+        ]
+
+    def gone(body):
+        """The commands whose results the API clears for a request."""
+        edits, made = clearing(body), calls(body)
+        return made[: len(made) - edits[0]["keep"]["value"]] if edits else []
+
+    old = [f"{big} #{i}" for i in range(4)]
+    session("pause", work, bash, **subscription)
+    check(
+        "clearing: a session without a pause asks for nothing",
+        Api.requests and not any(map(clearing, Api.requests)),
+    )
+    wait("pause", 50)
+    check(
+        "clearing: nor does one resumed while the cache lives",
+        not any(map(clearing, resume("pause", ["hello"]))),
+    )
+    wait("pause", 70)
+    other = "please AGENT[echo from-subagent] now"
+    bodies = resume("pause", ["on", steps(f"{big} #6", f"{big} #7"), other])
+    sub = [b for b in bodies if "cc_is_subagent" in texts(b["system"])[0]]
+    main_bodies = [b for b in bodies if b not in sub]
+    check(
+        "clearing: after a longer pause each request clears the same results, the newest stay",
+        len(main_bodies) > 4 and all(gone(b) == old for b in main_bodies),
+    )
+    check(
+        "clearing: the edit follows the one that Claude Code sends",
+        all(
+            [e["type"] for e in b["context_management"]["edits"]]
+            == ["clear_thinking_20251015", "clear_tool_uses_20250919"]
+            for b in main_bodies
+        ),
+    )
+    check("clearing: a subagent clears nothing", sub and not any(map(clearing, sub)))
+    bodies = resume("pause", ["soon"])
+    check(
+        "clearing: a session resumed soon after clears the same",
+        bodies and all(gone(b) == old for b in bodies),
+    )
+    bodies = resume("pause", ["fork"], "--fork-session")
+    check("clearing: so does a fork", bodies and all(gone(b) == old for b in bodies))
+    wait("pause", 70)
+    bodies = resume("pause", ["later", "/compact", "after"])
+    check(
+        "clearing: the next pause moves the point, and the compaction request keeps to it",
+        len(bodies) > 2
+        and all(gone(b) == [*old, f"{big} #4", f"{big} #5"] for b in bodies[:-1]),
+    )
+    check(
+        "clearing: nothing is cleared after the compaction",
+        SUMMARY in json.dumps(bodies[-1]["messages"]) and not clearing(bodies[-1]),
+    )
+
+    session("pause-short", [steps(f"{big} #0", "echo a")], bash, **subscription)
+    wait("pause-short", 70)
+    check(
+        "clearing: nothing is asked for when little would be cleared",
+        not any(map(clearing, resume("pause-short", ["on"]))),
+    )
+
+    session("pause-key", work, bash)
+    wait("pause-key", 70)
+    check(
+        "clearing: a cache that lives five minutes is left alone",
+        not any(map(clearing, resume("pause-key", ["on"], flags=None))),
+    )
+
+    session("pause-refused", work, bash, **subscription)
+    wait("pause-refused", 70)
+    Api.refuses_clearing = True
+    bodies = resume("pause-refused", ["on", steps("echo b")])
+    check(
+        "clearing: a refused request is sent again as it was, and the session goes on without",
+        [bool(clearing(b)) for b in bodies] == [True, False, False, False]
+        and bodies[0]["messages"] == bodies[1]["messages"],
+    )
+    wait("pause-refused", 70)
+    check(
+        "clearing: nor is it tried again after a resume",
+        not any(map(clearing, resume("pause-refused", ["on"]))),
+    )
+    Api.refuses_clearing = False
+
+
 def main():
     claude, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     sock = socket.socket()
@@ -2135,6 +2274,7 @@ def main():
         check_unread_files(check, session, Path(tmp))
         check_repeats(check, session, plugin, Path(tmp))
         check_update(check, session, plugin, Path(tmp))
+        check_clearing(check, session, Path(tmp))
 
         prompt = "first prompt @note.txt"
         blocks = user_blocks(session("mention", [prompt]))

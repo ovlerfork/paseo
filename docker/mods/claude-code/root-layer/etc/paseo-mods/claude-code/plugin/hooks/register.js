@@ -6,10 +6,12 @@
  * Code quotes in a tool result stay unmarked. A hook that throws is skipped by Claude Code, so
  * a failure leaves text unmarked, never a broken session.
  * It also leaves out, or corrects, the sections, context blocks and texts of Claude Code's own that removed.js
- * lists, and leaves out the reminders that repeats.js finds to say nothing new.
+ * lists, and leaves out the reminders that repeats.js finds to say nothing new. clearing.js has old tool results left
+ * out after a long pause.
  * @type {import('claude-code').Register}
  */
 import { PART, SENTENCE, START, WHOLE } from "./notices.js";
+import { sendCleared } from "./clearing.js";
 import { contextReplaced, withoutRepeats } from "./repeats.js";
 import {
   ASK_REPLACED,
@@ -376,6 +378,7 @@ export const register = (on) => {
     const text = await withoutRepeats($, e.type, whole, e.agentId).catch(() => whole);
     return text === null ? { text } : next({ ...e, text: wrap(text) });
   });
+  on("http.fetch", sendCleared);
   on("session.append", ($, e, next) => {
     const m = e.message;
     if (m.role !== "user") return next(e);
